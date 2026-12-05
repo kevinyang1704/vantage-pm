@@ -7,8 +7,10 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  padding: 10px 12px;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: var(--pm-space-2) var(--pm-space-3);
+  overflow: hidden;
   background-color: var(--pm-canvas);
   border: 1px dashed var(--pm-border-strong);
   border-radius: 6px;
@@ -21,19 +23,23 @@
 .pm-node-card-ghost__header {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 
 .pm-node-card-ghost__tag {
   font-family: var(--pm-font-type-tag-svg-family);
   font-size: var(--pm-font-type-tag-svg-size);
   font-weight: var(--pm-font-type-tag-svg-weight);
-  color: var(--pm-accent);
-  letter-spacing: 0.05em;
+  color: var(--pm-accent-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pm-node-card-ghost__title {
   font-family: var(--pm-font-node-title-family);
-  font-size: var(--pm-font-node-title-size);
+  font-size: var(--pm-font-control-size);
+  line-height: 1.3;
   font-weight: var(--pm-font-node-title-weight);
   color: var(--pm-text-secondary);
   overflow: hidden;
@@ -42,7 +48,10 @@
 }
 
 .pm-node-card-ghost__theme {
-  font-family: var(--pm-font-mono-meta-sm-family);
+  font-family: var(--pm-font-sans);
   font-size: var(--pm-font-mono-meta-sm-size);
   color: var(--pm-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

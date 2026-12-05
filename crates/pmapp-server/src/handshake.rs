@@ -216,9 +216,13 @@ mod tests {
             NOW,
         );
         assert!(matches!(inside, HandshakeDecision::Accepted { .. }));
+        // The window end comes from the checked-in registry, so a new release
+        // date moves it without editing this test.
+        let versions = registry_versions(RELEASE_REGISTRY_JSON).unwrap();
+        let retires = versions[versions.len() - 3].retires_at_iso.clone().unwrap();
         let after = decide_handshake(
             &HandshakeRequest { protocol_version: PROTOCOL_VERSION.to_string(), schema_version: CURRENT_SCHEMA_VERSION - 2 },
-            "2027-01-01T00:00:00Z",
+            &retires,
         );
         assert!(matches!(after, HandshakeDecision::UpdateRequired { .. }));
         // N and N-1 never retire.

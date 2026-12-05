@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { focusableWithin, useShellMode } from '../shell/responsive';
 import { CopyButton } from './copy-button';
 import './share-dialog.css';
 
@@ -39,8 +40,53 @@ export function FirstShareDialog(props: FirstShareDialogProps): React.ReactEleme
   const [acknowledged, setAcknowledged] = useState(false);
   const [copyNote, setCopyNote] = useState<string | null>(null);
   const firstRef = useRef<HTMLInputElement & HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Below 768px the dialog is a full-width panel covering the app, so Tab
+  // stays inside it. Desktop keeps its current (non-trapping) behaviour.
+  const isPhonePanel = useShellMode() === 'phone';
   const { status } = props;
+
+  // Remember the control that opened the dialog; closing returns focus to it.
+  // Declared before the focus effect below so the capture still sees the
+  // trigger rather than the dialog's own first control.
+  useEffect(() => {
+    const trigger = document.activeElement;
+    const previous = trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
+    return () => {
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
   useEffect(() => { firstRef.current?.focus(); }, [status.kind]);
+
+  useEffect(() => {
+    if (!isPhonePanel) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab' || event.defaultPrevented) return;
+      const panel = panelRef.current;
+      const focusable = focusableWithin(panel);
+      if (!panel || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!(active instanceof Node) || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPhonePanel]);
   const trimmed = name.trim();
   const canClose = status.kind !== 'working' && (status.kind !== 'done' || status.recoveryCode === null || acknowledged);
 
@@ -50,8 +96,8 @@ export function FirstShareDialog(props: FirstShareDialogProps): React.ReactEleme
 
   return (
     <div className="pm-share-dialog" role="dialog" aria-modal="true" aria-labelledby="pm-first-share-title" onKeyDown={onKeyDown} data-testid="first-share-dialog">
-      <div className="pm-share-dialog__inner">
-        <div className="pm-share-dialog__header">
+      <div ref={panelRef} className="pm-share-dialog__inner pm-phone-panel">
+        <div className="pm-share-dialog__header pm-phone-panel__header">
           <h2 id="pm-first-share-title" className="pm-share-dialog__title">Share “{props.projectName}”</h2>
           {canClose ? (
             <button type="button" className="pm-share-dialog__close" aria-label="Close" onClick={props.onClose}>✕</button>
@@ -89,7 +135,7 @@ export function FirstShareDialog(props: FirstShareDialogProps): React.ReactEleme
                 <p className="pm-share-dialog__meta">
                   You can share a copy instead. The copy gets its own identity on the team service; this original stays on this device, unshared.
                 </p>
-                <div className="pm-share-dialog__footer">
+                <div className="pm-share-dialog__footer pm-phone-panel__footer">
                   <button type="button" className="pm-share-dialog__button" disabled={!trimmed} onClick={() => props.onShareCopy(trimmed)}>Share as a new copy</button>
                 </div>
               </>
@@ -145,7 +191,7 @@ export function FirstShareDialog(props: FirstShareDialogProps): React.ReactEleme
                 </label>
               </>
             ) : null}
-            <div className="pm-share-dialog__footer">
+            <div className="pm-share-dialog__footer pm-phone-panel__footer">
               <button type="button" className="pm-share-dialog__button" disabled={!canClose} onClick={props.onClose}>Done</button>
             </div>
           </section>

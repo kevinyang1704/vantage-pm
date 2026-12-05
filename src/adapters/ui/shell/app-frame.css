@@ -32,11 +32,8 @@
   height: var(--pm-space-toolbar);
   min-height: var(--pm-space-toolbar);
   padding: 0 var(--pm-space-5);
-  border-bottom: none;
-  background: linear-gradient(to right,
-    transparent, var(--pm-border) 48px,
-    var(--pm-border) calc(100% - 48px), transparent
-  ) no-repeat bottom / 100% 1px, var(--pm-surface);
+  border-bottom: 1px solid var(--pm-border);
+  background-color: var(--pm-surface);
   font-family: var(--pm-font-control-family);
   font-size: var(--pm-font-control-size);
   font-weight: var(--pm-font-control-weight);
@@ -60,11 +57,8 @@
   height: var(--pm-space-statusline);
   min-height: var(--pm-space-statusline);
   padding: 0 var(--pm-space-5);
-  border-top: none;
-  background: linear-gradient(to right,
-    transparent, var(--pm-border) 48px,
-    var(--pm-border) calc(100% - 48px), transparent
-  ) no-repeat top / 100% 1px, var(--pm-surface);
+  border-top: 1px solid var(--pm-border);
+  background-color: var(--pm-surface);
   font-family: var(--pm-font-mono-status-family);
   font-size: var(--pm-font-mono-status-size);
   font-weight: var(--pm-font-mono-status-weight);

@@ -41,8 +41,8 @@ export async function setupProjectWithTwoFeatures(page: Page): Promise<void> {
   const firstInput = page.locator('input.pm-outline-row__title-input').first();
   await firstInput.fill('Feature Alpha');
   await waitForProjectRevisionAdvance(page, () => firstInput.blur());
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Feature', exact: true }).click());
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click());
 
   // Row 2: Feature Beta (10 pts in S1)
   await firstInput.focus();
@@ -52,7 +52,7 @@ export async function setupProjectWithTwoFeatures(page: Page): Promise<void> {
   await row2Input.fill('Feature Beta');
   await waitForProjectRevisionAdvance(page, () => row2Input.blur());
   // A new sibling takes the previous row's type.
-  await expect(row2.getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await expect(row2.getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
 
   // Navigate to Forecast
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();

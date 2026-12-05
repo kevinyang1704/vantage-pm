@@ -6,4 +6,4 @@
   Cross-Origin-Embedder-Policy: require-corp
   Service-Worker-Allowed: /
   X-Content-Type-Options: nosniff
-  Referrer-Policy: no-referrer
+  Referrer-Policy: strict-origin-when-cross-origin

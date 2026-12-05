@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
-import { formatNodeTypeTag, NODE_TYPE_OPTIONS, matchNodeTypeFuzzy } from '../../../domain/tree/node-type.policy';
+import { formatNodeTypeLabel, NODE_TYPE_OPTIONS, matchNodeTypeFuzzy } from '../../../domain/tree/node-type.policy';
 import type { NodeType } from '../../../domain/tree/node.entity';
 import type { VisualNodeCardModel } from './visual-node-card.types';
 import { AcceptanceIndicator } from './ac-indicator';
@@ -221,7 +221,7 @@ export function VisualNodeCard({
             onClick={() => setIsTypeDropdownOpen((prev) => !prev)}
             title="Click to change type"
           >
-            {formatNodeTypeTag(model.nodeType)}
+            {model.nodeType ? formatNodeTypeLabel(model.nodeType) : 'No type'}
           </button>
           {isTypeDropdownOpen && (
             <div className="pm-visual-card-type-dropdown">
@@ -235,7 +235,7 @@ export function VisualNodeCard({
               />
               <div className="pm-visual-card-type-options">
                 <button type="button" className="pm-visual-card-type-option" onClick={() => selectType(null)}>
-                  (No Type)
+                  No type
                 </button>
                 {filteredTypes.map((t) => (
                   <button
@@ -274,10 +274,10 @@ export function VisualNodeCard({
           </span>
         )}
         {editing && (
-          <span className="pm-visual-card-badge pm-visual-card-badge--editing">EDITING</span>
+          <span className="pm-visual-card-badge pm-visual-card-badge--editing">Editing</span>
         )}
         {model.interactionState === 'selected' && (
-          <span className="pm-visual-card-badge pm-visual-card-badge--selected">SELECTED</span>
+          <span className="pm-visual-card-badge pm-visual-card-badge--selected">Selected</span>
         )}
       </div>
 

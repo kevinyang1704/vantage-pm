@@ -29,6 +29,24 @@ describe('check-motion-budget', () => {
     expect(violations[0].value).toBe('background-color 0.2s ease');
   });
 
+  it('passes hover feedback that uses only the motion tokens', () => {
+    const css = `
+      .btn {
+        transition: background-color var(--pm-motion-fast) var(--pm-ease-out), color var(--pm-motion-fast) var(--pm-ease-out);
+      }
+    `;
+    expect(scanMotionBudget(css, 'test.css')).toHaveLength(0);
+  });
+
+  it('flags token transitions on layout properties', () => {
+    const css = `
+      .panel {
+        transition: width var(--pm-motion-slow) var(--pm-ease-out);
+      }
+    `;
+    expect(scanMotionBudget(css, 'test.css')).toHaveLength(1);
+  });
+
   it('flags animation and @keyframes', () => {
     const invalidCss = `
       @keyframes spin {

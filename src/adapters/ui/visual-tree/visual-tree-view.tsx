@@ -10,6 +10,7 @@ import { mapVisualCardKey } from './visual-tree-keys';
 import { resolveStructuralMove, type StructuralNode } from '../../../domain/tree/move-node.policy';
 import { formatMoveConstraint } from '../outline/structural-keys';
 import { computeSiblingInsertion } from '../../../application/outline/create-sibling-node';
+import { useShellMode } from '../shell/responsive';
 import { positionForAppend } from '../../../domain/tree/sibling-position.policy';
 import { createUuidV7 } from '../../../../spikes/phase-0-durability/src/command-receipt';
 import { EdgeInspectionPanel } from '../edges/edge-inspection-panel';
@@ -103,6 +104,9 @@ export function VisualTreeView({
   const [editingBodyNodeId, setEditingBodyNodeId] = useState<string | null>(null);
   const [bodyDraft, setBodyDraft] = useState<string>('');
   const [scheduleNodeId, setScheduleNodeId] = useState<string | null>(null);
+  // Below the phone breakpoint a node tap opens the inspector directly (see
+  // `onFocusRequest`); above it the card keeps its corner details button.
+  const isPhone = useShellMode() === 'phone';
 
   const projection = useMemo(() => {
     if (!themeId) return null;
@@ -367,7 +371,7 @@ export function VisualTreeView({
       )}
       {projection.degraded && (
         <div className="pm-visual-degraded-notice" role="status">
-          This theme has {projection.nodeCount} nodes — beyond the {projection.renderLimit}-node rendering budget.
+          This theme has {projection.nodeCount} nodes, beyond the {projection.renderLimit}-node rendering budget.
         </div>
       )}
       <VisualTreeCanvas
@@ -400,6 +404,15 @@ export function VisualTreeView({
         onFocusRequest={(nodeId) => {
           setSelectedNodeId(nodeId);
           onFocusNode?.(nodeId);
+          // Phone: a node tap opens the inspector directly. The per-card
+          // details button is 24px inside the scaled world layer, so at a phone
+          // fit scale it renders a few CSS pixels wide — select-then-tap-corner
+          // is not a touch affordance. The inspector captures this card as its
+          // trigger and restores focus to it on close. A pan that ends over a
+          // card never reaches here: the canvas suppresses that click.
+          if (isPhone) {
+            onOpenInspector?.({ nodeId });
+          }
         }}
         onCardKeyDown={handleCardKeyDown}
         onToggleCriterion={(id, completed) =>

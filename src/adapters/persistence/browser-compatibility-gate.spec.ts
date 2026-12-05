@@ -249,8 +249,8 @@ describe('Story 22.15: Browser schema compatibility gate', () => {
 
       // Native derives CURRENT_SCHEMA_VERSION = BASELINE_SCHEMA_VERSION + MIGRATION_STEPS.len()
       // Epic 27 adds coordinated collaboration journals at version 18 and
-      // typed recovery/stream-epoch sidecars plus local file metadata at version 20,
-      // and the Delivery Board sprint plan at version 21
+      // typed recovery/stream-epoch sidecars at version 19, sprint plan at 20,
+      // local-file collaboration tables at 21
       expect(PRODUCT_SCHEMA_VERSION).toBe(21);
 
       // Verify the native test browser_and_native_schema_versions_match checks this exact TS constant

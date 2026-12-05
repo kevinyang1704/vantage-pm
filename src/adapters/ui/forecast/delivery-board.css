@@ -1,5 +1,6 @@
 /* Delivery Board - design direction A, refined v2.
    Meridian tokens only. No motion beyond the product's hover treatment. */
+/* Hallmark · answered F7 · chips, icon buttons and planning cards share one quiet bordered recipe because the dense board reads them as one family; role shows in content and placement, not in differing boxes */
 
 .pm-delivery {
   display: flex;
@@ -46,6 +47,7 @@
 }
 
 .pm-delivery__header h2 {
+  text-wrap: balance;
   margin: 0;
   font-size: 22px;
   font-weight: 600;
@@ -139,13 +141,13 @@
 .pm-delivery__button--primary {
   border-color: var(--pm-accent-strong);
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-delivery__button--primary:hover {
   border-color: var(--pm-accent-strong-hover);
   background: var(--pm-accent-strong-hover);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-delivery__button--small {
@@ -231,11 +233,9 @@
   gap: 16px;
   align-items: center;
   padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--pm-accent) 36%, var(--pm-border));
+  border: 1px solid var(--pm-border);
   border-radius: var(--pm-radius-lg);
-  background:
-    radial-gradient(110% 160% at 0% 0%, color-mix(in srgb, var(--pm-accent) 10%, transparent), transparent 55%),
-    var(--pm-surface);
+  background: var(--pm-surface);
 }
 
 .pm-delivery__launch {
@@ -248,7 +248,6 @@
   color: var(--pm-text-muted);
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.1em;
 }
 
 .pm-delivery__launch strong {
@@ -311,21 +310,6 @@
   background: var(--pm-elevated);
 }
 
-.pm-delivery__milestone::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 3px;
-  border-radius: var(--pm-radius) var(--pm-radius) 0 0;
-  background: var(--pm-accent);
-}
-
-.pm-delivery__milestone.is-empty::before {
-  background: var(--pm-border-strong);
-}
-
 .pm-delivery__milestone.is-last {
   border-color: color-mix(in srgb, var(--pm-accent) 42%, var(--pm-border));
   background: var(--pm-accent-soft);
@@ -336,21 +320,21 @@
   align-items: baseline;
   gap: 4px;
   color: var(--pm-text-primary);
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   font-weight: 600;
   white-space: nowrap;
 }
 
 .pm-delivery__milestone-date {
   color: var(--pm-text-muted);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
 }
 
 .pm-delivery__milestone-cap {
   margin-left: auto;
   color: var(--pm-text-muted);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -363,28 +347,18 @@
 .pm-delivery__ships-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 1px 5px;
-  border: 1px solid color-mix(in srgb, var(--pm-accent) 38%, transparent);
-  border-radius: var(--pm-radius-sm);
-  background: var(--pm-accent-soft);
-  color: var(--pm-accent);
-  font-size: 11px;
+  gap: var(--pm-space-1);
+  padding: 0;
+  color: var(--pm-accent-ink);
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.07em;
   white-space: nowrap;
 }
 
+/* "Ships" is a word with an icon, not a pill (facelift F3). */
 .pm-delivery__ships-pill.is-empty {
-  border-color: var(--pm-border);
-  background: var(--pm-surface);
   color: var(--pm-text-muted);
-}
-
-.pm-delivery__milestone.is-last .pm-delivery__ships-pill {
-  border-color: var(--pm-accent-strong);
-  background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  font-weight: 400;
 }
 
 .pm-delivery__milestone-name {
@@ -409,8 +383,9 @@
   align-items: center;
   gap: 3px;
   margin-top: 3px;
-  color: var(--pm-warn);
-  font-size: 11.5px;
+  color: var(--pm-text-primary);
+  font-weight: 500;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-delivery__pager {
@@ -420,7 +395,7 @@
   gap: 8px;
   margin-top: 5px;
   color: var(--pm-text-muted);
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   font-variant-numeric: tabular-nums;
 }
 
@@ -435,10 +410,10 @@
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
-  border: 1px solid color-mix(in srgb, var(--pm-warn) 42%, transparent);
-  border-radius: var(--pm-radius-full);
-  background: var(--pm-warn-bg);
-  color: var(--pm-warn);
+  border: 1px solid var(--pm-border-strong);
+  border-radius: var(--pm-radius-sm);
+  background: transparent;
+  color: var(--pm-text-primary);
   font-size: 13px;
   font-weight: 600;
 }
@@ -494,7 +469,6 @@
   color: var(--pm-text-muted);
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.09em;
 }
 
 .pm-delivery__panel-meta {
@@ -530,7 +504,7 @@
   height: 22px;
   border-radius: var(--pm-radius-full);
   background: var(--pm-workstream-1);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   font-size: 12px;
   font-weight: 600;
   flex: none;
@@ -549,7 +523,7 @@
 .pm-delivery__avatar--small {
   width: 17px;
   height: 17px;
-  font-size: 10.5px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-delivery__person-main {
@@ -613,12 +587,13 @@
   margin: 0;
   padding: 6px 10px;
   color: var(--pm-text-muted);
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   line-height: 1.45;
+  text-wrap: pretty;
 }
 
 .pm-delivery__note--warn {
-  color: var(--pm-warn);
+  color: var(--pm-text-primary);
 }
 
 .pm-delivery__work {
@@ -642,7 +617,6 @@
   color: var(--pm-text-muted);
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.09em;
   white-space: nowrap;
 }
 
@@ -660,7 +634,7 @@
   align-items: center;
   gap: 8px;
   color: var(--pm-text-secondary);
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -697,7 +671,45 @@
   flex: 1;
   min-height: 320px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: var(--pm-space-1);
+}
+
+/* The column count comes from TSX as `data-grid-columns` instead of an inline
+   `grid-template-columns`. An inline template out-ranks every media query, so
+   the phone block at the end of this file could never collapse the board with
+   one in place. These rules reproduce the exact template the inline style
+   used to draw: the delivery-order grid starts with a 196px Backlog lane, the
+   sprint board with a 220px one. */
+.pm-delivery__grid[data-grid-columns="1"] {
+  grid-template-columns: 196px minmax(170px, 1fr);
+}
+
+.pm-delivery__grid[data-grid-columns="2"] {
+  grid-template-columns: 196px repeat(2, minmax(170px, 1fr));
+}
+
+.pm-delivery__grid[data-grid-columns="3"] {
+  grid-template-columns: 196px repeat(3, minmax(170px, 1fr));
+}
+
+.pm-delivery__grid[data-grid-columns="4"] {
+  grid-template-columns: 196px repeat(4, minmax(170px, 1fr));
+}
+
+.pm-delivery__grid--sprint[data-grid-columns="1"] {
+  grid-template-columns: 220px minmax(196px, 1fr);
+}
+
+.pm-delivery__grid--sprint[data-grid-columns="2"] {
+  grid-template-columns: 220px repeat(2, minmax(196px, 1fr));
+}
+
+.pm-delivery__grid--sprint[data-grid-columns="3"] {
+  grid-template-columns: 220px repeat(3, minmax(196px, 1fr));
+}
+
+.pm-delivery__grid--sprint[data-grid-columns="4"] {
+  grid-template-columns: 220px repeat(4, minmax(196px, 1fr));
 }
 
 .pm-delivery__backlog {
@@ -720,7 +732,6 @@
   color: var(--pm-text-muted);
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.09em;
 }
 
 .pm-delivery__search {
@@ -738,6 +749,11 @@
   color: var(--pm-text-primary);
   font: inherit;
   font-size: 13px;
+}
+
+.pm-delivery__search input::placeholder {
+  color: var(--pm-text-muted);
+  opacity: 1;
 }
 
 .pm-delivery__backlog-list {
@@ -787,12 +803,12 @@
   display: block;
   margin-top: 1px;
   color: var(--pm-text-muted);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-delivery__backlog-points {
   color: var(--pm-text-secondary);
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -816,7 +832,7 @@
   background: none;
   color: var(--pm-text-muted);
   cursor: not-allowed;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-delivery__effort {
@@ -827,7 +843,7 @@
   background: var(--pm-canvas);
   color: var(--pm-text-primary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -881,9 +897,8 @@
   gap: 4px;
   margin-top: 5px;
   color: var(--pm-accent);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.05em;
   overflow: hidden;
 }
 
@@ -945,7 +960,6 @@
 
 .pm-delivery__inprogress span {
   color: var(--pm-text-muted);
-  letter-spacing: 0.04em;
 }
 
 .pm-delivery__inprogress b {
@@ -1014,9 +1028,8 @@
   align-items: center;
   gap: 4px;
   color: var(--pm-flag-effort);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.05em;
 }
 
 .pm-delivery__block-head .pm-delivery__block-meta {
@@ -1055,7 +1068,6 @@
   min-width: 0;
   padding: 6px 6px 6px 8px;
   border: 1px solid var(--pm-border);
-  border-left: 3px solid var(--pm-accent);
   border-radius: var(--pm-radius);
   background: var(--pm-surface);
 }
@@ -1065,9 +1077,8 @@
 }
 
 .pm-delivery__card.is-blocked {
-  border-color: color-mix(in srgb, var(--pm-warn) 42%, var(--pm-border));
-  border-left-color: var(--pm-warn);
-  background: color-mix(in srgb, var(--pm-warn) 6%, var(--pm-surface));
+  border-color: var(--pm-warn);
+  background: var(--pm-warn-bg);
 }
 
 .pm-delivery__card.is-parallel {
@@ -1102,7 +1113,7 @@
   border-radius: var(--pm-radius-sm);
   background: var(--pm-canvas);
   color: var(--pm-text-muted);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -1123,7 +1134,7 @@
   gap: 5px;
   margin-top: 4px;
   color: var(--pm-text-muted);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-delivery__card-status {
@@ -1151,8 +1162,8 @@
 }
 
 .pm-delivery__missing-assignment {
-  color: var(--pm-warn);
-  font-size: 11.5px;
+  color: var(--pm-text-primary);
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-delivery__done {
@@ -1161,7 +1172,7 @@
   gap: 4px;
   margin-top: 4px;
   color: var(--pm-text-muted);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-delivery__done input {
@@ -1189,7 +1200,7 @@
   background: none;
   color: var(--pm-text-muted);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   padding: 1px 3px;
   cursor: pointer;
 }
@@ -1199,7 +1210,8 @@
 }
 
 .pm-delivery__card-action.is-risk {
-  color: var(--pm-warn);
+  color: var(--pm-text-primary);
+  font-weight: 600;
 }
 
 .pm-delivery__attention {
@@ -1254,13 +1266,50 @@
   text-align: center;
 }
 
+/* The Hairline "lanes" figure atop the board's setup empty state. The svg is drawn
+   in a 400 x 320 viewBox; the box crops it to the band the trays use. Its only
+   colours are Hairline's five stroke variables, mapped to theme tokens here. */
+.pm-empty-lanes {
+  position: relative;
+  align-self: flex-start;
+  width: min(100%, 320px);
+  aspect-ratio: 400 / 205;
+  overflow: hidden;
+}
+
+.pm-empty-lanes__stage {
+  margin-top: -15%;
+  --hairline-plate: var(--pm-surface);
+  --hairline-hi: var(--pm-text-primary);
+  --hairline-edge: var(--pm-text-muted);
+  --hairline-mid: var(--pm-border-strong);
+  --hairline-lo: var(--pm-border);
+}
+
+.pm-empty-lanes__read {
+  position: absolute;
+  top: var(--pm-space-2);
+  right: 4%;
+  font-family: var(--pm-font-mono);
+  font-size: var(--pm-font-section-label-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--pm-text-secondary);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-empty-lanes__stage svg * {
+    transition: none;
+  }
+}
+
 .pm-delivery__board-foot {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 7px;
   color: var(--pm-text-muted);
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
 }
 
 .pm-delivery__board-foot .pm-delivery__inline-button {
@@ -1316,7 +1365,7 @@
   flex-direction: column;
   gap: 3px;
   color: var(--pm-text-muted);
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
 }
 
 .pm-delivery__setup-grid input {
@@ -1489,7 +1538,7 @@
 }
 
 .pm-delivery__card-status.is-risk {
-  color: var(--pm-warn);
+  color: var(--pm-text-primary);
   font-weight: 600;
 }
 
@@ -1550,7 +1599,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
 }
 
 .pm-delivery__capacity-button {
@@ -1560,7 +1609,7 @@
   background: none;
   color: var(--pm-text-secondary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
@@ -1594,15 +1643,14 @@
   background: var(--pm-canvas);
   color: var(--pm-text-primary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--pm-font-control-size);
   text-align: right;
 }
 
 .pm-delivery__full-chip {
-  padding: 0 6px;
-  border-radius: var(--pm-radius-full);
-  background: var(--pm-warn-bg);
-  color: var(--pm-warn);
+  padding: 0;
+  background: transparent;
+  color: var(--pm-text-secondary);
   font-size: 12px;
   font-weight: 600;
 }
@@ -1655,7 +1703,6 @@
   color: var(--pm-text-muted);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
 }
 
 .pm-delivery__backlog-card[draggable="true"] {
@@ -1749,4 +1796,186 @@
 .pm-forecast option {
   background-color: var(--pm-elevated);
   color: var(--pm-text-primary);
+}
+
+/* ── Phone layout (mobile browser release) ──────────────────────────────
+   Below 768px the Delivery Board stacks: the header actions and filters
+   wrap, the outcome strip, the milestone row, the rail, the board and the
+   setup grid each become one column. Once a sprint plan exists the phone
+   shows the phone Forecast instead (phone-forecast.tsx / .css).
+
+   The 767 literal mirrors `PHONE_BREAKPOINT_PX = 768` in
+   `src/adapters/ui/shell/responsive.ts`; a CSS media query cannot read a
+   custom property. This is the only phone breakpoint in this file. Meridian
+   tokens only: no colour literals, no shadows, no transitions. */
+
+@media (max-width: 767px) {
+  .pm-delivery {
+    gap: 12px;
+  }
+
+  .pm-delivery__header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pm-delivery__header-actions {
+    margin-left: 0;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .pm-delivery .pm-delivery__outcome {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .pm-delivery__milestones-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .pm-delivery__milestones-meta {
+    white-space: normal;
+  }
+
+  .pm-delivery .pm-delivery__milestones {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    overflow-x: visible;
+  }
+
+  /* The page scrolls on a phone, so nothing in the board column may be sized
+     by the desktop's definite flex/grid height. `.pm-delivery__body` is
+     `flex: 1; min-height: 0` on desktop; inside a full-height column that
+     already overflows it resolves to 0, and because the board's column and
+     Backlog sections are `overflow: hidden` their automatic minimum size is 0
+     too — they collapse to their 2px borders and clip their contents. Content
+     height from here down fixes both. */
+  .pm-delivery .pm-delivery__body {
+    grid-template-columns: minmax(0, 1fr);
+    flex: 0 0 auto;
+    min-height: auto;
+    align-items: start;
+  }
+
+  .pm-delivery .pm-delivery__rail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pm-delivery__work {
+    flex: 0 0 auto;
+    min-height: auto;
+  }
+
+  .pm-delivery .pm-delivery__column,
+  .pm-delivery .pm-delivery__backlog {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: auto;
+    overflow: visible;
+  }
+
+  .pm-delivery .pm-delivery__column-body,
+  .pm-delivery .pm-delivery__backlog-list {
+    flex: 0 0 auto;
+    min-height: auto;
+    overflow: visible;
+  }
+
+  /* The board: one full-width column. This out-ranks the data-grid-columns
+     templates above, which in turn out-rank the 1280/900 blocks — exactly the
+     cascade the inline grid template used to short-circuit. */
+  .pm-delivery .pm-delivery__grid[data-grid-columns] {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-x: visible;
+    min-height: 0;
+  }
+
+  /* These two used to start after the Backlog lane (`2 / -1`); with a single
+     column that would place them in a zero-width implicit track. */
+  .pm-delivery .pm-delivery__attention,
+  .pm-delivery .pm-delivery__board-empty {
+    grid-column: 1 / -1;
+  }
+
+  .pm-delivery__board-head,
+  .pm-delivery__selection-bar,
+  .pm-delivery__pager {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .pm-delivery__board-desc {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .pm-delivery__board-meta {
+    margin-left: 0;
+    flex-wrap: wrap;
+    white-space: normal;
+    row-gap: 2px;
+  }
+
+  /* The phone stack has no grid to supply the desktop's 8px gap. */
+  .pm-delivery__work {
+    row-gap: 8px;
+  }
+
+  .pm-delivery__column-title,
+  .pm-delivery__capacity-line,
+  .pm-delivery__card-top {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .pm-delivery__setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Long titles, reasons and error copy wrap rather than widen the page. */
+  .pm-delivery__banner span,
+  .pm-delivery__note,
+  .pm-delivery__launch-note,
+  .pm-delivery__verdict p,
+  .pm-delivery__board-desc,
+  .pm-delivery__backlog-title,
+  .pm-delivery__backlog-meta,
+  .pm-delivery__card-title,
+  .pm-delivery__held-reason,
+  .pm-delivery__depends {
+    overflow-wrap: anywhere;
+  }
+
+  /* One thumb-width row per action. */
+  .pm-delivery .pm-delivery__button,
+  .pm-delivery .pm-delivery__inline-button,
+  .pm-delivery .pm-delivery__card-action,
+  .pm-delivery .pm-delivery__capacity-button,
+  .pm-delivery .pm-delivery__delivered-toggle {
+    min-height: 44px;
+  }
+
+  .pm-delivery .pm-delivery__backlog-add {
+    width: 44px;
+    height: 44px;
+  }
+
+  .pm-delivery .pm-delivery__effort,
+  .pm-delivery .pm-delivery__sprint-select select,
+  .pm-delivery .pm-delivery__mode select {
+    min-height: 44px;
+  }
+
+  .pm-delivery .pm-delivery__effort {
+    width: 64px;
+  }
+
+  .pm-delivery .pm-delivery__done input {
+    min-height: 44px;
+  }
 }

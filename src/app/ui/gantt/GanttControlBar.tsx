@@ -80,7 +80,7 @@ export function GanttControlBar({
             }}
             className="pm-gantt-control-bar__date-input"
           />
-          <span>–</span>
+          <span aria-hidden="true">–</span>
           <input
             type="date"
             aria-label="Timeline End Date"

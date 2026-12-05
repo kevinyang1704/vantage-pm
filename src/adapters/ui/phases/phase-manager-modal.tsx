@@ -3,10 +3,11 @@
  * Allows creating, reordering, renaming, and deleting phases with node reassignment preview.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Phase } from '../../../domain/phase/phase.entity';
 import type { OutlineNodeReadModel } from '../../../application/outline/outline-read-model';
 import { movePhaseInList, normalizePhaseName } from '../../../domain/phase/phase-position.policy';
+import { focusableWithin, useShellMode } from '../shell/responsive';
 import { OutlineIcon } from '../outline/outline-icons';
 import './phase-manager-modal.css';
 
@@ -36,6 +37,62 @@ export const PhaseManagerModal: React.FC<PhaseManagerModalProps> = ({
   const [editName, setEditName] = useState('');
   const [deletingPhaseId, setDeletingPhaseId] = useState<string | null>(null);
   const [reassignTargetId, setReassignTargetId] = useState<string>('unassigned');
+  const panelRef = useRef<HTMLDivElement>(null);
+  /** The control that opened the manager; focus returns there on close. */
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
+  // Below 768px the manager is a full-width panel covering the app, so Tab
+  // stays inside it. Desktop keeps its current (non-trapping) behaviour.
+  const isPhonePanel = useShellMode() === 'phone';
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const trigger = document.activeElement;
+    triggerFocusRef.current =
+      trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
+    return () => {
+      const element = triggerFocusRef.current;
+      triggerFocusRef.current = null;
+      if (element?.isConnected) element.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+
+  // Escape closes the panel (a local edit or delete confirmation consumes its
+  // own Escape first and marks the event handled), and Tab is contained while
+  // the panel is the full-screen phone surface.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab' || !isPhonePanel) return;
+      const panel = panelRef.current;
+      const focusable = focusableWithin(panel);
+      if (!panel || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!(active instanceof Node) || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isPhonePanel, onClose]);
 
   if (!isOpen) return null;
 
@@ -91,8 +148,8 @@ export const PhaseManagerModal: React.FC<PhaseManagerModalProps> = ({
 
   return (
     <div className="pm-phase-modal__backdrop" role="dialog" aria-modal="true" aria-labelledby="phase-modal-title">
-      <div className="pm-phase-modal">
-        <div className="pm-phase-modal__header">
+      <div ref={panelRef} className="pm-phase-modal pm-phone-panel">
+        <div className="pm-phase-modal__header pm-phone-panel__header">
           <h2 id="phase-modal-title" className="pm-phase-modal__title">
             <span className="pm-phase-modal__icon">
               <OutlineIcon name="phase" size={16} />
@@ -101,7 +158,7 @@ export const PhaseManagerModal: React.FC<PhaseManagerModalProps> = ({
           </h2>
           <button
             type="button"
-            className="pm-phase-modal__close-btn"
+            className="pm-phase-modal__close-btn pm-phone-panel__close"
             onClick={onClose}
             aria-label="Close phase manager"
           >
@@ -110,7 +167,7 @@ export const PhaseManagerModal: React.FC<PhaseManagerModalProps> = ({
         </div>
 
         {deletingPhaseId ? (
-          <div className="pm-phase-modal__delete-confirm">
+          <div className="pm-phase-modal__delete-confirm pm-phone-panel__body">
             <h3 className="pm-phase-modal__confirm-title">Delete Phase: {deletingPhase?.name}</h3>
             {affectedCount > 0 ? (
               <div className="pm-phase-modal__reassign-prompt">
@@ -134,7 +191,7 @@ export const PhaseManagerModal: React.FC<PhaseManagerModalProps> = ({
             ) : (
               <p>No items are assigned to this phase. It can be safely deleted.</p>
             )}
-            <div className="pm-phase-modal__actions">
+            <div className="pm-phase-modal__actions pm-phone-panel__footer">
               <button
                 type="button"
                 className="pm-phase-modal__btn pm-phase-modal__btn--secondary"
@@ -152,7 +209,7 @@ export const PhaseManagerModal: React.FC<PhaseManagerModalProps> = ({
             </div>
           </div>
         ) : (
-          <div className="pm-phase-modal__body">
+          <div className="pm-phase-modal__body pm-phone-panel__body">
             <form onSubmit={handleCreate} className="pm-phase-modal__create-form">
               <input
                 type="text"
@@ -213,7 +270,11 @@ export const PhaseManagerModal: React.FC<PhaseManagerModalProps> = ({
                               autoFocus
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') handleSaveEdit(phase.id);
-                                if (e.key === 'Escape') setEditingPhaseId(null);
+                                if (e.key === 'Escape') {
+                                  // Handled here: leave the panel itself open.
+                                  e.preventDefault();
+                                  setEditingPhaseId(null);
+                                }
                               }}
                             />
                             <button

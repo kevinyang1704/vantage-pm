@@ -1,6 +1,6 @@
 /** Fixed calendar horizons share geometry with every layer; Fit remains a full-project overview. */
 import { expect, test } from '../support/fixtures';
-import { importLumenDemo, readDemoProjectBackup } from '../support/helpers/demo-project';
+import { readDemoProjectBackup } from '../support/helpers/demo-project';
 import { openFirstProjectOutline } from '../support/helpers/outline-navigation';
 
 type PwPage = import('@playwright/test').Page;
@@ -125,7 +125,8 @@ test.describe('Gantt fixed horizons and separate Fit', () => {
 
 
 test('demo layers share date and row geometry after zoom and pan without changing authored work', async ({ page }) => {
-  await importLumenDemo(page);
+  await page.goto(`${process.env.BASE_URL ?? 'http://127.0.0.1:5173'}/?demo=1`);
+  await page.getByRole('button', { name: 'Skip tour', exact: true }).click();
   const authored = await readDemoProjectBackup(page);
   await page.getByRole('button', { name: 'Gantt', exact: true }).click();
   for (const name of ['week', 'month', 'quarter']) {
@@ -180,7 +181,8 @@ test('a short authored plan pads every scale and survives restored project selec
   await page.getByTestId('export-trigger').click();
   await expect(page.getByTestId('export-preview-sentence')).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await importLumenDemo(page);
+  await page.goto(`${process.env.BASE_URL ?? 'http://127.0.0.1:5173'}/?demo=1`);
+  await page.getByRole('button', { name: 'Skip tour', exact: true }).click();
   await page.getByRole('button', { name: 'Gantt', exact: true }).click();
   await scale(page, 'week').click();
   await page.locator('.pm-side-nav__project').filter({ hasText: name! }).click();

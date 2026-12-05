@@ -48,7 +48,7 @@ The Windows desktop app uses local Rust SQLite storage and requires the Tauri bu
 
 ## Development
 
-Open Vantage with `?demo=1` to load the fictional [Lumen Trade demo project](docs/demo-project.md) automatically. It explores weighted outcomes, shared platform capabilities, dependencies, forecast trade-offs, and a hand-planned delivery board. Use **Add demo project** for another independent copy, or import `public/demos/lumen-trade.json` manually.
+Open Vantage in the browser with `?demo=1` (for example `http://127.0.0.1:5173/?demo=1` after `npm start`) to load the fictional [Alpha Stock Trading App demo project](docs/demo-project.md) with a short guided tour. It explores weighted outcomes, shared platform capabilities, dependencies, forecast trade-offs, and a hand-planned delivery board. Use **Add demo project** for another independent copy, or import `docs/demo/alpha-stock-trading-app-demo.pmapp.json` manually (this also works in the desktop app).
 
 ```sh
 npm run dev

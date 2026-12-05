@@ -43,6 +43,18 @@ import type { DeliveryStatus, NodeType, ScheduleSourceMode } from '../../../doma
 import type { Phase } from '../../../domain/phase/phase.entity';
 import type { UnlockEdge } from '../../../domain/edge/unlock-edge.entity';
 import { OutlineRow } from './outline-row';
+import { OutlineCompactRow } from './outline-compact-row';
+import { OutlinePhoneSheet } from './outline-phone-sheet';
+import { OutlinePhoneToolbar } from './outline-phone-toolbar';
+import {
+  ancestorPath,
+  countOutlineFilters,
+  filterOutlineNodes,
+  rolledUpPoints,
+  type OutlineFilter,
+} from '../../../application/outline/outline-filter';
+import { findingSeverityLabel } from '../vocabulary';
+import { useShellMode } from '../shell/responsive';
 import { EdgeInspectionPanel } from '../edges/edge-inspection-panel';
 import { PhaseManagerModal } from '../phases/phase-manager-modal';
 import { ScheduleEditorModal } from '../scheduling/schedule-editor-modal';
@@ -187,6 +199,21 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   }, []);
   const [constraintMessage, setConstraintMessage] = useState<{ nodeId: string; text: string } | null>(null);
   const deletedNodeIdsRef = useRef<Set<string>>(new Set());
+
+  // Phone Outline (compact tree): below the shell breakpoint rows are one
+  // line each, the item's details live in a bottom sheet, and filter chips
+  // narrow the tree. All of it is view state only — nothing here is stored.
+  // `useShellMode` mirrors the same 768px breakpoint every phone stylesheet uses.
+  const isPhone = useShellMode() === 'phone';
+  const [phoneFilter, setPhoneFilter] = useState<OutlineFilter>('all');
+  // Collapse state while a filter is on is kept apart from the persisted
+  // collapse set: a filter opens every branch that holds a match, and turning
+  // it off returns the tree exactly as the user left it.
+  const [filterCollapsedIds, setFilterCollapsedIds] = useState<ReadonlySet<string>>(new Set());
+  const [sheetNodeId, setSheetNodeId] = useState<string | null>(null);
+  const [sheetFocusTitle, setSheetFocusTitle] = useState(false);
+  const phoneFilterActive = isPhone && phoneFilter !== 'all';
+  const riskNodeIds = useMemo<ReadonlySet<string>>(() => new Set(findingMap.keys()), [findingMap]);
 
   // Drag and Drop state & refs
   const [isDragging, setIsDragging] = useState(false);
@@ -359,8 +386,14 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   }, [model, localNodes, currentZoomRootId]);
 
   const visibleOutline = React.useMemo(
-    () => projectVisibleOutline(effectiveModel, collapsedNodeIds),
-    [effectiveModel, collapsedNodeIds],
+    () =>
+      phoneFilterActive
+        ? projectVisibleOutline(
+            { ...effectiveModel, nodes: filterOutlineNodes(effectiveModel.nodes, phoneFilter, riskNodeIds) },
+            filterCollapsedIds,
+          )
+        : projectVisibleOutline(effectiveModel, collapsedNodeIds),
+    [effectiveModel, collapsedNodeIds, phoneFilterActive, phoneFilter, riskNodeIds, filterCollapsedIds],
   );
 
   const rows = visibleOutline.rows;
@@ -383,8 +416,9 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   const cueNodeId = holdCue ? heldCueNodeIdRef.current : focusedNodeId;
   if (!holdCue) heldCueNodeIdRef.current = focusedNodeId;
   const focusedRowIndex = cueNodeId ? rows.findIndex((r) => r.nodeId === cueNodeId) : -1;
+  // Phones add items from the detail sheet ("Add below"), not an inline cue.
   const cueAnchor =
-    focusedRowIndex !== -1 && cueNodeId !== null
+    !isPhone && focusedRowIndex !== -1 && cueNodeId !== null
       ? { rowIndex: focusedRowIndex, nodeId: cueNodeId }
       : null;
 
@@ -405,7 +439,10 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 28,
+    // Measured rows correct this estimate as soon as they mount; it only
+    // decides the first paint and the scroll offsets used before measurement.
+    // A compact phone row is one 44px line (outline-phone.css).
+    estimateSize: () => (isPhone ? 44 : 28),
     overscan: 20,
     getItemKey: (index) => {
       const item = items[index];
@@ -476,7 +513,12 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
     if (rowIndex !== -1) {
       virtualizer.scrollToIndex(rowIndex, { align: 'auto' });
       const el = parentRef.current?.querySelector<HTMLElement>(`[data-node-id="${pendingFocusNodeId}"]`);
-      if (el) {
+      if (el && isPhone && sheetNodeId !== null) {
+        // The phone detail sheet is modal and owns focus: bring the row into
+        // view under it, but leave focus where the sheet put it.
+        pendingFocusNodeIdRef.current = null;
+        setPendingFocusNodeId(null);
+      } else if (el) {
         const input = el.querySelector<HTMLInputElement>('input.pm-outline-row__title-input');
         if (input && editingBodyNodeId !== pendingFocusNodeId) {
           input.focus({ preventScroll: true });
@@ -499,7 +541,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
       // Element not mounted yet: keep pendingFocusNodeId so this effect
       // re-runs when the virtualizer's next render mounts the row.
     }
-  }, [pendingFocusNodeId, rows, virtualizer, editingBodyNodeId]);
+  }, [pendingFocusNodeId, rows, virtualizer, editingBodyNodeId, isPhone, sheetNodeId]);
 
   // Focus and Selection handlers
   const handleRowFocus = useCallback(
@@ -514,7 +556,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
     (event: React.MouseEvent<HTMLDivElement>) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest('.pm-outline-row, .pm-outline-cue')) return;
+      if (target.closest('.pm-outline-row, .pm-outline-crow, .pm-outline-cue')) return;
 
       const activeElement = document.activeElement;
       if (activeElement instanceof HTMLElement && parentRef.current?.contains(activeElement)) {
@@ -529,6 +571,15 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
 
   const toggleExpand = useCallback(
     (nodeId: string) => {
+      if (phoneFilterActive) {
+        setFilterCollapsedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(nodeId)) next.delete(nodeId);
+          else next.add(nodeId);
+          return next;
+        });
+        return;
+      }
       setCollapsedNodeIds((prev) => {
         const next = new Set(prev);
         if (next.has(nodeId)) {
@@ -540,7 +591,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
         return next;
       });
     },
-    [onViewStateChange],
+    [onViewStateChange, phoneFilterActive],
   );
 
   // Inline editing handlers
@@ -612,7 +663,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
 
   // Sibling insertion (Story 2.3)
   const createSibling = useCallback(
-    (referenceNodeId: string | null) => {
+    (referenceNodeId: string | null): string => {
       const newId = createUuidV7();
       const insertion = computeSiblingInsertion({
         nodes: localNodes,
@@ -664,8 +715,81 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
           nodeType: insertion.nodeType,
         });
       }
+      return newId;
     },
     [localNodes, onCreateNode],
+  );
+
+  // Child append (phone authoring: "Add child"). Modelled on createSibling:
+  // the tapped node becomes the parent, the position appends after that
+  // parent's last child, and no nodeType is sent — creation is never gated on
+  // a type choice (product constraint: type and fields stay optional and are
+  // applied inline, never through a blocking dialog).
+  const addChild = useCallback(
+    (nodeId: string): string => {
+      const newId = createUuidV7();
+      const children = localNodes
+        .filter((n) => n.parentId === nodeId)
+        .slice()
+        .sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+      const lastChild = children[children.length - 1];
+      const position = positionForAppend(lastChild ? lastChild.position : null);
+
+      const newNode: OutlineNodeReadModel = {
+        id: newId,
+        parentId: nodeId,
+        bodyText: null,
+        position,
+        title: '',
+        typeTag: null,
+        nodeType: null,
+        startDate: null,
+        endDate: null,
+        durationDays: null,
+        scheduleSourceMode: null,
+        derivedStartDate: null,
+        derivedEndDate: null,
+        derivedDurationDays: null,
+        completed: false,
+        effortPoints: null,
+        effortPointsDone: null,
+        strategicWeight: null,
+        deliveryStatus: 'not_started',
+        phaseId: null,
+        phaseName: null,
+        effectivePhaseName: null,
+        effectivePhaseSource: 'none',
+        unlocksCount: 0,
+        unlockedByCount: 0,
+        customFields: Object.freeze({}),
+        acceptanceSummary: null,
+        openQuestions: Object.freeze([]),
+      };
+
+      setLocalNodes((prev) => [...prev, newNode]);
+
+      // A child appended under a collapsed parent would land off-screen; open
+      // the branch so the row the user just asked for is visible and focused.
+      setCollapsedNodeIds((prev) => {
+        if (!prev.has(nodeId)) return prev;
+        const next = new Set(prev);
+        next.delete(nodeId);
+        onViewStateChange?.({ collapsedNodeIds: Array.from(next) });
+        return next;
+      });
+
+      setFocusedNodeId(newId);
+      setPendingFocus(newId);
+
+      onCreateNode?.({
+        nodeId: newId,
+        parentId: nodeId,
+        position,
+        title: '',
+      });
+      return newId;
+    },
+    [localNodes, onCreateNode, onViewStateChange, setPendingFocus],
   );
 
   // Structural movement (Story 2.4)
@@ -1389,6 +1513,95 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
     ],
   );
 
+  // ── Phone Outline: counts, figures, path and the detail sheet ──────────
+  const filterCounts = useMemo(
+    () => countOutlineFilters(effectiveModel.nodes, riskNodeIds),
+    [effectiveModel.nodes, riskNodeIds],
+  );
+  const pointFigures = useMemo(() => rolledUpPoints(effectiveModel.nodes), [effectiveModel.nodes]);
+
+  // "Where you are": around the selected row, or, with none, around the row
+  // at the top of the scrolled list.
+  const topRowIndex = isPhone ? (virtualizer.range?.startIndex ?? 0) : 0;
+  const pathAnchorId =
+    focusedNodeId !== null && rows.some((r) => r.nodeId === focusedNodeId)
+      ? focusedNodeId
+      : (rows[topRowIndex]?.nodeId ?? null);
+  const phonePath = useMemo(
+    () => (isPhone && pathAnchorId !== null ? ancestorPath(effectiveModel.nodes, pathAnchorId) : []),
+    [isPhone, pathAnchorId, effectiveModel.nodes],
+  );
+
+  const sheetNode = isPhone && sheetNodeId !== null
+    ? localNodes.find((n) => n.id === sheetNodeId) ?? null
+    : null;
+  const sheetParent = sheetNode?.parentId
+    ? localNodes.find((n) => n.id === sheetNode.parentId) ?? null
+    : null;
+
+  // An item removed while its sheet is open (undo, a collaborator) closes it.
+  useEffect(() => {
+    if (sheetNodeId !== null && isPhone && !localNodes.some((n) => n.id === sheetNodeId)) {
+      setSheetNodeId(null);
+    }
+  }, [sheetNodeId, isPhone, localNodes]);
+
+  const openSheet = useCallback((nodeId: string) => {
+    setSheetFocusTitle(false);
+    setSheetNodeId(nodeId);
+  }, []);
+
+  const rowElement = useCallback(
+    (nodeId: string) => parentRef.current?.querySelector<HTMLElement>(`[data-node-id="${nodeId}"]`) ?? null,
+    [],
+  );
+
+  /**
+   * Close the sheet and give focus back to its row. A title typed in the
+   * sheet commits on blur, but Escape unmounts the input without one, so the
+   * pending title is committed here first (an unchanged title is a no-op).
+   */
+  const closeSheet = useCallback(() => {
+    const nodeId = sheetNodeId;
+    setSheetNodeId(null);
+    if (nodeId === null) return;
+    const pending = localNodes.find((n) => n.id === nodeId);
+    if (pending) handleTitleCommit(nodeId, pending.title);
+    setFocusedNodeId(nodeId);
+    setPendingFocus(nodeId);
+  }, [sheetNodeId, localNodes, handleTitleCommit, setPendingFocus]);
+
+  /** Create from the sheet and show the new item in it, ready to be named. */
+  const createFromSheet = useCallback(
+    (create: () => string) => {
+      // A new item starts "Not started" with no finding; under a filter that
+      // excludes it, it would be created out of sight.
+      setPhoneFilter('all');
+      const newId = create();
+      setSheetFocusTitle(true);
+      setSheetNodeId(newId);
+    },
+    [],
+  );
+
+  /** Leave the sheet for a full panel: the row, not the sheet, is the trigger. */
+  const leaveSheetFor = useCallback(
+    (nodeId: string, open: () => void) => {
+      const pending = localNodes.find((n) => n.id === nodeId);
+      if (pending) handleTitleCommit(nodeId, pending.title);
+      rowElement(nodeId)?.focus({ preventScroll: true });
+      setSheetNodeId(null);
+      open();
+    },
+    [localNodes, handleTitleCommit, rowElement],
+  );
+
+  const selectPhoneFilter = useCallback((filter: OutlineFilter) => {
+    setFilterCollapsedIds(new Set());
+    setPhoneFilter(filter);
+    parentRef.current?.scrollTo({ top: 0 });
+  }, []);
+
   // Find inspected node and related unlock edges
   const inspectedNodeId = selectedEdgeNodeId ?? focusedNodeId;
   const inspectedEdges = React.useMemo(() => {
@@ -1406,7 +1619,26 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   return (
     <div className="pm-outline-container">
       <div className="pm-outline-main">
-        {rows.length === 0 && (
+        {isPhone && localNodes.length > 0 && (
+          <OutlinePhoneToolbar
+            path={phonePath}
+            filter={phoneFilter}
+            counts={filterCounts}
+            onSelectFilter={selectPhoneFilter}
+            onJumpTo={(nodeId) => {
+              void focusNodeByIdInner(nodeId);
+            }}
+          />
+        )}
+        {rows.length === 0 && phoneFilterActive && (
+          <div className="pm-outline-filter-empty" role="status">
+            <p>Nothing matches this filter.</p>
+            <button type="button" onClick={() => selectPhoneFilter('all')}>
+              Show all items
+            </button>
+          </div>
+        )}
+        {rows.length === 0 && !phoneFilterActive && (
           <div className="pm-outline-empty-state" role="status">
             <p className="pm-outline-empty-state__copy">This outline is empty.</p>
             <button
@@ -1490,6 +1722,30 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
             const row = rows[item.rowIndex];
             if (!row) return null;
 
+            if (isPhone) {
+              const finding = findingMap.get(row.nodeId);
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={virtualizer.measureElement}
+                  className="pm-outline-view__item"
+                  style={{ transform: `translateY(${virtualRow.start}px)` }}
+                >
+                  <OutlineCompactRow
+                    row={row}
+                    isSelected={focusedNodeId === row.nodeId}
+                    figure={pointFigures.get(row.nodeId) ?? null}
+                    findingLabel={finding ? findingSeverityLabel(finding.kind) : null}
+                    onSelect={handleRowFocus}
+                    onOpen={openSheet}
+                    onToggleExpand={toggleExpand}
+                    onRowKeyDown={handleRowKeyDown}
+                  />
+                </div>
+              );
+            }
+
             return (
               <div
                 key={virtualRow.key}
@@ -1552,6 +1808,14 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
                   onToggleBodyEdit={(nodeId) => {
                     setEditingBodyNodeId((prev) => (prev === nodeId ? null : nodeId));
                   }}
+                  // Read-only surfaces do not pass onCreateNode, so they never
+                  // get an add-child affordance.
+                  onAddChild={onCreateNode ? addChild : undefined}
+                  // Structural moves without a keyboard or a precise pointer:
+                  // the same domain gestures the structural keys use, offered
+                  // as menu items on phones. Read-only surfaces pass no
+                  // mutation path, so the menu omits them.
+                  onStructuralAction={onCreateNode ? handleStructuralMove : undefined}
                   coherenceFinding={findingMap.get(row.nodeId)}
                   onDismissFinding={onDismissFinding}
                   onDragStartInit={handleDragStartInit}
@@ -1562,6 +1826,37 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
         </div>
         </div>
       </div>
+
+      {sheetNode && (
+        <OutlinePhoneSheet
+          node={sheetNode}
+          parentTitle={sheetParent ? sheetParent.title : null}
+          finding={findingMap.get(sheetNode.id) ?? null}
+          constraintMessage={constraintMessage?.nodeId === sheetNode.id ? constraintMessage.text : null}
+          focusTitleOnOpen={sheetFocusTitle}
+          canAuthor={Boolean(onCreateNode)}
+          onClose={closeSheet}
+          onTitleChange={handleTitleChange}
+          onTitleCommit={handleTitleCommit}
+          onSetNodeType={handleSetNodeType}
+          onSetDeliveryStatus={handleSetDeliveryStatus}
+          onOpenPlanning={(nodeId) => setPlanningModalNodeId(nodeId)}
+          onOpenSchedule={(nodeId) => setScheduleNodeId(nodeId)}
+          onOpenBrief={(nodeId) =>
+            leaveSheetFor(nodeId, () => {
+              if (onOpenInspector) {
+                onOpenInspector({ nodeId, tab: 'brief' });
+              } else {
+                setEditingBodyNodeId(nodeId);
+              }
+            })
+          }
+          onStructuralAction={handleStructuralMove}
+          onAddChild={(nodeId) => createFromSheet(() => addChild(nodeId))}
+          onAddBelow={(nodeId) => createFromSheet(() => createSibling(nodeId))}
+          onDismissFinding={onDismissFinding}
+        />
+      )}
 
       {/* Accessible Drag Announcement Live Region */}
       <div

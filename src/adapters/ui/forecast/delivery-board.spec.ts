@@ -177,12 +177,17 @@ describe('DeliveryBoard', () => {
   it('shows the level step when no plan exists', () => {
     const markup = html({ ...baseProps, plan: null, result: null });
     expect(markup).toContain('What are you forecasting?');
+    // The Hairline "lanes" figure sits above the step, decorative.
+    expect(markup).toMatch(/<div class="pm-empty-lanes" aria-hidden="true" data-testid="empty-lanes-figure">/);
+    expect(markup.indexOf('empty-lanes-figure')).toBeLessThan(markup.indexOf('What are you forecasting?'));
   });
 
   it('asks for configuration when the plan has no baseline', () => {
     const incomplete = createForecastPlan({ projectId: PROJECT_ID });
     const markup = html({ ...baseProps, plan: incomplete, result: null });
     expect(markup).toContain('Finish the plan configuration');
+    expect(markup.indexOf('empty-lanes-figure')).toBeGreaterThan(-1);
+    expect(markup.indexOf('empty-lanes-figure')).toBeLessThan(markup.indexOf('Finish the plan configuration'));
   });
 
   it('shows the empty result without fabricating a date', () => {
@@ -199,5 +204,7 @@ describe('DeliveryBoard', () => {
     });
     expect(markup).toContain('Nothing scheduled');
     expect(markup).toContain('Drag Backlog work into a sprint to start the plan.');
+    // The sprint columns already show the empty sprints; no figure repeats them.
+    expect(markup).not.toContain('empty-lanes-figure');
   });
 });

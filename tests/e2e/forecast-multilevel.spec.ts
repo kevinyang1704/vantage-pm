@@ -46,6 +46,8 @@ async function setupMixedHierarchy(page: import('@playwright/test').Page, second
   await page.goto(PRODUCT_APP_URL);
   await expect(page.getByText('Storage Available')).toBeVisible({ timeout: 30_000 });
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+  // The new project becomes current asynchronously; wait for it before opening a view.
+  await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
   await page.locator('.pm-side-nav__item[aria-label="Outline"]').waitFor({ state: 'visible', timeout: 30_000 });
   await page.getByLabel('Outline').click();
   await expect(page.locator('[role="tree"]')).toBeVisible();
@@ -57,8 +59,8 @@ async function setupMixedHierarchy(page: import('@playwright/test').Page, second
   const firstInput = page.locator('input.pm-outline-row__title-input').first();
   await firstInput.fill('Theme One');
   await waitForProjectRevisionAdvance(page, () => firstInput.blur());
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Theme', exact: true }).click());
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Theme', exact: true }).click());
 
   // Component (row 2, child of Theme)
   await firstInput.focus();
@@ -68,7 +70,7 @@ async function setupMixedHierarchy(page: import('@playwright/test').Page, second
   await row2Input.fill('Component One');
   await waitForProjectRevisionAdvance(page, () => row2Input.blur());
   await row2.locator('.pm-outline-row__type-tag').click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Component', exact: true }).click());
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Component', exact: true }).click());
 
   // Feature (row 3, child of Component)
   await row2Input.focus();
@@ -78,7 +80,7 @@ async function setupMixedHierarchy(page: import('@playwright/test').Page, second
   await row3Input.fill('Feature One');
   await waitForProjectRevisionAdvance(page, () => row3Input.blur());
   await row3.locator('.pm-outline-row__type-tag').click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Feature', exact: true }).click());
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click());
 
   if (secondTheme) {
     await row3Input.focus();
@@ -88,7 +90,7 @@ async function setupMixedHierarchy(page: import('@playwright/test').Page, second
     await input.fill('Theme Two');
     await waitForProjectRevisionAdvance(page, () => input.blur());
     await row4.locator('.pm-outline-row__type-tag').click();
-    await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Theme', exact: true }).click());
+    await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Theme', exact: true }).click());
   }
 
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
@@ -353,15 +355,15 @@ test('retyping and deleting a ranked, bucketed node preserves the invalid refere
   // ── Retype: Theme Two becomes a Component while ranked and bucketed. ──
   const themeTwoRow = outlineRows.nth(3);
   await themeTwoRow.locator('input.pm-outline-row__title-input').focus();
-  await themeTwoRow.getByRole('button', { name: 'THEME', exact: true }).click();
-  await page.getByRole('button', { name: 'Component', exact: true }).click();
-  await expect(outlineRows.nth(3).getByRole('button', { name: 'COMPONENT', exact: true })).toBeVisible();
+  await themeTwoRow.getByRole('button', { name: 'Theme', exact: true }).click();
+  await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Component', exact: true }).click();
+  await expect(outlineRows.nth(3).getByRole('button', { name: 'Component', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
   // The preserved policy: the retyped node is NOT silently normalized out of
   // scope — it stays as an invalid reference with an explicit exclude
   // affordance (Story 21.2 AC 7 as ruled; AC 18.1-4).
-  await expect(page.getByText('invalid reference — exclude to resolve').first()).toBeVisible();
+  await expect(page.getByText('invalid reference, exclude to resolve').first()).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Remove Theme Two from the priority list' }),
   ).toBeVisible();
@@ -381,7 +383,7 @@ test('retyping and deleting a ranked, bucketed node preserves the invalid refere
   // (titled `(removed Theme)` once the node no longer resolves), never
   // silently dropped from scope. The retyped Theme Two reference is invalid
   // as well — both remain visible together.
-  await expect(page.getByText('invalid reference — exclude to resolve')).toHaveCount(2);
+  await expect(page.getByText('invalid reference, exclude to resolve')).toHaveCount(2);
   await expect(
     page.getByRole('button', { name: 'Remove (removed Theme) from the priority list' }),
   ).toBeVisible();
@@ -392,7 +394,7 @@ test('retyping and deleting a ranked, bucketed node preserves the invalid refere
   await expect(
     page.getByRole('button', { name: 'Remove (removed Theme) from the priority list' }),
   ).toHaveCount(0);
-  await expect(page.getByText('invalid reference — exclude to resolve')).toHaveCount(1);
+  await expect(page.getByText('invalid reference, exclude to resolve')).toHaveCount(1);
 
   page.off('console', onConsole);
   page.off('pageerror', onPageError);

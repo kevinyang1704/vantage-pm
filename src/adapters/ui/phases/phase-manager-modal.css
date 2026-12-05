@@ -81,11 +81,6 @@
   color: var(--pm-text-primary);
 }
 
-.pm-phase-modal__input:focus {
-  outline: none;
-  border-color: var(--pm-focus);
-}
-
 .pm-phase-modal__btn {
   padding: 8px 16px;
   border-radius: 6px;
@@ -97,7 +92,7 @@
 
 .pm-phase-modal__btn--primary {
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-phase-modal__btn--primary:hover:not(:disabled) {
@@ -112,7 +107,7 @@
 
 .pm-phase-modal__btn--danger {
   background: var(--pm-danger);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-phase-modal__btn--sm {
@@ -156,7 +151,7 @@
 .pm-phase-modal__arrow-btn {
   background: transparent;
   border: none;
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   line-height: 1;
   padding: 2px 4px;
   cursor: pointer;
@@ -164,8 +159,11 @@
 }
 
 .pm-phase-modal__arrow-btn:disabled {
-  opacity: 0.2;
+  opacity: 1;
   cursor: not-allowed;
+  background: var(--pm-elevated);
+  border-color: var(--pm-border);
+  color: var(--pm-text-muted);
 }
 
 .pm-phase-modal__item-content {
@@ -182,7 +180,7 @@
 
 .pm-phase-modal__node-count {
   font-family: var(--pm-font-sans);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   background: var(--pm-surface);
   padding: 2px 6px;
@@ -222,3 +220,120 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The manager
+   opts into the shared contract in ../phone-panel.css: full-width panel,
+   pinned header, one scrolling body, and a delete-confirm sub-view whose
+   actions sit in the pinned footer. Desktop keeps the centred 520px dialog. */
+@media (max-width: 767px) {
+  /* The desktop scrim fades the whole subtree; on a full-screen panel that
+     would fade the panel too, so the translucency moves into the fill. */
+  .pm-phase-modal__backdrop {
+    background-color: color-mix(in srgb, var(--pm-canvas) 85%, transparent);
+    opacity: 1;
+  }
+
+  .pm-phase-modal.pm-phone-panel {
+    height: var(--pm-vv-height, 100%);
+    border: 0;
+    border-radius: 0;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__body {
+    padding: var(--pm-space-5);
+    gap: var(--pm-space-4);
+    /* The panel footer contract owns the bottom edge; the body itself is the
+       single scroll region. */
+    overflow-y: auto;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__create-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__input,
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__select {
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__btn {
+    min-height: 44px;
+    font-size: 0.9375rem;
+  }
+
+  /* One phase row per block: the reorder column, the name and the two actions
+     do not fit side by side at 320px. */
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__item {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--pm-space-2);
+    padding: var(--pm-space-2) var(--pm-space-3);
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__edit-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--pm-space-2);
+    grid-column: 1 / -1;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__edit-row .pm-phase-modal__input {
+    flex: 1 1 100%;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__item-content {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__phase-name {
+    overflow-wrap: anywhere;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__arrow-btn {
+    min-width: 44px;
+    min-height: 22px;
+    font-size: 0.75rem;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__item-actions {
+    flex-direction: column;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__action-btn {
+    min-height: 44px;
+    padding: 0 var(--pm-space-2);
+    font-size: 0.8125rem;
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__close-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* Delete-confirm sub-view: stacked question, reassignment select, then the
+     actions in the pinned footer. */
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__delete-confirm {
+    padding: var(--pm-space-5);
+    gap: var(--pm-space-4);
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__actions {
+    flex-direction: column;
+    align-items: stretch;
+    /* Bled to the panel edges: the body's gutter would otherwise show beside
+       the pinned footer while the confirm content scrolls under it. */
+    margin: 0 calc(-1 * var(--pm-space-5)) calc(-1 * var(--pm-space-5));
+  }
+
+  .pm-phase-modal.pm-phone-panel .pm-phase-modal__actions .pm-phase-modal__btn {
+    width: 100%;
+  }
+}
+

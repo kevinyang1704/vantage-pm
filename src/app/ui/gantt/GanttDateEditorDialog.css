@@ -22,6 +22,20 @@
   max-width: 90vw;
 }
 
+/* Phone-panel wrappers (`pm-phone-panel__header` / `__body` / `__footer`).
+   On desktop they must not add a box of their own: the desktop card keeps its
+   original single flow, and the phone-only close control stays hidden. Below
+   768px the media block at the end of this file turns them into the pinned
+   header, the single scroll body and the pinned action row. */
+.pm-gantt-dialog__header,
+.pm-gantt-dialog__body {
+  display: contents;
+}
+
+.pm-gantt-dialog__close {
+  display: none;
+}
+
 .pm-gantt-dialog__title {
   margin: 0 0 16px 0;
   font-size: 15px;
@@ -89,6 +103,100 @@
 .pm-gantt-dialog__btn--save {
   border: none;
   background-color: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   font-weight: 600;
+}
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../../../adapters/ui/shell/responsive.ts.
+   The dialog opts into the shared contract in
+   ../../../adapters/ui/phone-panel.css: full-width panel, one scrolling body,
+   and a Cancel / Save Schedule row pinned to the visual viewport so it stays
+   above the on-screen keyboard. Controls meet the 44px touch floor and the
+   title row carries an explicit close control (the phone opens this dialog
+   from a timeline bar tap, so there is no visible desktop cancel path beside
+   it). Declarations that the contract also sets are repeated here with the
+   panel's own specificity so the phone layout does not depend on stylesheet
+   order. The 767 literal is the single phone breakpoint. */
+@media (max-width: 767px) {
+  .pm-gantt-dialog.pm-phone-panel {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: hidden;
+    background-color: var(--pm-surface);
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pm-space-3);
+    padding: var(--pm-space-3) max(var(--pm-space-5), env(safe-area-inset-right, 0px))
+      var(--pm-space-3) max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+    background-color: var(--pm-surface);
+    border-bottom: 1px solid var(--pm-border);
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    font-size: 16px;
+    overflow-wrap: anywhere;
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    background-color: transparent;
+    border: 0;
+    border-radius: var(--pm-radius-sm);
+    color: var(--pm-text-secondary);
+    font-size: 16px;
+    cursor: pointer;
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__body {
+    display: block;
+    padding: var(--pm-space-4) max(var(--pm-space-5), env(safe-area-inset-right, 0px))
+      var(--pm-space-6) max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+  }
+
+  /* A date input is the row the keyboard opens over: full width, 44px tall and
+     a 16px face so the phone does not zoom the page on focus. */
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__input {
+    min-height: 44px;
+    font-size: 1rem;
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__label {
+    font-size: 13px;
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__error {
+    font-size: 13px;
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__actions {
+    position: sticky;
+    bottom: 0;
+    flex-wrap: wrap;
+    gap: var(--pm-space-3);
+    padding: var(--pm-space-3) max(var(--pm-space-5), env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--pm-space-3) + env(safe-area-inset-bottom, 0px));
+    background-color: var(--pm-surface);
+    border-top: 1px solid var(--pm-border);
+  }
+
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+    font-size: 0.9375rem;
+  }
 }

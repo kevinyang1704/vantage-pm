@@ -19,6 +19,7 @@ import type {
   WorkspaceOverviewProjection,
   WorkspaceProjectRow,
   WorkspaceStatusCounts,
+  WorkspacePoints,
   WorkspaceThemeRow,
   WorkspaceFeatureRow,
 } from '../../contracts/workspace-overview';
@@ -143,6 +144,32 @@ function addStatus(counts: {
   if (status === 'in_progress') counts.inProgress += 1;
   else if (status === 'delivered') counts.delivered += 1;
   else counts.notStarted += 1;
+}
+
+/**
+ * Story points over a set of Features. A delivered Feature counts its whole
+ * estimate as done; an in-progress Feature counts its recorded done points
+ * (clamped to the estimate); anything else counts none. Features with no
+ * estimate add nothing to either figure and are counted as unestimated.
+ */
+export function tallyPoints(
+  features: readonly Pick<Node, 'deliveryStatus' | 'effortPoints' | 'effortPointsDone'>[],
+): WorkspacePoints {
+  let done = 0;
+  let total = 0;
+  let unestimated = 0;
+  for (const f of features) {
+    if (f.effortPoints === null) {
+      unestimated += 1;
+      continue;
+    }
+    total += f.effortPoints;
+    if (f.deliveryStatus === 'delivered') done += f.effortPoints;
+    else if (f.deliveryStatus === 'in_progress' && f.effortPointsDone !== null) {
+      done += Math.min(Math.max(f.effortPointsDone, 0), f.effortPoints);
+    }
+  }
+  return Object.freeze({ done, total, unestimated });
 }
 
 function freezeCounts(counts: {
@@ -285,6 +312,9 @@ export function projectWorkspaceProjectRow(input: ProjectAnalysisInput): Workspa
         effort: effortCount,
       }),
       statusCounts: freezeCounts(themeTally),
+      points: tallyPoints(
+        featureNodes.filter((n) => attribution.get(n.id) === row.themeId),
+      ),
       features: Object.freeze(themeFeatures),
     });
   });
@@ -305,6 +335,7 @@ export function projectWorkspaceProjectRow(input: ProjectAnalysisInput): Workspa
     phaseCount: phases.length,
     featureCount: featureNodes.length,
     statusCounts: freezeCounts(projectTally),
+    points: tallyPoints(featureNodes),
     unattributedFeatureCount,
     openFindingCount,
     coverage: Object.freeze({

@@ -8,7 +8,11 @@
  * forecast confidence. No dragging, resizing or date mutation.
  */
 
-import type { TimelineDomain, TimelineScheduleState } from '../../../application/workspace/workspace-overview-timeline';
+import type {
+  TimelineDomain,
+  TimelineScheduleState,
+  TimelineTick,
+} from '../../../application/workspace/workspace-overview-timeline';
 import {
   computeTimelineBar,
   computeTimelineTicks,
@@ -16,10 +20,64 @@ import {
 } from '../../../application/workspace/workspace-overview-timeline';
 import './theme-timeline.css';
 
+/**
+ * Tick ceiling for the phone layout (mobile browser release).
+ *
+ * The shared axis sits in a full-width row on a phone, but that row is still
+ * only ~250px wide at 320 — a month-and-year label is ~50px, so at most three
+ * of them fit with a clear gap. Desktop keeps the projection's own adaptive
+ * set (up to 8 ticks) because the third grid column is wide enough there.
+ */
+export const PHONE_TIMELINE_AXIS_MAX_TICKS = 3;
+
 export interface ThemeTimelineAxisProps {
   readonly domain: TimelineDomain;
   readonly todayIso: string | null;
   readonly label: string;
+  /**
+   * Upper bound on rendered ticks. Omitted on desktop, where the projection's
+   * adaptive set is already legible.
+   *
+   * Positions and labels always come from `computeTimelineTicks`, so the axis
+   * still states the same shared range; this only picks how many of those
+   * ticks are drawn (plan step 2: "if a label set cannot fit, render fewer
+   * ticks — never overlapping text"). The phone stylesheet is what makes the
+   * phone set legible, by anchoring the two edge labels inside the track.
+   */
+  readonly maxTicks?: number;
+}
+
+/**
+ * Evenly spaced subset of the projected ticks, always keeping the first and
+ * the last so the axis reads as the domain's range rather than an arbitrary
+ * slice. An omitted/invalid cap returns the projection's set untouched, which
+ * is the desktop path.
+ */
+export function thinTicks(
+  ticks: readonly TimelineTick[],
+  maxTicks?: number,
+): readonly TimelineTick[] {
+  if (maxTicks === undefined || !Number.isFinite(maxTicks)) return ticks;
+  const limit = Math.floor(maxTicks);
+  if (limit < 1 || ticks.length <= limit) return ticks;
+  if (limit === 1) return ticks.slice(0, 1);
+
+  const picked: TimelineTick[] = [];
+  for (let step = 0; step < limit; step += 1) {
+    picked.push(ticks[Math.round((step * (ticks.length - 1)) / (limit - 1))]);
+  }
+  return Object.freeze(picked);
+}
+
+/**
+ * Near either end of the track a centred tick label would spill over the row,
+ * so the phone stylesheet anchors it to that edge instead. The classes are
+ * inert above the breakpoint, so desktop geometry is unchanged.
+ */
+export function tickEdgeModifier(percent: number): string {
+  if (percent < 8) return ' pm-theme-timeline-axis__tick--start';
+  if (percent > 92) return ' pm-theme-timeline-axis__tick--end';
+  return '';
 }
 
 function formatExactDate(iso: string): string {
@@ -40,8 +98,13 @@ export function todayLabelEdgeModifier(percent: number): string {
   return '';
 }
 
-export function ThemeTimelineAxis({ domain, todayIso, label }: ThemeTimelineAxisProps): React.ReactElement {
-  const ticks = computeTimelineTicks(domain);
+export function ThemeTimelineAxis({
+  domain,
+  todayIso,
+  label,
+  maxTicks,
+}: ThemeTimelineAxisProps): React.ReactElement {
+  const ticks = thinTicks(computeTimelineTicks(domain), maxTicks);
   const todayPercent = todayIso ? todayPositionPercent(domain, todayIso) : null;
 
   return (
@@ -50,7 +113,7 @@ export function ThemeTimelineAxis({ domain, todayIso, label }: ThemeTimelineAxis
         {ticks.map((tick) => (
           <span
             key={`${tick.label}-${tick.leftPercent}`}
-            className={`pm-theme-timeline-axis__tick pm-theme-timeline-axis__tick--${tick.kind}`}
+            className={`pm-theme-timeline-axis__tick pm-theme-timeline-axis__tick--${tick.kind}${tickEdgeModifier(tick.leftPercent)}`}
             style={{ left: `${tick.leftPercent}%` }}
           >
             {tick.label}

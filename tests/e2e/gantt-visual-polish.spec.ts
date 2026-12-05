@@ -23,7 +23,7 @@ async function setRowType(page: PwPage, rowIndex: number, typeLabel: string): Pr
   const dropdown = page.locator('.pm-outline-row__type-dropdown');
   await expect(dropdown).toBeVisible();
   await dropdown.locator(`button:has-text("${typeLabel}")`).click();
-  await expect(tag).toHaveText(typeLabel.toUpperCase());
+  await expect(tag).toHaveText(typeLabel);
 }
 
 /** Give the nth outline row a start–end schedule via the natural-language modal. */

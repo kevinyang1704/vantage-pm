@@ -91,8 +91,8 @@ const COPY: Readonly<Record<ProductCommandRejected['code'], RejectionFeedback>> 
     resultingState: 'The forecast was not changed; your selection is preserved.',
   }),
   FORECAST_SPRINT_PLAN_INVALID: Object.freeze({
-    cause: 'That sprint plan could not be saved; the plan is missing or has not changed.',
-    resultingState: 'The sprint plan was not changed; your selection is preserved.',
+    cause: 'That sprint plan is unchanged, or there is no forecast plan to put it on.',
+    resultingState: 'The sprints were not changed.',
   }),
   FORECAST_SCENARIO_INVALID: Object.freeze({
     cause: 'That scenario could not be saved — its identity is already in use or its patch references a node that is not a Feature.',

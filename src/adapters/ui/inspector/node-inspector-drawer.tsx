@@ -19,6 +19,7 @@ import { MarkdownViewer } from '../markdown/markdown-viewer';
 import { MarkdownEditor } from '../markdown/markdown-editor';
 import { NODE_BRIEF_TEMPLATES } from '../../../domain/templates/node-brief-templates';
 import { deliveryStatusLabel, deliveryStatusModifier } from '../vocabulary';
+import { focusableWithin, useShellMode } from '../shell/responsive';
 import { formatNodeTypeLabel } from '../../../domain/tree/node-type.policy';
 import {
   clampInspectorWidth,
@@ -85,6 +86,15 @@ const TAB_NAMES: Readonly<Record<InspectorTab, string>> = Object.freeze({
 });
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/**
+ * Collapse a blank brief to null, exactly as the save path persists it. Used to
+ * compare "what we asked to save" against "what the read model now holds", which
+ * is how the editor knows a write landed instead of being refused.
+ */
+function normalizeBrief(body: string | null | undefined): string | null {
+  return body == null || body.trim().length === 0 ? null : body;
+}
 
 /** "Nov 2 – Nov 6, 2026" from ISO plain dates (string parsing only, no Date objects). */
 export function formatInspectorDateRange(start: string | null, end: string | null): string | null {
@@ -163,12 +173,28 @@ export function NodeInspectorDrawer({
   const [unlockDirection, setUnlockDirection] = React.useState<'unlocks' | 'unlockedBy'>('unlocks');
   const [selectedUnlockTargetId, setSelectedUnlockTargetId] = React.useState<string>('');
   const [decisionDrafts, setDecisionDrafts] = React.useState<Readonly<Record<string, string>>>({});
-  const [isPreview, setIsPreview] = React.useState(false);
+  const [isPreview, setIsPreview] = React.useState(true);
   const [draftBody, setDraftBody] = React.useState<string>(node?.bodyText ?? '');
   const [showUnsavedPrompt, setShowUnsavedPrompt] = React.useState(false);
+  /**
+   * The draft we asked the repository to persist, or `undefined` when no save is
+   * outstanding. It stays set while the write is in flight and after a refusal,
+   * so the editor only returns to read mode once the read model agrees — a
+   * refused save must leave the draft in the editor (the rejection copy promises
+   * "your input is preserved") instead of hiding it behind read mode, which is
+   * what used to happen and forced a retype to retry.
+   */
+  const pendingSaveRef = useRef<string | null | undefined>(undefined);
   const currentNodeIdRef = useRef<string | null>(null);
+  const wasOpenRef = useRef(false);
   const previousBodyRef = useRef('');
   const panelRef = useRef<HTMLDivElement>(null);
+  // The control that opened the drawer; focus returns here when it closes.
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
+  // Below the phone breakpoint the drawer covers the app, so it becomes a
+  // modal surface (Tab contained). Above it the rail is docked and the rest of
+  // the app stays reachable, so Tab is left alone.
+  const isPhonePanel = useShellMode() === 'phone';
 
   // Drag-to-resize (E16-UX1). Width lives in the caller's view-state lane;
   // the drag tracks a local value and commits on each move for a live feel.
@@ -222,19 +248,33 @@ export function NodeInspectorDrawer({
   useEffect(() => {
     if (!node) {
       currentNodeIdRef.current = null;
+      wasOpenRef.current = false;
       previousBodyRef.current = '';
+      pendingSaveRef.current = undefined;
       setDraftBody('');
       setShowUnsavedPrompt(false);
+      setIsPreview(true);
       return;
     }
     if (currentNodeIdRef.current !== node.id) {
       currentNodeIdRef.current = node.id;
+      pendingSaveRef.current = undefined;
       setDraftBody(node.bodyText ?? '');
       setShowUnsavedPrompt(false);
+      setIsPreview(true);
     } else {
       const previousBody = previousBodyRef.current;
-      setDraftBody((draft) => draft === previousBody ? (node.bodyText ?? '') : draft);
+      setDraftBody((draft) => (draft === previousBody ? (node.bodyText ?? '') : draft));
+      if (isOpen && !wasOpenRef.current) {
+        setIsPreview(true);
+      }
     }
+    // The write landed: only now leave edit mode.
+    if (pendingSaveRef.current !== undefined && normalizeBrief(node.bodyText) === pendingSaveRef.current) {
+      pendingSaveRef.current = undefined;
+      setIsPreview(true);
+    }
+    wasOpenRef.current = isOpen;
     previousBodyRef.current = node.bodyText ?? '';
   }, [node, isOpen]);
 
@@ -242,12 +282,17 @@ export function NodeInspectorDrawer({
 
   const handleSaveDraft = (): void => {
     if (!node) return;
-    const trimmed = draftBody.trim();
-    const bodyText = trimmed.length === 0 ? null : draftBody;
-    // The central handler compares persisted and pending values. Calling it
-    // again permits retry after rejection and reverting an in-flight save.
-    onSetNodeBodyText(node.id, bodyText);
     setShowUnsavedPrompt(false);
+    if (!isDirty) {
+      // Nothing to write: leaving the editor is the whole save.
+      setIsPreview(true);
+      return;
+    }
+    const bodyText = normalizeBrief(draftBody) === null ? null : draftBody;
+    // The central handler compares persisted and pending values — calling it
+    // again permits retry after a refusal.
+    pendingSaveRef.current = normalizeBrief(bodyText);
+    onSetNodeBodyText(node.id, bodyText);
   };
 
   const handleDiscardDraft = (): void => {
@@ -295,13 +340,61 @@ export function NodeInspectorDrawer({
     return () => window.removeEventListener('keydown', handler);
   }, [isOpen, onClose, isDirty, showUnsavedPrompt, activeTab, draftBody, node]);
 
+  // Remember where focus came from, and return it there on close (the drawer
+  // leaves the tree on unmount / on the next render after `isOpen` turns
+  // false). Declared before the primary-control effect below so the capture
+  // still sees the trigger rather than the panel's own first control.
+  useEffect(() => {
+    if (!isOpen) return;
+    const trigger = document.activeElement;
+    triggerFocusRef.current =
+      trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
+    return () => {
+      const element = triggerFocusRef.current;
+      triggerFocusRef.current = null;
+      if (element?.isConnected) element.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+
   // Move focus into the active tab's primary control on open (E16-UX2).
   useEffect(() => {
     if (isOpen && panelRef.current) {
       const primary = panelRef.current.querySelector<HTMLElement>('[data-inspector-primary]');
       primary?.focus({ preventScroll: true });
     }
-  }, [isOpen, activeTab]);
+  }, [isOpen, activeTab, isPreview]);
+
+  // Below 768px the drawer is a full-width overlay, so Tab stays inside it.
+  // Bubble phase plus `defaultPrevented` keeps an editor's own Tab handling
+  // (e.g. list indentation in the brief) authoritative.
+  useEffect(() => {
+    if (!isOpen || !isPhonePanel) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab' || event.defaultPrevented) return;
+      const panel = panelRef.current;
+      const focusable = focusableWithin(panel);
+      if (!panel || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!(active instanceof Node) || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isPhonePanel]);
 
   if (!isOpen) return null;
 
@@ -361,7 +454,7 @@ export function NodeInspectorDrawer({
   return (
     <div
       ref={panelRef}
-      className={`pm-inspector${isResizing ? ' pm-inspector--resizing' : ''}`}
+      className={`pm-inspector pm-phone-panel${isResizing ? ' pm-inspector--resizing' : ''}`}
       style={onWidthChange ? { width, minWidth: width } : undefined}
       role="region"
       aria-label="Node inspector"
@@ -385,7 +478,7 @@ export function NodeInspectorDrawer({
         />
       )}
 
-      <div className="pm-inspector__header">
+      <div className="pm-inspector__header pm-phone-panel__header">
         <div className="pm-inspector__heading">
           <span className="pm-inspector__title" title={node?.title ?? 'No item selected'}>
             {node?.title || 'No item selected'}
@@ -396,7 +489,7 @@ export function NodeInspectorDrawer({
         </div>
         <button
           type="button"
-          className="pm-inspector__close"
+          className="pm-inspector__close pm-phone-panel__close"
           aria-label="Close inspector"
           title="Close"
           onClick={handleRequestClose}
@@ -404,6 +497,12 @@ export function NodeInspectorDrawer({
           <InspectorIcon name="close" />
         </button>
       </div>
+
+      {/* Phone treatment: below 768px this wrapper is the panel's single
+          scroll region (`pm-phone-panel__body`) so the properties and the tab
+          strip scroll away with the content. On desktop it is
+          `display: contents`, leaving the docked rail's layout untouched. */}
+      <div className="pm-inspector__scroll pm-phone-panel__body">
 
       {node && (
         <dl className="pm-inspector__props">
@@ -502,6 +601,12 @@ export function NodeInspectorDrawer({
           <p className="pm-inspector__empty">Select an item to inspect it.</p>
         ) : activeTab === 'brief' ? (
           <div className="pm-inspector__brief">
+            {/* Commit / cancel. On a phone this is the panel's sticky footer
+                (`pm-phone-panel__footer`) so Save, Discard and the unsaved
+                banner stay above the on-screen keyboard; on desktop the
+                wrapper is `display: contents` and the row keeps its place
+                inside the brief column. */}
+            <div className="pm-inspector__brief-actions pm-phone-panel__footer">
             {showUnsavedPrompt && (
               <div className="pm-inspector__unsaved-banner" role="alert">
                 <p className="pm-inspector__unsaved-text">You have unsaved changes in this brief.</p>
@@ -575,6 +680,7 @@ export function NodeInspectorDrawer({
                 )}
                 <button
                   type="button"
+                  data-inspector-primary={isPreview ? '' : undefined}
                   className="pm-inspector__icon-btn"
                   onClick={() => setIsPreview((prev) => !prev)}
                   aria-label={isPreview ? 'Edit' : 'Preview'}
@@ -583,6 +689,7 @@ export function NodeInspectorDrawer({
                   <InspectorIcon name={isPreview ? 'edit' : 'preview'} />
                 </button>
               </div>
+            </div>
             </div>
 
             {draftBody.trim().length === 0 && !isPreview && (
@@ -605,7 +712,11 @@ export function NodeInspectorDrawer({
             )}
 
             {isPreview ? (
-              <MarkdownViewer source={draftBody.length === 0 ? null : draftBody} />
+              draftBody.trim().length === 0 ? (
+                <p className="pm-inspector__empty">No brief yet. Click Edit to write one.</p>
+              ) : (
+                <MarkdownViewer source={draftBody} />
+              )
             ) : (
               <MarkdownEditor
                 dataInspectorPrimary
@@ -832,7 +943,7 @@ export function NodeInspectorDrawer({
                           onClick={() => target && onFocusNode(target.id)}
                           title={`Focus ${target?.title || 'Untitled'}`}
                         >
-                          → {target?.title || 'Untitled'}
+                          {target?.title || 'Untitled'}
                         </button>
                         {onDeleteUnlockEdge && (
                           <button
@@ -853,6 +964,7 @@ export function NodeInspectorDrawer({
             </section>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

@@ -22,12 +22,17 @@ export interface ForecastSurfaceProps extends ForecastWorkspaceProps {
    * delivery milestone labels; absence falls back to feature titles.
    */
   readonly groupTitle?: (id: string) => string | null;
+  /** The milestone (phase, else nearest theme) an item counts toward on the phone Forecast. */
+  readonly milestoneGroup?: (id: string) => import('../../../application/forecast/forecast-milestones').MilestoneGroup | null;
+  /** An item's groups, top of the tree first (phone Forecast re-prioritize). */
+  readonly ancestorsOf?: (id: string) => readonly import('../../../application/forecast/sprint-scenarios').PriorityAncestor[];
   /** Unlock edges between nodes: a dependency on the Delivery Board. */
   readonly unlockEdges?: readonly Readonly<{ sourceNodeId: string; targetNodeId: string }>[];
   /** Save the Delivery Board's sprint plan; `addFeatureId` joins the plan first. */
   readonly onSetSprintPlan?: (
     sprintPlan: import('../../../domain/forecast/forecast-plan.entity').ForecastSprintPlan,
     addFeatureId?: string,
+    options?: { readonly pointsPerSprint?: number },
   ) => Promise<boolean>;
 }
 
@@ -40,7 +45,7 @@ export function ForecastSurface(props: ForecastSurfaceProps): React.ReactElement
   }, []);
 
   if (view === 'list') {
-    const { unlockEdges: _unlockEdges, onSetSprintPlan: _onSetSprintPlan, ...workspaceProps } = props;
+    const { unlockEdges: _unlockEdges, onSetSprintPlan: _onSetSprintPlan, milestoneGroup: _milestoneGroup, ancestorsOf: _ancestorsOf, ...workspaceProps } = props;
     return <ForecastWorkspace {...workspaceProps} onSwitchView={() => switchTo('board')} />;
   }
 

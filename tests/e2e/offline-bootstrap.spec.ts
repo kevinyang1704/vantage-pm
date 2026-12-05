@@ -119,7 +119,7 @@ test.describe('Story 1.5: Offline Bootstrap', () => {
 
     // And edits stay allowed, with persistence (never certification) reported unavailable
     await expect(page.getByText('Edits accepted · Persistence unavailable')).toBeVisible();
-    await expect(page.getByText('🚫 Edits blocked')).not.toBeVisible();
+    await expect(page.getByText('Edits blocked')).not.toBeVisible();
   });
 
   test('installed-PWA offline operability: shell stays interactive when offline', async ({ page }) => {

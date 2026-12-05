@@ -66,6 +66,14 @@ pub fn run_migrations(conn: &mut Connection) -> Result<RecoveryDecision, Reposit
         return Ok(RecoveryDecision::MigratedNoop);
     }
 
+    // A desktop database from the public vantage-pm build of late Oct 2026 is
+    // at v20 with local-file tables (its v20) but no Delivery Board column
+    // (PMApp's v20). Add the column so the v21 step lands on a complete v20.
+    if current == 20 && !forecast_plans_has_sprint_plan(conn)? {
+        conn.execute_batch("ALTER TABLE forecast_plans ADD COLUMN sprint_plan TEXT NOT NULL DEFAULT '{}';")
+            .map_err(|_| RepositoryError::IntegrityFailed)?;
+    }
+
     // Pre-migration snapshot protection happens at the caller level (it needs
     // a file path); the runner here only executes ordered transactional steps.
     for step in migration_steps() {
@@ -92,6 +100,13 @@ pub fn run_migrations(conn: &mut Connection) -> Result<RecoveryDecision, Reposit
     }
 
     Ok(RecoveryDecision::MigratedNoop)
+}
+
+fn forecast_plans_has_sprint_plan(conn: &Connection) -> Result<bool, RepositoryError> {
+    let mut stmt = conn
+        .prepare("SELECT 1 FROM pragma_table_info('forecast_plans') WHERE name = 'sprint_plan'")
+        .map_err(|_| RepositoryError::IntegrityFailed)?;
+    stmt.exists([]).map_err(|_| RepositoryError::IntegrityFailed)
 }
 
 // ── Read-only recovery adjudication (E9-FR11, E9-UX2) ──────────────────────
@@ -236,5 +251,56 @@ mod tests {
             .filter_map(Result::ok)
             .any(|name| name == "delivery_status");
         assert!(has_column, "v9 migration must add nodes.delivery_status");
+    }
+
+    fn has_table(conn: &Connection, name: &str) -> bool {
+        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
+            .unwrap()
+            .exists([name])
+            .unwrap()
+    }
+
+    #[test]
+    fn pmapp_v20_database_gains_local_file_tables_at_v21() {
+        // A PMApp desktop database at v20 (Delivery Board, no local-file tables).
+        let mut conn = setup_conn();
+        conn.pragma_update(None, "user_version", 20).unwrap();
+        assert!(!has_table(&conn, "local_file_state"));
+
+        assert_eq!(run_migrations(&mut conn).unwrap(), RecoveryDecision::MigratedNoop);
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        for table in ["local_file_state", "local_file_recovery", "local_file_receipt"] {
+            assert!(has_table(&conn, table), "{table} missing after v21");
+        }
+    }
+
+    #[test]
+    fn public_v20_database_gains_delivery_board_column_and_opens_at_v21() {
+        // A desktop database from the public vantage-pm build at its v20:
+        // local-file tables present, Delivery Board column absent.
+        let mut conn = setup_conn();
+        conn.execute_batch(crate::db::local_file::DDL).unwrap();
+        conn.execute_batch("ALTER TABLE forecast_plans DROP COLUMN sprint_plan;").unwrap();
+        conn.pragma_update(None, "user_version", 20).unwrap();
+        assert!(!forecast_plans_has_sprint_plan(&conn).unwrap());
+
+        assert_eq!(run_migrations(&mut conn).unwrap(), RecoveryDecision::MigratedNoop);
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        assert!(forecast_plans_has_sprint_plan(&conn).unwrap());
+        assert!(has_table(&conn, "local_file_state"));
+    }
+
+    #[test]
+    fn public_v21_database_opens_without_migrating() {
+        // The public build's v21 (local-file tables plus Delivery Board) is the
+        // same shape as PMApp's v21, so it opens as-is.
+        let mut conn = setup_conn();
+        conn.execute_batch(crate::db::local_file::DDL).unwrap();
+        conn.pragma_update(None, "user_version", 21).unwrap();
+        assert_eq!(CURRENT_SCHEMA_VERSION, 21);
+        assert_eq!(run_migrations(&mut conn).unwrap(), RecoveryDecision::MigratedNoop);
+        assert_eq!(adjudicate_startup(&conn).unwrap(), StartupState::Ready);
     }
 }

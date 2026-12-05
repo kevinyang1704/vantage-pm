@@ -60,11 +60,8 @@
 }
 
 .pm-tree-region-action:focus-visible {
-  outline: none;
   background-color: var(--pm-focus-bg);
   color: var(--pm-text-on-focus);
-  border-left: 2px solid var(--pm-focus);
-  padding-left: 7px;
 }
 
 /* ── Error ───────────────────────────────────────────────────────── */

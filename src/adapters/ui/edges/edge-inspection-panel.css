@@ -43,7 +43,7 @@
   background: transparent;
   border: 1px solid transparent;
   font-family: var(--pm-font-sans);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-text-muted);
   padding: 4px 8px;
@@ -100,9 +100,8 @@
 
 .pm-edge-inspection-panel__node-type {
   font-family: var(--pm-font-sans);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.5px;
   color: var(--pm-accent);
 }
 
@@ -124,7 +123,6 @@
   font-family: var(--pm-font-sans);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.5px;
   color: var(--pm-text-muted);
   margin: 0;
 }
@@ -173,19 +171,19 @@
 
 .pm-edge-inspection-panel__arrow {
   color: var(--pm-text-muted);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-edge-inspection-panel__edge-details {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-edge-inspection-panel__node-badge {
   font-family: var(--pm-font-sans);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   background: var(--pm-surface);
   padding: 1px 4px;
@@ -195,7 +193,7 @@
 
 .pm-edge-inspection-panel__violation-badge {
   font-family: var(--pm-font-sans);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
   color: var(--pm-flag-seq);
   background: var(--pm-seq-bg);
@@ -251,7 +249,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
 }
 
@@ -267,7 +265,7 @@
 .pm-edge-inspection-panel__submit-btn {
   padding: 6px 12px;
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   border: none;
   border-radius: 4px;
   font-size: 12px;

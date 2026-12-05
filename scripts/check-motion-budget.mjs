@@ -2,8 +2,10 @@
 /**
  * check-motion-budget.mjs — machine-enforceable motion budget rule from EXPERIENCE.md Open Item #11.
  *
- * Scans src/adapters/ui for any transition or animation property outside the single
- * sanctioned metadata reveal (opacity 110ms ease-out / opacity 0ms under reduced motion).
+ * Scans src/adapters/ui for any transition or animation property outside the
+ * sanctioned metadata reveal (opacity 110ms ease-out / opacity 0ms under reduced motion)
+ * and the facelift's token-based hover/press feedback (see isTokenTransition).
+ * Keyframe animations stay forbidden.
  *
  * Usage: node scripts/check-motion-budget.mjs
  * Exit code: 0 = clean, 1 = violations found
@@ -16,6 +18,19 @@ import { fileURLToPath } from 'node:url';
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = join(__dirname, '..');
 const UI_DIR = join(ROOT, 'src', 'adapters', 'ui');
+
+/**
+ * Impeccable facelift motion (docs/UX-CONTRACT.md §8, amended 2026-12-03):
+ * hover and press feedback may transition colour, background, border,
+ * outline colour, opacity or transform, and only through the motion tokens
+ * (120–200ms on --pm-ease-out, 0ms under reduced motion).
+ */
+const TOKEN_TRANSITION_PART =
+  /^(color|background-color|border-color|outline-color|opacity|transform) var\(--pm-motion-(fast|base|slow)\) var\(--pm-ease-out\)$/;
+
+export function isTokenTransition(value) {
+  return value.split(',').every((part) => TOKEN_TRANSITION_PART.test(part.trim()));
+}
 
 export function scanMotionBudget(content, filename = 'inline') {
   const violations = [];
@@ -38,7 +53,8 @@ export function scanMotionBudget(content, filename = 'inline') {
         val === 'opacity 110ms ease-out' ||
         val === 'opacity 0ms' ||
         val === 'none' ||
-        val === 'opacity';
+        val === 'opacity' ||
+        isTokenTransition(val);
       if (!isAllowed) {
         violations.push({
           file: filename,

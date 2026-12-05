@@ -42,7 +42,7 @@
 }
 
 .pm-affected-panel__badge {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 10px;
@@ -93,7 +93,6 @@
   color: var(--pm-text-primary);
   margin: 0 0 4px 0;
   font-family: var(--pm-font-sans);
-  letter-spacing: 0.05em;
 }
 
 .pm-affected-panel__empty-sub {
@@ -143,7 +142,7 @@
 }
 
 .pm-affected-panel__shift-pill {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 4px;
@@ -171,7 +170,7 @@
 
 .pm-affected-panel__summary {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   font-family: var(--pm-font-sans);
 }
@@ -184,7 +183,7 @@
 }
 
 .pm-affected-panel__btn {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   padding: 4px 10px;
   border-radius: 4px;
@@ -205,9 +204,86 @@
 
 .pm-affected-panel__btn--primary {
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-affected-panel__btn--primary:hover {
   background: var(--pm-accent-strong-hover);
 }
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The panel opts
+   into the shared contract in ../phone-panel.css: below 768px the 360px docked
+   rail is a full-width surface (`pm-phone-panel`) whose pinned header and
+   single scrolling body (`pm-phone-panel__header` / `__body`) keep each
+   affected item and its acknowledge row reachable. The component gates focus
+   return, Escape and Tab containment on `useShellMode() === 'phone'`; the
+   declarations the contract also makes are repeated here with the panel's own
+   specificity so the phone layout does not depend on stylesheet order. */
+@media (max-width: 767px) {
+  .pm-affected-panel {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: 100%;
+    height: var(--pm-vv-height, 100%);
+    border-left: 0;
+    z-index: 1000;
+  }
+
+  .pm-affected-panel__header {
+    flex: 0 0 auto;
+    padding: var(--pm-space-3) var(--pm-space-5);
+    padding-left: max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--pm-space-5), env(safe-area-inset-right, 0px));
+  }
+
+  .pm-affected-panel__title-wrap {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .pm-affected-panel__title {
+    overflow-wrap: anywhere;
+  }
+
+  .pm-affected-panel__close-btn {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .pm-affected-panel__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: var(--pm-space-4) max(var(--pm-space-4), env(safe-area-inset-right, 0px))
+      calc(var(--pm-space-6) + env(safe-area-inset-bottom, 0px))
+      max(var(--pm-space-4), env(safe-area-inset-left, 0px));
+  }
+
+  .pm-affected-panel__item {
+    padding: var(--pm-space-3);
+  }
+
+  .pm-affected-panel__item-header {
+    flex-wrap: wrap;
+    gap: var(--pm-space-2);
+  }
+
+  .pm-affected-panel__node-link {
+    min-height: 44px;
+    overflow-wrap: anywhere;
+  }
+
+  .pm-affected-panel__actions {
+    flex-wrap: wrap;
+    margin-top: var(--pm-space-2);
+  }
+
+  .pm-affected-panel__btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+    font-size: var(--pm-font-control-size);
+  }
+}
+

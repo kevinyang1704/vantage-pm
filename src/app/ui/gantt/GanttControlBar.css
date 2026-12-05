@@ -1,4 +1,4 @@
-/* Gantt control bar (Story 7.2) — Meridian tokens only, no literal hex. */
+/* Gantt control bar (Story 7.2, Impeccable facelift). Meridian tokens only, no literal hex. */
 
 .pm-gantt-control-bar {
   display: flex;
@@ -11,6 +11,9 @@
   color: var(--pm-text-secondary);
   flex-wrap: wrap;
   gap: var(--pm-space-3);
+  /* The scale/range controls are the only way to change the timeline window.
+     A short viewport must give up timeline height before it clips them. */
+  flex-shrink: 0;
 }
 
 .pm-gantt-control-bar__left {
@@ -47,7 +50,7 @@
 
 .pm-gantt-control-bar__seg-btn--selected {
   background-color: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   font-weight: 600;
 }
 
@@ -80,9 +83,9 @@
 
 .pm-gantt-control-bar__fit-btn--active,
 .pm-gantt-control-bar__fit-btn[aria-pressed="true"] {
-  background-color: color-mix(in srgb, var(--pm-accent) 15%, transparent);
+  background-color: var(--pm-accent-soft);
   border-color: var(--pm-accent);
-  color: var(--pm-accent);
+  color: var(--pm-accent-ink);
 }
 
 .pm-gantt-control-bar__right {
@@ -95,24 +98,82 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border-radius: var(--pm-radius-full);
-  padding: 2px 8px;
+  padding: 0;
   font-size: var(--pm-font-control-size);
+  font-variant-numeric: tabular-nums;
 }
 
+/* Counts are quiet text, not pills (facelift T2). */
 .pm-gantt-control-bar__badge--undated {
-  background-color: color-mix(in srgb, var(--pm-text-muted) 10%, transparent);
-  border: 1px solid var(--pm-border);
-  color: var(--pm-text-muted);
+  color: var(--pm-text-secondary);
 }
 
 .pm-gantt-control-bar__badge--out-of-window {
-  background-color: color-mix(in srgb, var(--pm-accent) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--pm-accent) 20%, transparent);
-  color: var(--pm-accent);
+  color: var(--pm-accent-ink);
 }
 
 .pm-gantt-control-bar__badge-count {
   font-weight: 600;
   color: var(--pm-text-secondary);
+}
+
+/* ── Phone: reachable, unclipped controls ─────────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` in src/adapters/ui/shell/responsive.ts: the
+   767px block is the phone side of that single breakpoint. The bar wraps:
+   scale on one line, the date range and Fit on the next, the counts after
+   that, so every control is visible without a hidden sideways scroll
+   (facelift T5). The timeline keeps its own scroll box below. */
+@media (max-width: 767px) {
+  .pm-gantt-control-bar {
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--pm-space-2);
+    padding: var(--pm-space-2) var(--pm-space-3);
+    padding-left: calc(var(--pm-space-3) + env(safe-area-inset-left, 0px));
+    padding-right: calc(var(--pm-space-3) + env(safe-area-inset-right, 0px));
+  }
+
+  .pm-gantt-control-bar__left,
+  .pm-gantt-control-bar__right {
+    flex-wrap: wrap;
+    gap: var(--pm-space-2);
+    min-width: 0;
+  }
+
+  .pm-gantt-control-bar__date-controls {
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .pm-gantt-control-bar__date-input {
+    min-width: 0;
+    max-width: 9.5rem;
+  }
+
+  /* 44px-high touch targets; the segmented scale stays a single group. */
+  .pm-gantt-control-bar__seg-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 var(--pm-space-3);
+    font-size: 0.8125rem;
+  }
+
+  .pm-gantt-control-bar__date-input {
+    min-height: 44px;
+    font-size: 0.8125rem;
+  }
+
+  .pm-gantt-control-bar__fit-btn {
+    min-height: 44px;
+    min-width: 44px;
+    margin-left: 0;
+    padding: 0 var(--pm-space-3);
+    font-size: 0.8125rem;
+  }
+
+  .pm-gantt-control-bar__badge {
+    min-height: 28px;
+    white-space: nowrap;
+  }
 }

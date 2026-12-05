@@ -19,6 +19,21 @@ async function openOutline(page: Page): Promise<void> {
   await expect(page.locator('[role="tree"]')).toBeVisible();
 }
 
+/**
+ * Opens the Forecast list view. The view now lands on the Delivery board
+ * (forecast-view.fixture seeds the list preference for product specs, but these
+ * collaboration fixtures build their own contexts), and the scenarios below are
+ * written against the list: planner inputs, the priority list and the live
+ * completion block.
+ */
+async function openForecastList(page: Page): Promise<void> {
+  await page.locator('nav.pm-side-nav').getByRole('button', { name: 'Forecast', exact: true }).click();
+  const listView = page.getByRole('button', { name: 'List view', exact: true });
+  if (await listView.isVisible()) await listView.click();
+  // Postcondition of the switch: the board's own control is gone.
+  await expect(listView).toHaveCount(0);
+}
+
 const syncIndicator = (page: Page) => page.locator('.pm-sync-indicator');
 const firstTitle = (page: Page) => page.locator('input.pm-outline-row__title-input').first();
 
@@ -403,9 +418,9 @@ test('a grouped edit (assigning two people at once) and its grouped undo sync wh
   await openOutline(owner);
   await firstTitle(owner).fill('Feature Alpha');
   await afterRevision(owner, () => firstTitle(owner).blur());
-  await owner.getByRole('button', { name: 'NO TYPE' }).first().click();
+  await owner.getByRole('button', { name: 'No type' }).first().click();
   await afterRevision(owner, () => owner.getByRole('button', { name: 'Feature', exact: true }).click());
-  await owner.locator('nav.pm-side-nav').getByRole('button', { name: 'Forecast', exact: true }).click();
+  await openForecastList(owner);
   const continueBtn = owner.getByRole('button', { name: 'Continue', exact: true });
   if (await continueBtn.isVisible()) await continueBtn.click();
   await owner.getByLabel('Points per sprint').fill('20');
@@ -433,7 +448,7 @@ test('a grouped edit (assigning two people at once) and its grouped undo sync wh
   await share.getByRole('button', { name: 'Done' }).click();
   await expect(syncIndicator(owner)).toContainText('Synced');
   await inviteAndJoin(owner, joiner);
-  await joiner.locator('nav.pm-side-nav').getByRole('button', { name: 'Forecast', exact: true }).click();
+  await openForecastList(joiner);
   await expect(joiner.getByRole('button', { name: 'Assign people to Feature Alpha (required)' })).toBeVisible();
 
   // One Apply assigning two people is one grouped edit: both reach the teammate.
@@ -452,3 +467,4 @@ test('a grouped edit (assigning two people at once) and its grouped undo sync wh
   await expect(owner.getByRole('button', { name: 'Assign people to Feature Alpha (required)' })).toBeVisible();
   await expect(joiner.getByRole('button', { name: 'Assign people to Feature Alpha (required)' })).toBeVisible({ timeout: 15_000 });
 });
+

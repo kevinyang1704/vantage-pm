@@ -8,6 +8,7 @@
 import React from 'react';
 import type { GanttRow } from '../../../contracts/gantt';
 import { GANTT_HIERARCHY_DEFAULT_WIDTH } from '../../../application/gantt/gantt-hierarchy-width';
+import { formatNodeTypeLabel } from '../../../domain/tree/node-type.policy';
 import './GanttHierarchyColumn.css';
 
 export interface GanttHierarchyColumnProps {
@@ -55,13 +56,18 @@ export function GanttHierarchyColumn({
       role="tree"
       aria-label="Gantt Plan Hierarchy"
       className="pm-gantt-hierarchy"
-      style={{
-        width: `${width}px`,
-        minWidth: `${width}px`,
-        maxWidth: `${width}px`,
-        borderRight: '1px solid var(--pm-border)',
-        backgroundColor: 'var(--pm-surface)',
-      }}
+      style={
+        {
+          // The width travels as a custom property rather than an inline
+          // `width`, so the phone stylesheet can substitute a compact column
+          // without changing this component's state or the resizer's
+          // `aria-valuenow`. On the desktop breakpoint the stylesheet resolves
+          // this property back to exactly `${width}px`.
+          '--pm-gantt-hierarchy-width': `${width}px`,
+          borderRight: '1px solid var(--pm-border)',
+          backgroundColor: 'var(--pm-surface)',
+        } as React.CSSProperties
+      }
     >
       {headerSpacerPx > 0 && (
         <div
@@ -117,7 +123,16 @@ export function GanttHierarchyColumn({
                 }}
                 className="pm-gantt-hierarchy__caret"
               >
-                {row.isCollapsed ? '▶' : '▼'}
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
+                  <path
+                    d={row.isCollapsed ? 'M3.5 2 6.5 5 3.5 8' : 'M2 3.5 5 6.5 8 3.5'}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </button>
             ) : (
               <span className="pm-gantt-hierarchy__caret-spacer" />
@@ -134,7 +149,7 @@ export function GanttHierarchyColumn({
                     : 'pm-gantt-hierarchy__type--other'
                 }`}
               >
-                {row.nodeType.slice(0, 3)}
+                {formatNodeTypeLabel(row.nodeType)}
               </span>
             )}
 
@@ -159,7 +174,7 @@ export function GanttHierarchyColumn({
             {/* Orphan Glyph */}
             {isOrphan && (
               <span
-                title="Risk — no unlock relationships or hierarchy connections"
+                title="Risk: no unlock relationships or hierarchy connections"
                 className="pm-gantt-hierarchy__flag pm-gantt-hierarchy__flag--orphan"
               >
                 ●

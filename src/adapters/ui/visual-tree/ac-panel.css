@@ -43,7 +43,7 @@
 }
 
 .pm-ac-title {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-primary);
   line-height: 1.3;
 }

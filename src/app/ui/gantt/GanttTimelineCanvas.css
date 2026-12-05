@@ -17,11 +17,8 @@
   display: flex;
   height: var(--pm-gantt-band-h, 24px);
   min-height: var(--pm-gantt-band-h, 24px);
-  background: linear-gradient(to right,
-    transparent, var(--pm-border) 48px,
-    var(--pm-border) calc(100% - 48px), transparent
-  ) no-repeat bottom / 100% 1px, var(--pm-surface);
-  border-bottom: none;
+  background-color: var(--pm-surface);
+  border-bottom: 1px solid var(--pm-border);
   position: sticky;
   top: 0;
   z-index: 10;
@@ -31,9 +28,9 @@
   border-right: 1px solid var(--pm-border);
   padding: 2px 0;
   text-indent: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--pm-text-muted);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 500;
+  color: var(--pm-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -124,9 +121,10 @@
   align-items: center;
   justify-content: space-between;
   padding: 0 4px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
+  line-height: 1;
   font-weight: 500;
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -251,7 +249,7 @@
 }
 
 .pm-gantt-canvas__bar--ws.is-ws1 {
-  color: var(--pm-text-on-focus);
+  color: var(--pm-workstream-ink);
 }
 
 .pm-gantt-canvas__derived-rail--ws {
@@ -264,12 +262,12 @@
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) .pm-gantt-canvas__bar--ws {
-    color: var(--pm-text-on-focus);
+    color: var(--pm-on-accent);
   }
 }
 
 :root[data-theme="light"] .pm-gantt-canvas__bar--ws {
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-gantt-canvas__popover {
@@ -278,8 +276,8 @@
   background-color: var(--pm-elevated);
   border: 1px solid var(--pm-border-strong);
   border-radius: 6px;
-  padding: 8px 12px;
-  font-size: 11px;
+  padding: var(--pm-space-2) var(--pm-space-3);
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-primary);
   max-width: 300px;
 }
@@ -304,18 +302,18 @@
 
 .pm-gantt-canvas__popover-btn {
   background: none;
-  border: 1px solid var(--pm-border);
-  color: var(--pm-text-muted);
-  border-radius: 3px;
-  padding: 2px 8px;
-  font-size: 10px;
+  border: 1px solid var(--pm-border-strong);
+  color: var(--pm-text-primary);
+  border-radius: var(--pm-radius-sm);
+  padding: var(--pm-space-1) var(--pm-space-2);
+  font-size: var(--pm-font-section-label-size);
   cursor: pointer;
 }
 
 .pm-gantt-canvas__popover-btn--primary {
   background-color: var(--pm-accent-strong);
   border: none;
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   font-weight: 600;
 }
 
@@ -333,12 +331,14 @@
 .pm-gantt-canvas__phase-footer-chip {
   position: absolute;
   height: 100%;
-  padding: 2px 6px;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--pm-accent);
-  background-color: color-mix(in srgb, var(--pm-accent) 8%, transparent);
-  border-left: 2px solid var(--pm-accent);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--pm-space-2);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 500;
+  color: var(--pm-accent-ink);
+  background-color: var(--pm-accent-soft);
+  border-inline: 1px solid var(--pm-border);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

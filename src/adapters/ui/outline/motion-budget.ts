@@ -11,6 +11,19 @@ export interface MotionViolation {
   reason: string;
 }
 
+/**
+ * Impeccable facelift motion (docs/UX-CONTRACT.md §8, amended 2026-12-03):
+ * hover and press feedback may transition colour, background, border,
+ * outline colour, opacity or transform, and only through the motion tokens
+ * (120–200ms on --pm-ease-out, 0ms under reduced motion).
+ */
+const TOKEN_TRANSITION_PART =
+  /^(color|background-color|border-color|outline-color|opacity|transform) var\(--pm-motion-(fast|base|slow)\) var\(--pm-ease-out\)$/;
+
+export function isTokenTransition(value: string): boolean {
+  return value.split(',').every((part) => TOKEN_TRANSITION_PART.test(part.trim()));
+}
+
 export function scanMotionBudget(content: string, filename = 'inline'): MotionViolation[] {
   const violations: MotionViolation[] = [];
   const lines = content.split('\n');
@@ -30,7 +43,8 @@ export function scanMotionBudget(content: string, filename = 'inline'): MotionVi
         val === 'opacity 110ms ease-out' ||
         val === 'opacity 0ms' ||
         val === 'none' ||
-        val === 'opacity';
+        val === 'opacity' ||
+        isTokenTransition(val);
       if (!isAllowed) {
         violations.push({
           file: filename,

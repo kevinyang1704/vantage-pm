@@ -99,11 +99,6 @@
   color: var(--pm-text-primary);
 }
 
-.pm-schedule-modal__input:focus {
-  outline: none;
-  border-color: var(--pm-focus);
-}
-
 .pm-schedule-modal__preview {
   background: var(--pm-elevated);
   border: 1px solid var(--pm-border);
@@ -116,9 +111,8 @@
 
 .pm-schedule-modal__preview-title {
   font-family: var(--pm-font-sans);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.5px;
   color: var(--pm-text-muted);
   margin: 0;
 }
@@ -136,7 +130,7 @@
 }
 
 .pm-schedule-modal__preview-label {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
@@ -172,7 +166,7 @@
 
 .pm-schedule-modal__btn--primary {
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-schedule-modal__btn--primary:hover:not(:disabled) {
@@ -184,3 +178,52 @@
   color: var(--pm-text-primary);
   border: 1px solid var(--pm-border);
 }
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The editor
+   opts into the shared contract in ../phone-panel.css: full-width panel,
+   pinned header and a Cancel/Apply footer that stays above the on-screen
+   keyboard while the phrase field is focused. Desktop is unchanged. */
+@media (max-width: 767px) {
+  .pm-schedule-modal.pm-phone-panel {
+    border: 0;
+    border-radius: 0;
+  }
+
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__body {
+    padding: var(--pm-space-5);
+    gap: var(--pm-space-4);
+  }
+
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__input {
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__close-btn,
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__btn {
+    min-height: 44px;
+  }
+
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__btn {
+    flex: 1 1 auto;
+    font-size: 0.9375rem;
+  }
+
+  /* Start / end / duration read as one column instead of a 2x2 grid. */
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__preview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__actions {
+    flex-wrap: wrap;
+    margin: 0 calc(-1 * var(--pm-space-5)) calc(-1 * var(--pm-space-5));
+  }
+
+  /* Clear Schedule keeps its own row so Cancel and Apply stay the pair the
+     thumb reaches for. */
+  .pm-schedule-modal.pm-phone-panel .pm-schedule-modal__actions .pm-schedule-modal__btn--secondary:first-child:nth-last-child(3) {
+    flex: 1 1 100%;
+  }
+}
+

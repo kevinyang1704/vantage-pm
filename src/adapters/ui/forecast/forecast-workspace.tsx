@@ -323,6 +323,46 @@ export function ForecastWorkspace({
 
   const activeBacklogWidth = backlogWidth ?? localBacklogWidth;
 
+  const backlogOrderStorageKey = `pmapp:forecast-backlog-order:${projectId}`;
+  const [backlogOrder, setBacklogOrder] = useState<readonly string[]>(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(backlogOrderStorageKey) : null;
+      if (!raw) return [];
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(backlogOrderStorageKey) : null;
+      if (!raw) {
+        setBacklogOrder([]);
+        return;
+      }
+      const parsed: unknown = JSON.parse(raw);
+      setBacklogOrder(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []);
+    } catch {
+      setBacklogOrder([]);
+    }
+  }, [backlogOrderStorageKey]);
+
+  const handleReorderBacklog = useCallback(
+    (orderedIds: readonly string[]): void => {
+      setBacklogOrder(orderedIds);
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(backlogOrderStorageKey, JSON.stringify(orderedIds));
+        }
+      } catch {
+        /* ignore storage failures */
+      }
+    },
+    [backlogOrderStorageKey],
+  );
+
   const [isResizingBacklog, setIsResizingBacklog] = useState(false);
   const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
 
@@ -1760,7 +1800,7 @@ export function ForecastWorkspace({
             <span className="pm-forecast__row-title">
               {f.title || 'Untitled'}
               {f.invalid && (
-                <span className="pm-forecast__row-flag"> · invalid reference — exclude to resolve</span>
+                <span className="pm-forecast__row-flag"> · invalid reference, exclude to resolve</span>
               )}
               {!f.invalid && f.overlap && (
                 <span className="pm-forecast__row-flag"> · overlaps a selected Feature</span>
@@ -2216,6 +2256,12 @@ export function ForecastWorkspace({
           drawerOpen={backlogDrawerOpen}
           closeButtonRef={backlogCloseRef}
           onDragPlannedStart={setDraggedRowId}
+          onDragPlannedEnd={() => {
+            setDraggedRowId(null);
+            setDropIndex(null);
+          }}
+          backlogOrder={backlogOrder}
+          onReorderBacklog={handleReorderBacklog}
         />
       )}
 
@@ -2256,7 +2302,7 @@ export function ForecastWorkspace({
             <div className="pm-forecast__empty">
               <p className="pm-forecast__empty-title">No forecast configured</p>
               <p className="pm-forecast__empty-copy">
-                Configure one team's sprint capacity and start anchor, then select and estimate
+                Configure one team’s sprint capacity and start anchor, then select and estimate
                 existing Features to obtain a persisted, deterministic completion forecast.
               </p>
               <button type="button" className="pm-forecast__button pm-forecast__button--primary" onClick={openConfig}>
@@ -2606,8 +2652,16 @@ export function ForecastWorkspace({
                             >
                               <div className="pm-forecast__group-info">
                                 <span className="pm-forecast__group-badge">
-                                  ⣿ BUCKET {bucketLetterForIndex(slot.groupIndex)} ·{' '}
-                                  {slot.group.featureIds.length} ITEMS · {isStaffed ? 'FIXED ASSIGNMENTS' : 'EQUAL CAPACITY SHARE'}
+                                  <svg className="pm-forecast__group-grip" width="10" height="12" viewBox="0 0 10 12" aria-hidden="true" focusable="false">
+                                    <circle cx="3" cy="3" r="1" fill="currentColor" />
+                                    <circle cx="7" cy="3" r="1" fill="currentColor" />
+                                    <circle cx="3" cy="6" r="1" fill="currentColor" />
+                                    <circle cx="7" cy="6" r="1" fill="currentColor" />
+                                    <circle cx="3" cy="9" r="1" fill="currentColor" />
+                                    <circle cx="7" cy="9" r="1" fill="currentColor" />
+                                  </svg>
+                                  Bucket {bucketLetterForIndex(slot.groupIndex)} ·{' '}
+                                  {slot.group.featureIds.length} {slot.group.featureIds.length === 1 ? 'item' : 'items'} · {isStaffed ? 'Fixed assignments' : 'Equal capacity share'}
                                 </span>
                                 <span className="pm-forecast__group-explanation">
                                   {isStaffed ? (

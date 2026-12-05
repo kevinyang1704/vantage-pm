@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { focusableWithin, useShellMode } from '../shell/responsive';
 import './share-dialog.css';
 
 export type JoinStatus =
@@ -31,8 +32,53 @@ export function JoinDialog(props: JoinDialogProps): React.ReactElement {
   const [name, setName] = useState('');
   const [missing, setMissing] = useState<string | null>(null);
   const firstRef = useRef<HTMLInputElement & HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Below 768px the dialog is a full-width panel covering the app, so Tab
+  // stays inside it. Desktop keeps its current (non-trapping) behaviour.
+  const isPhonePanel = useShellMode() === 'phone';
   const { status } = props;
+
+  // Remember the control that opened the dialog; closing returns focus to it.
+  // Declared before the focus effect below so the capture still sees the
+  // trigger rather than the dialog's own first control.
+  useEffect(() => {
+    const trigger = document.activeElement;
+    const previous = trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
+    return () => {
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
   useEffect(() => { firstRef.current?.focus(); }, [status.kind]);
+
+  useEffect(() => {
+    if (!isPhonePanel) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab' || event.defaultPrevented) return;
+      const panel = panelRef.current;
+      const focusable = focusableWithin(panel);
+      if (!panel || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!(active instanceof Node) || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPhonePanel]);
   const missingMessage = (): string | null => {
     if (!link.trim() && !name.trim()) return 'Paste the invite link and enter your name.';
     if (!link.trim()) return 'Paste the invite link.';
@@ -45,8 +91,8 @@ export function JoinDialog(props: JoinDialogProps): React.ReactElement {
 
   return (
     <div className="pm-share-dialog" role="dialog" aria-modal="true" aria-labelledby="pm-join-title" onKeyDown={onKeyDown} data-testid="join-dialog">
-      <div className="pm-share-dialog__inner">
-        <div className="pm-share-dialog__header">
+      <div ref={panelRef} className="pm-share-dialog__inner pm-phone-panel">
+        <div className="pm-share-dialog__header pm-phone-panel__header">
           <h2 id="pm-join-title" className="pm-share-dialog__title">Join a shared project</h2>
           {status.kind !== 'working' ? (
             <button type="button" className="pm-share-dialog__close" aria-label="Close" onClick={props.onClose}>✕</button>
@@ -81,7 +127,7 @@ export function JoinDialog(props: JoinDialogProps): React.ReactElement {
         {status.kind === 'waiting' ? (
           <section className="pm-share-dialog__region" aria-live="polite">
             <p className="pm-share-dialog__meta">Request sent. Waiting for an owner to approve you; this updates by itself. You can close this and check again later.</p>
-            <div className="pm-share-dialog__footer">
+            <div className="pm-share-dialog__footer pm-phone-panel__footer">
               <button ref={firstRef} type="button" className="pm-share-dialog__button" onClick={props.onCheckAgain}>Check again</button>
             </div>
           </section>
@@ -90,7 +136,7 @@ export function JoinDialog(props: JoinDialogProps): React.ReactElement {
         {status.kind === 'approved' ? (
           <section className="pm-share-dialog__region" aria-live="polite">
             <p className="pm-share-dialog__meta">You were approved. The project is opening.</p>
-            <div className="pm-share-dialog__footer">
+            <div className="pm-share-dialog__footer pm-phone-panel__footer">
               <button ref={firstRef} type="button" className="pm-share-dialog__button" onClick={props.onClose}>Done</button>
             </div>
           </section>
@@ -99,7 +145,7 @@ export function JoinDialog(props: JoinDialogProps): React.ReactElement {
         {status.kind === 'denied' ? (
           <section className="pm-share-dialog__region" aria-live="polite">
             <p className="pm-share-dialog__meta">An owner declined this request. Ask them for a new link if this was a mistake.</p>
-            <div className="pm-share-dialog__footer">
+            <div className="pm-share-dialog__footer pm-phone-panel__footer">
               <button ref={firstRef} type="button" className="pm-share-dialog__button" onClick={props.onClose}>Close</button>
             </div>
           </section>

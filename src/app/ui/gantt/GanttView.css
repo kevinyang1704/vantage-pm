@@ -99,7 +99,7 @@
   width: 1px;
   background: var(--pm-border-strong);
   opacity: 0;
-  transition: opacity 110ms ease-out;
+  transition: opacity var(--pm-motion-fast) var(--pm-ease-out);
 }
 
 .pm-gantt-split__resizer:hover::before,
@@ -115,11 +115,46 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pm-gantt-split__resizer::before {
-    transition: opacity 0ms;
+    transition: none;
   }
 }
 
-.pm-gantt-split__resizer:focus-visible {
-  outline: 2px solid var(--pm-focus);
-  outline-offset: -1px;
+/* ── Phone layout ────────────────────────────────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` in src/adapters/ui/shell/responsive.ts: the
+   767px block is the phone side of that single breakpoint. */
+@media (max-width: 767px) {
+  /* A 9px separator is a scroll dead zone under a finger, and the compact
+     column no longer needs resizing on a phone: the timeline gets the rest of
+     the width. Desktop drag and keyboard resizing are untouched. */
+  .pm-gantt-split__resizer {
+    display: none;
+  }
+
+  /* The legend is reference copy, not a control: shrink it so the split panes
+     keep the height they need instead of scrolling the page. */
+  .pm-gantt-legend {
+    gap: var(--pm-space-1) var(--pm-space-3);
+    padding: var(--pm-space-1) var(--pm-space-3);
+    padding-left: calc(var(--pm-space-3) + env(safe-area-inset-left, 0px));
+    padding-right: calc(var(--pm-space-3) + env(safe-area-inset-right, 0px));
+    font-size: var(--pm-font-section-label-size);
+    line-height: 1.3;
+  }
+
+  .pm-gantt-legend__heading {
+    display: none;
+  }
+
+  .pm-gantt-legend__item svg {
+    width: 28px;
+    height: 12px;
+  }
+
+  .pm-gantt-view__empty-title {
+    font-size: 15px;
+  }
+
+  .pm-gantt-view__empty-copy {
+    font-size: 12px;
+  }
 }

@@ -163,7 +163,7 @@ test.describe('Epic 15: Persistent Side Navigation — Option A (workspace-first
 
       const menu = page.locator('.pm-side-nav__workspace-menu');
       await expect(menu).toBeVisible();
-      await expect(menu).toContainText(/\d+ workspaces? · local/);
+      await expect(menu).toContainText(/\d+ workspaces?, stored locally/);
 
       // Epic 17 supersedes Epic 15's "exactly one Overview action": the menu
       // is now the workspace switcher. Every workspace is a menuitemradio and

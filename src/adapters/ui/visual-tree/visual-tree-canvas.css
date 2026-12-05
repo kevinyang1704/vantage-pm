@@ -4,7 +4,6 @@
 .pm-visual-tree-canvas {
   position: relative;
   box-sizing: border-box;
-  background: radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--pm-accent) 8%, transparent) 5%, transparent 64%), var(--pm-canvas);
   background-color: var(--pm-canvas);
   overflow: hidden;
   width: 100%;
@@ -13,6 +12,11 @@
   min-width: 0;
   min-height: 0;
   outline: none;
+  /* Gesture ownership for the fixed interaction surface, and nowhere else:
+     one-finger drags reach the pan handlers, while two-finger pinch stays the
+     browser's page zoom. Never `touch-action: none`, and never on html/body —
+     that would trap browser zoom for the whole product. */
+  touch-action: pinch-zoom;
 }
 
 .pm-visual-tree-canvas:focus-visible {
@@ -53,8 +57,7 @@
   left: 0;
   font-family: var(--pm-font-mono-meta-sm-family);
   font-size: var(--pm-font-mono-meta-sm-size);
-  color: var(--pm-tag-dim);
-  letter-spacing: 0.05em;
+  color: var(--pm-text-muted);
   pointer-events: none;
   user-select: none;
 }
@@ -69,9 +72,9 @@
   align-items: center;
   gap: 2px;
   padding: 4px;
-  background-color: color-mix(in srgb, var(--pm-surface) 92%, transparent);
+  background-color: var(--pm-surface);
   border: 1px solid var(--pm-border);
-  border-radius: 8px;
+  border-radius: var(--pm-radius-md);
   z-index: 20;
   font-family: var(--pm-font-mono-meta-sm-family);
   font-size: var(--pm-font-mono-meta-sm-size);
@@ -83,26 +86,54 @@
   border: none;
   color: var(--pm-text-secondary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--pm-font-control-size);
   line-height: 1;
-  padding: 5px 8px;
-  border-radius: 5px;
+  padding: var(--pm-space-1) var(--pm-space-2);
+  border-radius: var(--pm-radius-sm);
   cursor: pointer;
 }
 
 .pm-viewport-control:hover {
-  background-color: color-mix(in srgb, var(--pm-accent) 12%, transparent);
-  color: var(--pm-text-primary);
-}
-
-.pm-viewport-control:focus-visible {
-  outline: 2px solid var(--pm-focus);
-  outline-offset: -1px;
+  background-color: var(--pm-accent-soft);
+  color: var(--pm-accent-ink);
 }
 
 .pm-viewport-percent {
   min-width: 44px;
   text-align: center;
   color: var(--pm-text-primary);
+  font-family: var(--pm-font-mono);
+  font-size: var(--pm-font-figure-sm-size);
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Phone viewport controls ─────────────────────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` in src/adapters/ui/shell/responsive.ts: the
+   767px block below is the phone side of that single breakpoint. The same
+   controls, thumb-sized and moved to the bottom-right corner where one hand
+   can reach them; every desktop size above stays exactly as it is. */
+@media (max-width: 767px) {
+  .pm-viewport-controls {
+    top: auto;
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    right: 12px;
+    gap: 4px;
+    padding: 4px;
+  }
+
+  /* 44 x 44 CSS pixel minimum, matching the shell's `.pm-touch-target` floor. */
+  .pm-viewport-control {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 var(--pm-space-3);
+    font-size: 15px;
+  }
+
+  .pm-viewport-percent {
+    min-width: 52px;
+    font-size: var(--pm-font-section-label-size);
+  }
 }

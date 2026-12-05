@@ -42,7 +42,7 @@
 }
 
 .pm-coherence-panel__badge {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 10px;
@@ -93,7 +93,6 @@
   color: var(--pm-text-primary);
   margin: 0 0 4px 0;
   font-family: var(--pm-font-sans);
-  letter-spacing: 0.05em;
 }
 
 .pm-coherence-panel__empty-sub {
@@ -110,7 +109,6 @@
   margin: 0 0 10px 0;
   font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.06em;
   color: var(--pm-text-secondary);
   display: flex;
   align-items: center;
@@ -124,9 +122,9 @@
   width: 18px;
   height: 18px;
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   border-radius: 3px;
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 800;
   font-family: var(--pm-font-sans);
 }
@@ -174,15 +172,15 @@
 
 .pm-coherence-panel__action-hint {
   margin: 4px 0 0 0;
-  font-size: 11px;
-  color: var(--pm-warning);
+  font-size: var(--pm-font-section-label-size);
+  color: var(--pm-text-secondary);
   line-height: 1.3;
 }
 
 .pm-coherence-panel__shares {
   display: flex;
   gap: 12px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   margin-top: 4px;
 }
@@ -196,7 +194,7 @@
   background: transparent;
   border: 1px solid var(--pm-border-strong);
   color: var(--pm-text-muted);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   padding: 4px 10px;
   border-radius: 4px;
@@ -207,3 +205,80 @@
   background: var(--pm-surface);
   color: var(--pm-text-primary);
 }
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The panel opts
+   into the shared contract in ../phone-panel.css: below 768px the 360px docked
+   rail is a full-width surface (`pm-phone-panel`) whose pinned header and
+   single scrolling body (`pm-phone-panel__header` / `__body`) keep the finding
+   list readable and its dismiss action reachable. The component gates focus
+   return, Escape and Tab containment on `useShellMode() === 'phone'`; the
+   declarations the contract also makes are repeated here with the panel's own
+   specificity so the phone layout does not depend on stylesheet order. */
+@media (max-width: 767px) {
+  .pm-coherence-panel {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: 100%;
+    height: var(--pm-vv-height, 100%);
+    border-left: 0;
+    z-index: 1000;
+  }
+
+  .pm-coherence-panel__header {
+    flex: 0 0 auto;
+    padding: var(--pm-space-3) var(--pm-space-5);
+    padding-left: max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--pm-space-5), env(safe-area-inset-right, 0px));
+  }
+
+  .pm-coherence-panel__title-wrap {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .pm-coherence-panel__title {
+    overflow-wrap: anywhere;
+  }
+
+  .pm-coherence-panel__close-btn {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .pm-coherence-panel__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: var(--pm-space-4) max(var(--pm-space-4), env(safe-area-inset-right, 0px))
+      calc(var(--pm-space-6) + env(safe-area-inset-bottom, 0px))
+      max(var(--pm-space-4), env(safe-area-inset-left, 0px));
+  }
+
+  .pm-coherence-panel__group {
+    margin-bottom: var(--pm-space-5);
+  }
+
+  /* One finding per block: the node link, its share counts and its dismiss
+     action do not fit side by side at 320px. */
+  .pm-coherence-panel__item {
+    padding: var(--pm-space-3);
+  }
+
+  .pm-coherence-panel__shares {
+    flex-wrap: wrap;
+    gap: var(--pm-space-2);
+  }
+
+  .pm-coherence-panel__node-link {
+    min-height: 44px;
+    overflow-wrap: anywhere;
+  }
+
+  .pm-coherence-panel__dismiss-btn {
+    align-self: stretch;
+    min-height: 44px;
+  }
+}
+

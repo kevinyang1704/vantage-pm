@@ -304,9 +304,15 @@ export function ScenarioDraftEditor({
       )}
       <div className="pm-forecast__scenario-draft-body" inert={confirmingDiscard}>
       <div className="pm-forecast__scenario-draft-context">
-        <strong>Baseline:</strong> captured at revision {context.baselineRevision} ·{' '}
-        <strong>Model:</strong> {staffed ? 'Staffed Capacity' : 'Shared Capacity'} · <strong>Level:</strong>{' '}
-        {context.planningLevel}
+        <span>
+          <strong>Baseline:</strong> captured at revision {context.baselineRevision}
+        </span>
+        <span>
+          <strong>Model:</strong> {staffed ? 'Staffed Capacity' : 'Shared Capacity'}
+        </span>
+        <span>
+          <strong>Level:</strong> {context.planningLevel}
+        </span>
       </div>
 
       <div ref={alertRef} tabIndex={-1} className="pm-forecast__scenario-alerts">
@@ -491,7 +497,7 @@ export function ScenarioDraftEditor({
                 <div className="pm-forecast__scenario-assignments">
                   <span className="pm-forecast__scenario-assignments-label">Assignments:</span>
                   {isZeroWork ? (
-                    <span className="pm-forecast__completion-note">Zero-work item — assignments not permitted</span>
+                    <span className="pm-forecast__completion-note">Zero-work item: assignments not permitted</span>
                   ) : (
                     roster.map((person) => (
                       <label key={person.id} className="pm-forecast__scenario-person-chip">

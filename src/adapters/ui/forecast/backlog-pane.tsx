@@ -26,7 +26,15 @@
 import { useEffect, useMemo, useRef, useState, useId, useCallback } from 'react';
 import { useVirtualizer, defaultRangeExtractor } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
-import { filterBacklogItems, backlogParentIds, visibleBacklogItems } from './forecast-placement';
+import {
+  filterBacklogItems,
+  backlogParentIds,
+  visibleBacklogItems,
+  calculateDropIndexFromIndexedMidpoints,
+  orderBacklogItems,
+  reorderBacklogIds,
+  type IndexedRowRect,
+} from './forecast-placement';
 
 export interface BacklogItem {
   readonly id: string;
@@ -69,6 +77,11 @@ export interface BacklogPaneProps {
    * like one of its own rows, so a drop moves it to that rank.
    */
   readonly onDragPlannedStart?: (id: string) => void;
+  readonly onDragPlannedEnd?: () => void;
+  /** Optional controlled item ID order for Backlog rows. */
+  readonly backlogOrder?: readonly string[];
+  /** Called with the updated Backlog item ID order after an in-pane drag drop. */
+  readonly onReorderBacklog?: (orderedIds: readonly string[]) => void;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -89,6 +102,9 @@ export function BacklogPane({
   drawerOpen = false,
   closeButtonRef,
   onDragPlannedStart,
+  onDragPlannedEnd,
+  backlogOrder,
+  onReorderBacklog,
 }: BacklogPaneProps): React.ReactElement {
   const [query, setQuery] = useState('');
   const searchId = useId();
@@ -108,11 +124,14 @@ export function BacklogPane({
   const [listScrollMargin, setListScrollMargin] = useState(0);
   /** The row a native HTML5 drag started from — never unmounted mid-drag. */
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [localOrder, setLocalOrder] = useState<readonly string[]>([]);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const effectiveOrder = backlogOrder ?? localOrder;
 
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
   const hierarchyRows = useMemo(
-    () => items.map((it) => ({ ...it, parentId: it.parentId ?? null })),
-    [items],
+    () => orderBacklogItems(items, effectiveOrder).map((it) => ({ ...it, parentId: it.parentId ?? null })),
+    [items, effectiveOrder],
   );
   const parentIds = useMemo(() => backlogParentIds(hierarchyRows), [hierarchyRows]);
   /**
@@ -407,7 +426,7 @@ export function BacklogPane({
     >
       <div className="pm-forecast__backlog-head">
         <div className="pm-forecast__backlog-title">
-          <span>BACKLOG</span>
+          <span>Backlog</span>
           <span className="pm-forecast__backlog-count">
             {notInPlan} of {items.length}
           </span>
@@ -445,8 +464,77 @@ export function BacklogPane({
         className="pm-forecast__backlog-list"
         role="tree"
         aria-label={`${levelLabel} backlog`}
+        onDragOver={(e) => {
+          const types = e.dataTransfer.types;
+          if (
+            !draggingId &&
+            !types.includes('application/x-forecast-backlog-item') &&
+            !types.includes('application/x-forecast-backlog')
+          ) {
+            return;
+          }
+          e.preventDefault();
+          const rects: IndexedRowRect[] = [];
+          filtered.forEach((row, itemIndex) => {
+            const el = rowRefs.current.get(row.id);
+            if (!el) return;
+            const r = el.getBoundingClientRect();
+            rects.push({ top: r.top, height: r.height, itemIndex });
+          });
+          setDropIndex(calculateDropIndexFromIndexedMidpoints(e.clientY, rects));
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDropIndex(null);
+          }
+        }}
+        onDrop={(e) => {
+          const draggedId =
+            draggingId ||
+            e.dataTransfer.getData('application/x-forecast-backlog-item') ||
+            e.dataTransfer.getData('application/x-forecast-backlog') ||
+            e.dataTransfer.getData('text/plain');
+          const targetIndex = dropIndex ?? filtered.length;
+          setDropIndex(null);
+          setDraggingId(null);
+          onDragPlannedEnd?.();
+          if (!draggedId) return;
+          const nextOrder = reorderBacklogIds(
+            hierarchyRows.map((r) => r.id),
+            filtered.map((r) => r.id),
+            draggedId,
+            targetIndex,
+          );
+          if (!nextOrder) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setLocalOrder(nextOrder);
+          onReorderBacklog?.(nextOrder);
+          const movedTitle = hierarchyRows.find((r) => r.id === draggedId)?.title || 'Untitled';
+          onAnnounce?.(`Moved ${movedTitle} in Backlog`);
+        }}
       >
         <div ref={innerRef} className="pm-forecast__backlog-list-inner" style={{ height: `${virtualizer.getTotalSize()}px` }}>
+        {dropIndex !== null && (() => {
+          const vItems = virtualizer.getVirtualItems();
+          let dropLineY = 0;
+          if (dropIndex < filtered.length) {
+            const match = vItems.find((vi) => vi.index === dropIndex);
+            dropLineY = match ? match.start - listScrollMargin : dropIndex * 34;
+          } else if (vItems.length > 0) {
+            const lastItem = vItems[vItems.length - 1];
+            dropLineY = lastItem.end - listScrollMargin;
+          } else {
+            dropLineY = virtualizer.getTotalSize();
+          }
+          return (
+            <div
+              className="pm-forecast__backlog-dropline"
+              aria-hidden="true"
+              style={{ transform: `translateY(${dropLineY}px)` }}
+            />
+          );
+        })()}
         {virtualizer.getVirtualItems().map((virtualItem) => {
           const index = virtualItem.index;
           const it = filtered[index];
@@ -471,14 +559,15 @@ export function BacklogPane({
             aria-current={activeIndex === index ? 'true' : undefined}
             className={`pm-forecast__backlog-row${it.inPlan ? ' pm-forecast__backlog-row--in-plan' : ''}${
               activeIndex === index ? ' pm-forecast__backlog-row--active' : ''
-            }`}
+            }${draggingId === it.id ? ' pm-forecast__backlog-row--dragging' : ''}`}
             tabIndex={activeIndex === index ? 0 : -1}
-            // Every row whose grip promises a drag can be dragged: an unranked
-            // item is added at the drop slot, an `in plan` item is re-ranked
-            // there (same payload as a Priority row drag).
+            // Every row whose grip promises a drag can be dragged: within the
+            // Backlog pane itself to reorder, or onto the Priority list to add
+            // (unranked) / re-rank (`in plan`).
             draggable={!it.overlap}
             onDragStart={(e) => {
               setDraggingId(it.id);
+              e.dataTransfer.setData('application/x-forecast-backlog-item', it.id);
               if (it.inPlan) {
                 onDragPlannedStart?.(it.id);
                 e.dataTransfer.setData('text/plain', it.id);
@@ -486,9 +575,13 @@ export function BacklogPane({
                 return;
               }
               e.dataTransfer.setData('application/x-forecast-backlog', it.id);
-              e.dataTransfer.effectAllowed = 'copy';
+              e.dataTransfer.effectAllowed = 'copyMove';
             }}
-            onDragEnd={() => setDraggingId(null)}
+            onDragEnd={() => {
+              setDraggingId(null);
+              setDropIndex(null);
+              onDragPlannedEnd?.();
+            }}
             onFocus={() => setActiveIndex(index)}
             onKeyDown={(e) => handleRowKeyDown(e, it, index)}
           >
@@ -502,7 +595,16 @@ export function BacklogPane({
                 aria-label={`${collapsedIds.has(it.id) ? 'Expand' : 'Collapse'} ${it.title || 'Untitled'}`}
                 onClick={() => toggleCollapsed(it.id)}
               >
-                {collapsedIds.has(it.id) ? '▶' : '▼'}
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
+                  <path
+                    d={collapsedIds.has(it.id) ? 'M3.5 2 6.5 5 3.5 8' : 'M2 3.5 5 6.5 8 3.5'}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </button>
             ) : (
               <span className="pm-forecast__backlog-caret" aria-hidden="true" />

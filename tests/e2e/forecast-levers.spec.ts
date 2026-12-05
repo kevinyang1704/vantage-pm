@@ -13,8 +13,8 @@ const PRODUCT_APP_URL = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 async function setupPlanWithItem(page: import('@playwright/test').Page): Promise<void> {
   await page.goto(PRODUCT_APP_URL);
   await page.getByLabel('Outline').click();
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await page.getByRole('button', { name: 'Feature', exact: true }).click();
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByLabel('Points per sprint', { exact: true }).fill('10');

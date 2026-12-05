@@ -1,0 +1,99 @@
+/**
+ * Phone panel contract (mobile browser release).
+ *
+ * Every dense panel and dialog in the product already renders a backdrop and a
+ * distinct panel element. Rather than rewriting thirteen components, the phone
+ * treatment is one class contract: add `pm-phone-panel` plus
+ * `pm-phone-panel__header` / `__body` / `__footer` to the markup the panel
+ * already has, and below the 768px breakpoint it becomes a full-width,
+ * full-height panel whose header and action row stay put while only the body
+ * scrolls.
+ *
+ * Commit and cancel live in `__footer`, which is pinned to the visual
+ * viewport rather than the layout viewport and padded by the bottom safe-area
+ * inset, so they remain reachable while the on-screen keyboard is open
+ * (`--pm-vv-height` is published by `useViewportHeightVariable`).
+ *
+ * Meridian tokens only. No box-shadow, no transitions, no animations
+ * (docs/UX-CONTRACT.md §8): a phone panel appears instantly.
+ */
+
+@media (max-width: 767px) {
+  .pm-phone-panel {
+    position: fixed;
+    inset: 0;
+    /* The docked-inspector and drawer widths use !important at their own
+       breakpoints; the phone panel is the widest surface and must win. */
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 100%;
+    height: var(--pm-vv-height, 100%);
+    max-height: var(--pm-vv-height, 100%) !important;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    overflow: hidden;
+    z-index: 1000;
+  } 
+
+  .pm-phone-panel__header {
+    flex: 0 0 auto;
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--pm-space-3);
+    padding-top: var(--pm-space-3);
+    padding-left: max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--pm-space-5), env(safe-area-inset-right, 0px));
+    background-color: var(--pm-surface);
+    border-bottom: 1px solid var(--pm-border);
+  }
+
+  /* The single scroll region inside a phone panel. */
+  .pm-phone-panel__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Commit / cancel. Pinned and safe-area padded so the keyboard cannot
+     cover it. */
+  .pm-phone-panel__footer {
+    flex: 0 0 auto;
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--pm-space-3);
+    padding: var(--pm-space-3) max(var(--pm-space-5), env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--pm-space-3) + env(safe-area-inset-bottom, 0px));
+    background-color: var(--pm-surface);
+    border-top: 1px solid var(--pm-border);
+  }
+
+  /* A reachable close action: never smaller than the 44px touch floor,
+     whatever the panel's own CSS asked for. */
+  .pm-phone-panel__close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* Text-entry rows sit above the keyboard: keep their label and hint
+     stacked so the field keeps a readable width at 320px. */
+  .pm-phone-panel label,
+  .pm-phone-panel .pm-phone-panel__field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pm-space-2);
+  }
+}

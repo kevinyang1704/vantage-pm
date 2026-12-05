@@ -72,10 +72,8 @@
 }
 
 .pm-project-card-name:focus-visible {
-  outline: none;
   background-color: var(--pm-focus-bg);
   color: var(--pm-text-on-focus);
-  border-left: 2px solid var(--pm-focus);
   padding-left: calc(var(--pm-space-5) - 2px);
   border-radius: var(--pm-radius-DEFAULT);
 }
@@ -101,16 +99,13 @@
   color: var(--pm-text-primary);
   background-color: var(--pm-focus-bg);
   border: none;
-  border-left: 2px solid var(--pm-focus);
+  border: 1px solid var(--pm-focus);
   padding: 0;
   padding-left: var(--pm-space-3);
   min-width: 0;
   border-radius: var(--pm-radius-DEFAULT);
 }
 
-.pm-project-card-input:focus {
-  outline: none;
-}
 
 /* ── Create button ──────────────────────────────────────────────── */
 /* Per {components.button}: elevated, text-secondary, 1px border-strong,
@@ -138,10 +133,8 @@
 }
 
 .pm-project-list-create:focus-visible {
-  outline: none;
   background-color: var(--pm-focus-bg);
   color: var(--pm-text-on-focus);
-  border-left: 2px solid var(--pm-focus);
   padding-left: 7px;
 }
 
@@ -166,10 +159,8 @@
 }
 
 .pm-project-card-delete:focus-visible {
-  outline: none;
   color: var(--pm-danger);
   border-color: var(--pm-danger);
-  box-shadow: inset 0 0 0 1px var(--pm-danger);
 }
 
 /* ── Delete confirmation dialog (FR-61, the one blocking modal) ──── */
@@ -223,9 +214,7 @@
 }
 
 .pm-project-delete-input:focus-visible {
-  outline: none;
   border-color: var(--pm-focus);
-  box-shadow: inset 0 0 0 1px var(--pm-focus);
 }
 
 .pm-project-delete-actions {
@@ -263,13 +252,89 @@
 }
 
 .pm-project-delete-confirm:disabled {
-  opacity: 0.5;
-  cursor: default;
   color: var(--pm-text-muted);
   border-color: var(--pm-border);
+  opacity: 1;
+  cursor: not-allowed;
+  background: var(--pm-elevated);
+  border-color: var(--pm-border);
+  color: var(--pm-text-muted);
 }
 
-.pm-project-delete-confirm:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--pm-danger);
+
+/* ── Phone layout (mobile browser release) ──────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` (768) in ../shell/responsive.ts. A project card
+   is a single row on desktop (name, revision, Delete); on a phone the name
+   keeps its own line and the meta + action wrap beneath it, so a long name
+   ellipsizes once instead of squeezing Delete out of the card. Desktop is
+   unchanged.
+
+   Scoped to `.pm-project-list` because `.pm-project-card` is also the class of
+   the workspace overview's project card (workspace-overview.css), which has its
+   own phone layout in that file. */
+@media (max-width: 767px) {
+  .pm-project-list {
+    gap: var(--pm-space-3);
+    padding: var(--pm-space-4);
+  }
+
+  .pm-project-list .pm-project-card {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pm-space-2) var(--pm-space-3);
+    padding: var(--pm-space-3) var(--pm-space-4);
+  }
+
+  .pm-project-list .pm-project-card-name,
+  .pm-project-list .pm-project-card-input {
+    flex: 1 1 100%;
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  /* One ellipsis, never a second line that pushes the action off the card. */
+  .pm-project-list .pm-project-card-name {
+    line-height: 44px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pm-project-list .pm-project-card-revision {
+    margin-left: 0;
+    flex: 0 0 auto;
+  }
+
+  .pm-project-list .pm-project-card-delete {
+    margin-left: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 var(--pm-space-3);
+  }
+
+  .pm-project-list .pm-project-list-create {
+    min-height: 44px;
+  }
+
+  /* The type-to-confirm dialog keeps its card, but its body and buttons have
+     to fit a 320px phone with touch-sized targets. */
+  .pm-project-delete-dialog-inner {
+    max-width: 100%;
+    padding: var(--pm-space-4);
+  }
+
+  .pm-project-delete-input {
+    min-height: 44px;
+    font-size: 1rem;
+  }
+
+  .pm-project-delete-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pm-project-delete-cancel,
+  .pm-project-delete-confirm {
+    min-height: 44px;
+  }
 }

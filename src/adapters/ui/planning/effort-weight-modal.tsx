@@ -2,10 +2,11 @@
  * EffortWeightModal — Modal for setting effort points, strategic weights, custom fields, and phase (Stories 3.2, 3.6, 3.7).
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { OutlineNodeReadModel } from '../../../application/outline/outline-read-model';
 import type { Phase } from '../../../domain/phase/phase.entity';
 import { normalizeFieldKey } from '../../../domain/tree/field.policy';
+import { focusableWithin, useShellMode } from '../shell/responsive';
 import { OutlineIcon } from '../outline/outline-icons';
 import './effort-weight-modal.css';
 
@@ -44,6 +45,62 @@ export const EffortWeightModal: React.FC<EffortWeightModalProps> = ({
   const [isCreatingPhase, setIsCreatingPhase] = useState(false);
   const [newPhaseName, setNewPhaseName] = useState('');
   const prevPhasesLengthRef = React.useRef(phases.length);
+  const panelRef = useRef<HTMLDivElement>(null);
+  /** The control that opened the modal; focus returns there on close. */
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
+  // Below 768px the modal is a full-width panel covering the app, so Tab stays
+  // inside it. Desktop keeps its current (non-trapping) behaviour.
+  const isPhonePanel = useShellMode() === 'phone';
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const trigger = document.activeElement;
+    triggerFocusRef.current =
+      trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
+    return () => {
+      const element = triggerFocusRef.current;
+      triggerFocusRef.current = null;
+      if (element?.isConnected) element.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+
+  // Escape closes the panel (the inline "new phase" row consumes its own
+  // Escape first and marks the event handled); Tab is contained while the
+  // panel is the full-screen phone surface.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab' || !isPhonePanel) return;
+      const panel = panelRef.current;
+      const focusable = focusableWithin(panel);
+      if (!panel || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!(active instanceof Node) || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isPhonePanel, onClose]);
 
   // When a new phase is created, auto-select it
   useEffect(() => {
@@ -110,8 +167,8 @@ export const EffortWeightModal: React.FC<EffortWeightModalProps> = ({
 
   return (
     <div className="pm-effort-modal__backdrop" role="dialog" aria-modal="true" aria-labelledby="effort-modal-title">
-      <div className="pm-effort-modal">
-        <div className="pm-effort-modal__header">
+      <div ref={panelRef} className="pm-effort-modal pm-phone-panel">
+        <div className="pm-effort-modal__header pm-phone-panel__header">
           <h2 id="effort-modal-title" className="pm-effort-modal__title">
             <span className="pm-effort-modal__icon">
               <OutlineIcon name="effort" size={16} />
@@ -120,7 +177,7 @@ export const EffortWeightModal: React.FC<EffortWeightModalProps> = ({
           </h2>
           <button
             type="button"
-            className="pm-effort-modal__close-btn"
+            className="pm-effort-modal__close-btn pm-phone-panel__close"
             onClick={onClose}
             aria-label="Close planning modal"
           >
@@ -132,7 +189,7 @@ export const EffortWeightModal: React.FC<EffortWeightModalProps> = ({
           <span className="pm-effort-modal__node-title">{node.title || '(Untitled Node)'}</span>
         </div>
 
-        <form onSubmit={handleSavePlanning} className="pm-effort-modal__body">
+        <form onSubmit={handleSavePlanning} className="pm-effort-modal__body pm-phone-panel__body">
           <div className="pm-effort-modal__grid">
             <div className="pm-effort-modal__field">
               <label htmlFor="effort-points-input" className="pm-effort-modal__label">
@@ -203,6 +260,8 @@ export const EffortWeightModal: React.FC<EffortWeightModalProps> = ({
                           setIsCreatingPhase(false);
                         }
                       } else if (e.key === 'Escape') {
+                        // Handled here: leave the modal itself open.
+                        e.preventDefault();
                         setIsCreatingPhase(false);
                         setNewPhaseName('');
                       }
@@ -263,7 +322,7 @@ export const EffortWeightModal: React.FC<EffortWeightModalProps> = ({
                       }}
                       title="Manage project phases (reorder, rename, delete)"
                     >
-                      Manage...
+                      Manage…
                     </button>
                   )}
                 </div>
@@ -339,7 +398,7 @@ export const EffortWeightModal: React.FC<EffortWeightModalProps> = ({
             </div>
           </div>
 
-          <div className="pm-effort-modal__actions">
+          <div className="pm-effort-modal__actions pm-phone-panel__footer">
             <button
               type="button"
               className="pm-effort-modal__btn pm-effort-modal__btn--secondary"

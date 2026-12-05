@@ -1,0 +1,591 @@
+/**
+ * Phone Outline: compact tree rows, the "where you are" path, filter chips and
+ * the item detail sheet.
+ *
+ * These components render only on the phone side of the shell breakpoint
+ * (`useShellMode() === 'phone'`, mirroring PHONE_BREAKPOINT_PX = 768), so the
+ * rules need no media query and cannot reach the desktop row.
+ *
+ * Meridian tokens only. No box-shadow (depth is tonal: the sheet is the
+ * elevated surface over a scrim), no transition or animation (motion budget):
+ * the sheet appears instantly. Every control is at least 44px on its short
+ * side; text is never under 12px. Amber is used only for the risk flag.
+ */
+
+/* ── Compact row ─────────────────────────────────────────────────── */
+
+.pm-outline-crow {
+  display: flex;
+  align-items: center;
+  gap: var(--pm-space-2);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  /* 12px per level, capped at four levels so a deep branch keeps its title. */
+  padding-left: calc(var(--pm-space-1) + min(var(--outline-depth, 0), 4) * var(--pm-space-4));
+  padding-right: var(--pm-space-6);
+  background-color: var(--pm-canvas);
+  color: var(--pm-text-primary);
+  font-family: var(--pm-font-node-title-family);
+  font-size: var(--pm-font-node-title-size);
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pm-outline-crow:active {
+  background-color: var(--pm-elevated);
+}
+
+/* Selection is a tint, never a side stripe. */
+.pm-outline-crow--selected,
+.pm-outline-crow--selected:active {
+  background-color: var(--pm-focus-bg);
+}
+
+.pm-outline-crow:focus-visible {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: -2px;
+}
+
+.pm-outline-crow__toggle,
+.pm-outline-crow__slot {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--pm-text-muted);
+}
+
+.pm-outline-crow__toggle {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.pm-outline-crow__toggle[aria-expanded='false'] svg {
+  transform: rotate(-90deg);
+}
+
+.pm-outline-crow__dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--pm-radius-full);
+  background-color: var(--pm-status-idle);
+}
+
+.pm-outline-crow__dot--in-progress {
+  background-color: var(--pm-status-progress);
+}
+
+.pm-outline-crow__dot--delivered {
+  background-color: var(--pm-status-delivered);
+}
+
+.pm-outline-crow__title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-outline-crow--parent .pm-outline-crow__title {
+  font-weight: 500;
+}
+
+.pm-outline-crow--root .pm-outline-crow__title {
+  font-weight: 600;
+}
+
+.pm-outline-crow--delivered .pm-outline-crow__title {
+  color: var(--pm-text-muted);
+  text-decoration: line-through;
+}
+
+.pm-outline-crow__flag {
+  flex: none;
+  color: var(--pm-status-blocked);
+}
+
+.pm-outline-crow__figure {
+  flex: none;
+  min-width: 40px;
+  text-align: right;
+  font-family: var(--pm-font-figure-family);
+  font-size: var(--pm-font-mono-meta-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--pm-text-secondary);
+}
+
+/* ── Toolbar: path and filters ───────────────────────────────────── */
+
+.pm-outline-phone-toolbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--pm-surface);
+  border-bottom: 1px solid var(--pm-border);
+}
+
+.pm-outline-path {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--pm-space-4);
+  background-color: var(--pm-elevated);
+  border-bottom: 1px solid var(--pm-border);
+  font-family: var(--pm-font-body-family);
+  font-size: var(--pm-font-chip-size);
+  color: var(--pm-text-secondary);
+  overflow: hidden;
+}
+
+.pm-outline-path__here {
+  padding: 0 var(--pm-space-1);
+}
+
+.pm-outline-path__list {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pm-outline-path__step {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* The innermost step keeps its full width first. */
+.pm-outline-path__step:last-child {
+  flex-shrink: 0.4;
+}
+
+.pm-outline-path__more,
+.pm-outline-path__sep {
+  flex: none;
+  color: var(--pm-text-muted);
+}
+
+.pm-outline-path__more {
+  padding: 0 var(--pm-space-1);
+}
+
+.pm-outline-path__link {
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 var(--pm-space-1);
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-outline-path__link[aria-current='location'] {
+  color: var(--pm-text-primary);
+  font-weight: 500;
+}
+
+.pm-outline-filters {
+  display: flex;
+  gap: var(--pm-space-1);
+  padding: 0 var(--pm-space-4);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pm-outline-filters::-webkit-scrollbar {
+  display: none;
+}
+
+/* The button is the 44px target; the pill inside it is what you see. */
+.pm-outline-filter {
+  flex: none;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pm-outline-filter__pill {
+  display: flex;
+  align-items: center;
+  gap: var(--pm-space-2);
+  height: 32px;
+  padding: 0 var(--pm-space-4);
+  border-radius: var(--pm-radius-full);
+  background-color: var(--pm-elevated);
+  color: var(--pm-text-secondary);
+  font-family: var(--pm-font-body-family);
+  font-size: var(--pm-font-control-size);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.pm-outline-filter[aria-pressed='true'] .pm-outline-filter__pill {
+  background-color: var(--pm-accent);
+  color: var(--pm-on-accent);
+}
+
+.pm-outline-filter:focus-visible {
+  outline: none;
+}
+
+.pm-outline-filter:focus-visible .pm-outline-filter__pill {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: 2px;
+}
+
+.pm-outline-filter__count {
+  font-family: var(--pm-font-figure-family);
+  font-size: var(--pm-font-mono-meta-size);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.pm-outline-filter-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pm-space-2);
+  padding: var(--pm-space-8) var(--pm-space-6);
+  text-align: center;
+  font-family: var(--pm-font-body-family);
+  font-size: var(--pm-font-body-size);
+  color: var(--pm-text-secondary);
+}
+
+.pm-outline-filter-empty p {
+  margin: 0;
+}
+
+.pm-outline-filter-empty button {
+  min-height: 44px;
+  padding: 0 var(--pm-space-4);
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 500;
+  color: var(--pm-accent-ink);
+  cursor: pointer;
+}
+
+/* ── Detail sheet ────────────────────────────────────────────────── */
+
+.pm-outline-sheet-layer {
+  position: fixed;
+  inset: 0;
+  /* Above the outline, below the inspector (40), drawer (45) and phone panels. */
+  z-index: 30;
+}
+
+.pm-outline-sheet__scrim {
+  position: absolute;
+  inset: 0;
+  background-color: color-mix(in srgb, var(--pm-canvas) 72%, transparent);
+}
+
+.pm-outline-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pm-space-4);
+  box-sizing: border-box;
+  max-height: calc(var(--pm-vv-height, 100dvh) - 56px);
+  overflow-y: auto;
+  padding: var(--pm-space-2) max(var(--pm-space-6), env(safe-area-inset-right, 0px))
+    max(var(--pm-space-7), env(safe-area-inset-bottom, 0px))
+    max(var(--pm-space-6), env(safe-area-inset-left, 0px));
+  background-color: var(--pm-surface);
+  border-top: 1px solid var(--pm-border-strong);
+  border-radius: 12px 12px 0 0;
+  color: var(--pm-text-primary);
+  font-family: var(--pm-font-body-family);
+  font-size: var(--pm-font-body-size);
+  overscroll-behavior: contain;
+}
+
+.pm-outline-sheet:focus-visible {
+  outline: none;
+}
+
+.pm-outline-sheet__handle {
+  flex: none;
+  align-self: center;
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background-color: var(--pm-border-strong);
+}
+
+.pm-outline-sheet__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pm-space-2);
+}
+
+.pm-outline-sheet__heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.pm-outline-sheet__kind {
+  margin: 0 0 var(--pm-space-1);
+  font-size: var(--pm-font-chip-size);
+  color: var(--pm-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-outline-sheet__title {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: var(--pm-space-1) 0;
+  border: 0;
+  border-bottom: 1px solid var(--pm-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--pm-text-primary);
+  font-family: var(--pm-font-body-family);
+  /* 18px: a heading, and at or above 16px so phones do not zoom on focus. */
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.pm-outline-sheet__close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--pm-radius-md);
+  background: none;
+  color: var(--pm-text-secondary);
+  cursor: pointer;
+}
+
+.pm-outline-sheet__finding {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pm-space-2);
+  padding: var(--pm-space-2) var(--pm-space-4);
+  border-radius: var(--pm-radius-md);
+  background-color: var(--pm-status-blocked-bg);
+  color: var(--pm-text-primary);
+}
+
+.pm-outline-sheet__finding-flag {
+  flex: none;
+  margin-top: var(--pm-space-1);
+  color: var(--pm-status-blocked);
+}
+
+.pm-outline-sheet__finding-text {
+  flex: 1;
+  margin: 0;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.pm-outline-sheet__finding-dismiss {
+  flex: none;
+  min-height: 44px;
+  margin: calc(var(--pm-space-2) * -1) calc(var(--pm-space-2) * -1) calc(var(--pm-space-2) * -1) 0;
+  padding: 0 var(--pm-space-2);
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 500;
+  color: var(--pm-accent-ink);
+  cursor: pointer;
+}
+
+.pm-outline-sheet__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pm-space-2);
+}
+
+.pm-outline-sheet__field {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 52px;
+  margin: 0;
+  padding: var(--pm-space-2) var(--pm-space-4);
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-md);
+  background-color: var(--pm-surface);
+  color: var(--pm-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* The invisible select takes focus; its cell shows the ring. */
+.pm-outline-sheet__field:has(.pm-outline-sheet__select:focus-visible) {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: 2px;
+}
+
+.pm-outline-sheet__field-label {
+  font-size: var(--pm-font-chip-size);
+  color: var(--pm-text-muted);
+}
+
+.pm-outline-sheet__field-value {
+  display: flex;
+  align-items: center;
+  gap: var(--pm-space-2);
+  min-width: 0;
+  font-size: var(--pm-font-node-title-size);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* A plain value: one line with an ellipsis, or wrapping where a value is
+   naturally two parts (a date span on a 320px screen). */
+.pm-outline-sheet__field-text {
+  display: block;
+  min-width: 0;
+  font-size: var(--pm-font-node-title-size);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-outline-sheet__field-text--wrap {
+  white-space: normal;
+}
+
+.pm-outline-sheet__field-text--figure {
+  font-family: var(--pm-font-figure-family);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A native select covers its whole field cell, invisible, so a tap anywhere
+   opens the phone's own picker while the cell shows the value in the same
+   type as its neighbours. 16px keeps phones from zooming on focus. */
+.pm-outline-sheet__select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+/* Locked by a view-only shared project: the value stays readable, the
+   picker is visibly unavailable. */
+.pm-outline-sheet__select:disabled,
+.pm-outline-sheet__field:has(.pm-outline-sheet__select:disabled) {
+  cursor: not-allowed;
+}
+
+.pm-outline-sheet__field:has(.pm-outline-sheet__select:disabled) .pm-outline-sheet__chevron {
+  display: none;
+}
+
+.pm-outline-sheet__chevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--pm-text-muted);
+}
+
+.pm-outline-sheet__constraint {
+  margin: 0;
+  color: var(--pm-text-secondary);
+}
+
+.pm-outline-sheet__moves,
+.pm-outline-sheet__create {
+  display: grid;
+  gap: var(--pm-space-2);
+}
+
+.pm-outline-sheet__moves {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding-top: var(--pm-space-4);
+  border-top: 1px solid var(--pm-border);
+}
+
+.pm-outline-sheet__create {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.pm-outline-sheet__action {
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: var(--pm-space-1);
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-md);
+  background-color: var(--pm-surface);
+  color: var(--pm-text-primary);
+  font: inherit;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.pm-outline-sheet__action--primary {
+  border-color: var(--pm-accent);
+  background-color: var(--pm-accent);
+  color: var(--pm-on-accent);
+}
+
+/* A view-only shared project reads the sheet but cannot author from it. */
+body[data-pm-view-only] .pm-outline-sheet [data-authoring='true'] {
+  display: none;
+}
+
+body[data-pm-view-only] .pm-outline-sheet__moves {
+  display: none;
+}
+
+/* The phone Outline's path bar says where you are. When the outline is not
+   zoomed the shell toolbar above it holds only the project name, which the
+   compact header already shows, so it gives up its row; once zoomed, its
+   breadcrumb is the way back out and it stays. */
+@media (max-width: 767px) {
+  .pm-app-frame:has(.pm-outline-phone-toolbar) .pm-toolbar:has(.pm-breadcrumb:empty) {
+    display: none;
+  }
+}

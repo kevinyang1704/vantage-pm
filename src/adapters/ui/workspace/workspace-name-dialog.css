@@ -48,7 +48,6 @@
   font-size: var(--pm-font-section-label-size);
   font-weight: var(--pm-font-section-label-weight);
   letter-spacing: var(--pm-font-section-label-letter-spacing);
-  text-transform: uppercase;
   color: var(--pm-text-muted);
   margin: 0 0 var(--pm-space-2) 0;
 }
@@ -71,9 +70,7 @@
 }
 
 .pm-ws-dialog-input:focus-visible {
-  outline: none;
   border-color: var(--pm-focus);
-  box-shadow: inset 0 0 0 1px var(--pm-focus);
 }
 
 .pm-ws-dialog-hint {
@@ -88,7 +85,7 @@
 .pm-ws-dialog-error {
   font-family: var(--pm-font-body-family);
   font-size: var(--pm-font-chip-size);
-  color: var(--pm-warn);
+  color: var(--pm-danger);
   margin: var(--pm-space-3) 0 0 0;
 }
 
@@ -114,15 +111,11 @@
   color: var(--pm-text-primary);
 }
 
-.pm-ws-dialog-cancel:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--pm-focus);
-}
 
 .pm-ws-dialog-confirm {
   padding: 5px 11px;
   background-color: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   border: 1px solid var(--pm-accent);
   border-radius: var(--pm-radius-DEFAULT);
   font-family: var(--pm-font-control-family);
@@ -137,14 +130,54 @@
 }
 
 .pm-ws-dialog-confirm:disabled {
-  opacity: 0.5;
-  cursor: default;
   background-color: var(--pm-elevated);
   color: var(--pm-text-muted);
   border-color: var(--pm-border);
+  opacity: 1;
+  cursor: not-allowed;
+  background: var(--pm-elevated);
+  border-color: var(--pm-border);
+  color: var(--pm-text-muted);
 }
 
-.pm-ws-dialog-confirm:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--pm-focus);
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The dialog opts
+   into the shared contract in ../phone-panel.css: full-width panel, pinned
+   title, one scrolling body and a Cancel/Create footer that stays above the
+   on-screen keyboard. Desktop keeps the centred 420px dialog. */
+@media (max-width: 767px) {
+  .pm-ws-dialog-inner.pm-phone-panel {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .pm-ws-dialog-inner.pm-phone-panel .pm-ws-dialog-title {
+    margin: 0;
+    padding-bottom: var(--pm-space-3);
+  }
+
+  .pm-ws-dialog-inner.pm-phone-panel .pm-ws-dialog-body {
+    padding: var(--pm-space-5);
+  }
+
+  .pm-ws-dialog-inner.pm-phone-panel .pm-ws-dialog-input {
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .pm-ws-dialog-inner.pm-phone-panel .pm-ws-dialog-actions {
+    flex-direction: column;
+    align-items: stretch;
+    margin-top: 0;
+  }
+
+  .pm-ws-dialog-inner.pm-phone-panel .pm-ws-dialog-cancel,
+  .pm-ws-dialog-inner.pm-phone-panel .pm-ws-dialog-confirm {
+    min-height: 44px;
+    font-size: 0.9375rem;
+  }
 }
+

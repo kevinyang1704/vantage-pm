@@ -24,6 +24,8 @@ async function setupFromToday(page: import('@playwright/test').Page): Promise<vo
   await seedToday(page, '2026-09-14');
   await page.goto(PRODUCT_APP_URL);
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+  // The new project becomes current asynchronously; wait for it before opening a view.
+  await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
   await page.locator('.pm-side-nav__item[aria-label="Outline"]').waitFor({ state: 'visible', timeout: 30_000 });
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'Outline', exact: true }).click();
   await expect(page.locator('[role="tree"]')).toBeVisible();
@@ -32,8 +34,8 @@ async function setupFromToday(page: import('@playwright/test').Page): Promise<vo
   const input = page.locator('input.pm-outline-row__title-input').first();
   await input.fill('Feature Alpha');
   await input.blur();
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await page.getByRole('button', { name: 'Feature', exact: true }).click();
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
 
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'Forecast', exact: true }).click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();

@@ -19,6 +19,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { BrandLockup } from '../brand/brand-lockup';
+import { ThemeSwitch } from './theme-switch';
 import './side-nav.css';
 
 export type SideNavViewId = 'outline' | 'visual' | 'gantt' | 'forecast';
@@ -72,6 +73,7 @@ export interface SideNavProps {
    * build never renders the control.
    */
   readonly onShareProject?: () => void;
+  /** Local-file collaboration: share a project file for editing, no server. */
   readonly onShareForEditing?: () => void;
   readonly onRecoverLocalMerge?: () => void;
   readonly localFileBusy?: boolean;
@@ -79,7 +81,9 @@ export interface SideNavProps {
   readonly shareLabel?: string;
   /** Story 27.4 (AD-20): join a shared project from an invite link. */
   readonly onJoinProject?: () => void;
-  /** Browser-only demo mode: add a fresh fictional Lumen Trade project. */
+  /** Available only on the demo website. */
+  readonly onReplayTour?: () => void;
+  readonly replayTourEnabled?: boolean;
   readonly onAddDemoProject?: () => void;
   readonly demoProjectBusy?: boolean;
   readonly demoProjectEnabled?: boolean;
@@ -95,17 +99,16 @@ const ICON_PROPS = {
   fill: 'none',
   stroke: 'currentColor',
   strokeWidth: 1.5,
-  'aria-hidden': true,
 } as const;
 
 const ICONS: Record<string, React.ReactElement> = {
   outline: (
-    <svg {...ICON_PROPS} strokeLinecap="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinecap="round">
       <path d="M3 5h14M6 10h11M9 15h8" />
     </svg>
   ),
   visual: (
-    <svg {...ICON_PROPS}>
+    <svg {...ICON_PROPS} aria-hidden="true">
       <rect x="7.5" y="2.5" width="5" height="4" rx="1" />
       <rect x="2.5" y="13.5" width="5" height="4" rx="1" />
       <rect x="12.5" y="13.5" width="5" height="4" rx="1" />
@@ -113,22 +116,22 @@ const ICONS: Record<string, React.ReactElement> = {
     </svg>
   ),
   gantt: (
-    <svg {...ICON_PROPS} strokeLinecap="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinecap="round">
       <path d="M3 5.5h8M6 10h9M4 14.5h6" />
     </svg>
   ),
   forecast: (
-    <svg {...ICON_PROPS} strokeLinecap="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinecap="round">
       <path d="M3 15.5h14M5 12.5h10M7 9.5h6M9 6.5h2" />
     </svg>
   ),
   workspace: (
-    <svg {...ICON_PROPS} strokeLinejoin="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinejoin="round">
       <path d="M2.5 6.2V15a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V7.5a1.5 1.5 0 0 0-1.5-1.5h-6L8 3.5H4a1.5 1.5 0 0 0-1.5 1.5v1.2Z" />
     </svg>
   ),
   overview: (
-    <svg {...ICON_PROPS} strokeLinejoin="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinejoin="round">
       <rect x="3" y="3.5" width="5.5" height="5.5" rx="1" />
       <rect x="11.5" y="3.5" width="5.5" height="5.5" rx="1" />
       <rect x="3" y="12" width="5.5" height="5.5" rx="1" />
@@ -136,12 +139,12 @@ const ICONS: Record<string, React.ReactElement> = {
     </svg>
   ),
   add: (
-    <svg {...ICON_PROPS} strokeLinecap="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinecap="round">
       <path d="M10 4.5v11M4.5 10h11" />
     </svg>
   ),
   share: (
-    <svg {...ICON_PROPS} strokeLinecap="round" strokeLinejoin="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="5.5" cy="10" r="2" />
       <circle cx="14.5" cy="5" r="2" />
       <circle cx="14.5" cy="15" r="2" />
@@ -149,18 +152,18 @@ const ICONS: Record<string, React.ReactElement> = {
     </svg>
   ),
   import: (
-    <svg {...ICON_PROPS} strokeLinecap="round" strokeLinejoin="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
       <path d="M10 3.5v9m0 0l-3.2-3.2M10 12.5l3.2-3.2M4 14.5V16a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 16 16v-1.5" />
     </svg>
   ),
   jump: (
-    <svg {...ICON_PROPS}>
+    <svg {...ICON_PROPS} aria-hidden="true">
       <circle cx="8.5" cy="8.5" r="5" />
       <path d="M12.4 12.4 17 17" strokeLinecap="round" />
     </svg>
   ),
   export: (
-    <svg {...ICON_PROPS} strokeLinecap="round" strokeLinejoin="round">
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
       <path d="M10 13V4m0 0L6.8 7.2M10 4l3.2 3.2M4 14v1.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V14" />
     </svg>
   ),
@@ -238,6 +241,8 @@ export function SideNav({
   localFileBusy = false,
   shareLabel = 'Share',
   onJoinProject,
+  onReplayTour,
+  replayTourEnabled = true,
   onAddDemoProject,
   demoProjectBusy = false,
   demoProjectEnabled = true,
@@ -313,9 +318,13 @@ export function SideNav({
           </span>
           <span className="pm-side-nav__workspace-copy">
             <strong>{activeWorkspaceName}</strong>
-            <span>{projectCount} {projectCount === 1 ? 'PROJECT' : 'PROJECTS'} · LOCAL</span>
+            <span>{projectCount} {projectCount === 1 ? 'project' : 'projects'}, stored locally</span>
           </span>
-          <span className="pm-side-nav__workspace-caret" aria-hidden="true">⌄</span>
+          <span className="pm-side-nav__workspace-caret" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 6l4 4 4-4" />
+            </svg>
+          </span>
         </button>
         {workspaceMenuOpen && (
           <div
@@ -328,7 +337,7 @@ export function SideNav({
             }}
           >
             <div className="pm-side-nav__workspace-menu-info" aria-hidden="true">
-              {workspaces.length} {workspaces.length === 1 ? 'workspace' : 'workspaces'} · local
+              {workspaces.length} {workspaces.length === 1 ? 'workspace' : 'workspaces'}, stored locally
             </div>
 
             {workspaces.map((ws) => {
@@ -428,19 +437,19 @@ export function SideNav({
         label="Overview"
         current={!inProject}
         className="pm-side-nav__overview-link"
+        data-demo-tour="overview"
         onClick={onOpenWorkspace}
       />
 
       {selectedProject && (
         <>
           <p className="pm-side-nav__section-label">Current project</p>
-          <div className="pm-side-nav__current-card">
+          <div className="pm-side-nav__current-card" data-demo-tour="views">
             <div className="pm-side-nav__current-name">
               <span className="pm-side-nav__current-avatar" aria-hidden="true">
                 {initials(selectedProject.name)}
               </span>
               <span className="pm-side-nav__current-title">{selectedProject.name}</span>
-              <span className="pm-side-nav__current-dot" aria-hidden="true" />
             </div>
             {VIEW_ENTRIES.map((entry) => (
               <NavItem
@@ -464,7 +473,7 @@ export function SideNav({
           <p className="pm-side-nav__section-label">Projects</p>
           <span className="pm-side-nav__projects-count">{projectCount}</span>
         </div>
-        <ul className="pm-side-nav__project-list" aria-label="Projects in this workspace">
+        <ul className="pm-side-nav__project-list" aria-label="Projects in this workspace" data-demo-tour="projects">
           {projects.map((p) => {
             const isCurrent = p.id === selectedProjectId;
             return (
@@ -481,31 +490,16 @@ export function SideNav({
                     {initials(p.name)}
                   </span>
                   <span className="pm-side-nav__project-name">{p.name}</span>
-                  <span className="pm-side-nav__project-arrow" aria-hidden="true">›</span>
                 </button>
               </li>
             );
           })}
         </ul>
-        <div className="pm-side-nav__actions">
-          <button type="button" className="pm-side-nav__action pm-side-nav__action--wide" aria-label="New project" onClick={onCreateProject}>
+        <div className="pm-side-nav__actions" data-demo-tour="actions">
+          <button type="button" className="pm-side-nav__action pm-side-nav__action--primary" aria-label="New project" onClick={onCreateProject}>
             <span className="pm-side-nav__action-icon" aria-hidden="true">{ICONS.add}</span>
             <span className="pm-side-nav__action-label" aria-hidden="true">New project</span>
           </button>
-          {onAddDemoProject && (
-            <button
-              type="button"
-              className="pm-side-nav__action pm-side-nav__action--wide"
-              aria-label="Add demo project"
-              aria-busy={demoProjectBusy}
-              disabled={demoProjectBusy || !demoProjectEnabled}
-              onClick={onAddDemoProject}
-              data-testid="add-demo-project-trigger"
-            >
-              <span className="pm-side-nav__action-icon" aria-hidden="true">{ICONS.add}</span>
-              <span className="pm-side-nav__action-label" aria-hidden="true">Add demo project</span>
-            </button>
-          )}
           {importEnabled && (
             <button type="button" className="pm-side-nav__action" aria-label="Import" onClick={onImportProject} data-testid="import-trigger">
               <span className="pm-side-nav__action-icon" aria-hidden="true">{ICONS.import}</span>
@@ -528,13 +522,13 @@ export function SideNav({
             </button>
           )}
           {selectedProject && onShareForEditing && (
-            <button type="button" className="pm-side-nav__action pm-side-nav__action--wide" aria-label="Share for editing" disabled={localFileBusy} onClick={onShareForEditing} data-testid="share-file-trigger">
+            <button type="button" className="pm-side-nav__action" aria-label="Share for editing" disabled={localFileBusy} onClick={onShareForEditing} data-testid="share-file-trigger">
               <span className="pm-side-nav__action-icon" aria-hidden="true">{ICONS.share}</span>
               <span className="pm-side-nav__action-label" aria-hidden="true">Share for editing</span>
             </button>
           )}
           {selectedProject && onRecoverLocalMerge && (
-            <button type="button" className="pm-side-nav__action pm-side-nav__action--wide" aria-label="Recover previous merge" disabled={localFileBusy} onClick={onRecoverLocalMerge} data-testid="recover-merge-trigger">
+            <button type="button" className="pm-side-nav__action" aria-label="Recover previous merge" disabled={localFileBusy} onClick={onRecoverLocalMerge} data-testid="recover-merge-trigger">
               <span className="pm-side-nav__action-icon" aria-hidden="true">{ICONS.import}</span>
               <span className="pm-side-nav__action-label" aria-hidden="true">Recover previous merge</span>
             </button>
@@ -554,12 +548,24 @@ export function SideNav({
         </div>
       </div>
 
+      {onReplayTour && (
+        <div className="pm-side-nav__tour">
+          {onAddDemoProject && <NavItem icon="add" label="Add demo project" onClick={onAddDemoProject}
+            disabled={demoProjectBusy || !demoProjectEnabled} aria-busy={demoProjectBusy}
+            title={demoProjectBusy ? 'Loading the demo project…' : 'Add a fresh fictional trading project without replacing your work'} />}
+          <NavItem icon="overview" label="Replay tour" data-demo-tour-replay="true" disabled={!replayTourEnabled}
+            title={replayTourEnabled ? 'Replay the quick demo tour' : 'Create or select a project to replay the tour'} onClick={onReplayTour} />
+        </div>
+      )}
+
       {inProject && (
         <div className="pm-side-nav__foot">
           <NavItem icon="jump" label="Jump to item" hint="⌘K" onClick={onOpenJump} />
           <NavItem icon="export" label="Export document…" data-testid="export-trigger" onClick={onOpenExport} />
         </div>
       )}
+
+      <ThemeSwitch />
     </nav>
   );
 }

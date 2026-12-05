@@ -38,7 +38,7 @@ export function NodeCardGhost({
     >
       <div className="pm-node-card-ghost__header">
         <span className="pm-node-card-ghost__tag">
-          {variant === 'source' ? '↰ UNLOCK SOURCE' : '↳ UNLOCK DESTINATION'}
+          {variant === 'source' ? 'Unlock source' : 'Unlock destination'}
         </span>
       </div>
       <div className="pm-node-card-ghost__title" title={targetTitle}>

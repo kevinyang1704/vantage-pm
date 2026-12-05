@@ -18,8 +18,8 @@ type PwPage = import('@playwright/test').Page;
 async function setupForecastWithBacklog(page: PwPage): Promise<void> {
   await page.goto(PRODUCT_APP_URL);
   await page.getByLabel('Outline').click();
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await page.getByRole('button', { name: 'Feature', exact: true }).click();
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
 
   // Configure plan so Backlog pane is mounted alongside the planning list

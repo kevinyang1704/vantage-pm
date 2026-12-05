@@ -46,8 +46,8 @@ async function setupThreeFeatures(page: import('@playwright/test').Page): Promis
   const firstInput = page.locator('input.pm-outline-row__title-input').first();
   await firstInput.fill('Feature Alpha');
   await waitForProjectRevisionAdvance(page, () => firstInput.blur());
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Feature', exact: true }).click());
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click());
 
   await firstInput.focus();
   await waitForProjectRevisionAdvance(page, () => page.keyboard.press('Enter'));
@@ -63,6 +63,40 @@ async function setupThreeFeatures(page: import('@playwright/test').Page): Promis
 
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
 }
+
+test('the first visit to the board shows the lanes figure above the level step, and it answers the pointer', async ({ page }) => {
+  await page.goto(BOARD_APP_URL);
+  await expect(page.getByText('Storage Available')).toBeVisible({ timeout: 30_000 });
+  await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+  await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
+  await page.getByRole('button', { name: 'Forecast', exact: true }).click();
+
+  const figure = page.getByTestId('empty-lanes-figure');
+  const heading = page.getByText('What are you forecasting?', { exact: true });
+  await expect(figure).toBeVisible();
+  await expect(heading).toBeVisible();
+  await expect(figure).toHaveAttribute('aria-hidden', 'true');
+  expect(await figure.locator('path').count()).toBeGreaterThan(8);
+  const read = figure.locator('.pm-empty-lanes__read');
+  await expect(read).toHaveText('rest');
+
+  const figureBox = await figure.boundingBox();
+  const headingBox = await heading.boundingBox();
+  expect(figureBox && headingBox && figureBox.y + figureBox.height <= headingBox.y + 1).toBe(true);
+
+  // viewBox (194, 156) is the rim of sprint 2's tray at rest.
+  const stage = await figure.locator('.pm-empty-lanes__stage').boundingBox();
+  if (!stage) throw new Error('lanes stage has no box');
+  await page.mouse.move(stage.x + (194 / 400) * stage.width, stage.y + (156 / 320) * stage.height);
+  await expect(read).toHaveText('sprint 2 · 0 pts');
+  await page.mouse.move(2, 2);
+  await expect(read).toHaveText('rest');
+
+  // Opening the setup form puts the figure away.
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByLabel('Points per sprint')).toBeVisible();
+  await expect(figure).toHaveCount(0);
+});
 
 /** Today in the browser's local calendar: the board starts at the sprint holding it. */
 function localTodayIso(): string {
@@ -157,7 +191,7 @@ test('board setup, shipping milestones, ranks and view switch', async ({ page })
   await expect(page.locator('article.pm-delivery__card .pm-delivery__rank')).toHaveText(['01', '02', '03']);
   await expect(page.getByText('01 → 03')).toBeVisible();
   await expect(page.locator('.pm-delivery__ships-pill', { hasText: 'Ships' }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Later sprints →' }).click();
+  await page.getByRole('button', { name: 'Later sprints' }).click();
   await expect(page.locator('section.pm-delivery__column[aria-label^="Sprint 16,"]')).toBeVisible();
 
   // Trade-offs and scenarios live in List view; the board is for hand planning.

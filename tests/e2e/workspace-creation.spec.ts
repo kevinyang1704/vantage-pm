@@ -84,7 +84,39 @@ test.describe('Epic 17: Creating Workspaces', () => {
     await expect(page.locator('.pm-project-card')).toHaveCount(0);
     await expect(page.locator('.pm-workspace-empty')).toBeVisible();
     await expect(page.locator('.pm-side-nav__project')).toHaveCount(0);
-    await expect(page.locator('.pm-side-nav__workspace-copy span')).toContainText('0 PROJECTS');
+    await expect(page.locator('.pm-side-nav__workspace-copy span')).toContainText('0 projects, stored locally');
+  });
+
+  test('the empty workspace shows the steps figure above its heading and answers the pointer', async ({ page }) => {
+    await boot(page);
+    await createWorkspace(page, 'Empty Steps');
+
+    const empty = page.locator('.pm-workspace-empty');
+    await expect(empty.getByRole('heading', { name: 'No projects yet' })).toBeVisible();
+    await expect(empty.getByRole('button', { name: 'New project' })).toBeVisible();
+    // The demo is offered only where the side nav offers it (demo-eligible web build).
+    await expect(empty.getByRole('button', { name: 'Add demo project' })).toHaveCount(0);
+
+    const figure = page.getByTestId('empty-steps-figure');
+    await expect(figure).toBeVisible();
+    await expect(figure).toHaveAttribute('aria-hidden', 'true');
+    // Drawn as Hairline solids: four steps, a floor, and their bays.
+    expect(await figure.locator('svg path').count()).toBeGreaterThan(8);
+    const read = figure.locator('.pm-empty-steps__read');
+    await expect(read).toHaveText('rest');
+
+    // The figure sits above the heading.
+    const figBox = await figure.boundingBox();
+    const headBox = await empty.getByRole('heading', { name: 'No projects yet' }).boundingBox();
+    expect(figBox && headBox && figBox.y + figBox.height <= headBox.y + 1).toBe(true);
+
+    // viewBox point (176, 157) is the top of the third step from the front.
+    const stage = await figure.locator('.pm-empty-steps__stage').boundingBox();
+    if (!stage) throw new Error('steps stage has no box');
+    await page.mouse.move(stage.x + (176 / 400) * stage.width, stage.y + (157 / 320) * stage.height);
+    await expect(read).toHaveText('step 3 · 0');
+    await page.mouse.move(stage.x - 40, stage.y - 40);
+    await expect(read).toHaveText('rest');
   });
 
   test('switching back restores the original workspace’s projects', async ({ page }) => {

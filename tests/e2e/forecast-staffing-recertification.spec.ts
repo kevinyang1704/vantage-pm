@@ -108,6 +108,8 @@ test.describe('Story 23.10 — complete staffing journeys', () => {
 
     await setupProjectWithTwoFeatures(page);
     const continueBtn = page.getByRole('button', { name: 'Continue', exact: true });
+    // Wait for either first-run state before deciding whether to press Continue.
+    await expect(continueBtn.or(page.getByLabel('Points per sprint'))).toBeVisible({ timeout: 30_000 });
     if (await continueBtn.isVisible()) await continueBtn.click();
     await page.getByLabel('Points per sprint').fill('20');
     await page.getByLabel('Sprint length (days)').fill('14');

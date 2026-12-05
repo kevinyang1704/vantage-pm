@@ -17,8 +17,8 @@ async function setupTwoFeaturePlan(page: import('@playwright/test').Page): Promi
   const firstInput = page.locator('input.pm-outline-row__title-input').first();
   await firstInput.fill('Feature One');
   await firstInput.blur();
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await page.getByRole('button', { name: 'Feature', exact: true }).click();
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
 
   await firstInput.focus();
   await page.keyboard.press('Enter');
@@ -27,7 +27,7 @@ async function setupTwoFeaturePlan(page: import('@playwright/test').Page): Promi
   await row2Input.fill('Feature Two');
   await row2Input.blur();
   // A new sibling takes the previous row's type.
-  await expect(row2.getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await expect(row2.getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();

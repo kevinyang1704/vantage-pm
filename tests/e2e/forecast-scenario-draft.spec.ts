@@ -309,6 +309,8 @@ test.describe('Story 23.7 — captured drafts', () => {
     await draft.getByLabel('Ben weight override').fill('4');
     await expect.poll(() => heldCount(page)).toBe(1);
     await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+    // The new project becomes current asynchronously; wait for it before opening a view.
+    await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
     await page.locator('.pm-side-nav__item[aria-label="Outline"]').waitFor({ state: 'visible' });
     await releaseInOrder(page, [0]);
     await page.getByRole('button', { name: 'Forecast', exact: true }).click();

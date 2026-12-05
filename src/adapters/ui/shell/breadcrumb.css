@@ -40,7 +40,6 @@
 .pm-breadcrumb__button:hover,
 .pm-breadcrumb__button:focus-visible {
   color: var(--pm-text-primary);
-  outline: none;
 }
 
 .pm-breadcrumb__current {

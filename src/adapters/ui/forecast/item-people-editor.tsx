@@ -45,6 +45,32 @@ export function ItemPeopleEditor({
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
+  /** The control that opened the editor; focus returns there on close. */
+  const openerFocusRef = useRef<HTMLElement | null>(null);
+  /** Latest `triggerRef` prop, read by the close cleanup without re-running it. */
+  const triggerRefLatest = useRef(triggerRef);
+  triggerRefLatest.current = triggerRef;
+
+  // Focus return (mobile browser release): the editor is a phone panel below
+  // 768px, so closing it must not drop focus on the document body. `triggerRef`
+  // stays authoritative when the caller supplies one (the delivery board's
+  // inline trigger object); otherwise the element that was active when the
+  // editor opened is recorded and refocused.
+  useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement;
+    openerFocusRef.current =
+      opener instanceof HTMLElement && opener !== document.body && !dialogRef.current?.contains(opener)
+        ? opener
+        : null;
+    return () => {
+      const explicit = triggerRefLatest.current?.current ?? null;
+      const captured = openerFocusRef.current;
+      openerFocusRef.current = null;
+      const target = explicit?.isConnected ? explicit : captured;
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
 
   const openedRef = useRef<{ isOpen: boolean; featureId: string | null }>({
     isOpen: false,
@@ -167,10 +193,10 @@ export function ItemPeopleEditor({
         role="dialog"
         aria-modal="true"
         aria-labelledby="pm-item-people-title"
-        className="pm-people-editor pm-item-people-editor"
+        className="pm-people-editor pm-item-people-editor pm-phone-panel"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="pm-people-editor__header">
+        <div className="pm-people-editor__header pm-phone-panel__header">
           <div className="pm-people-editor__header-text">
             <h2 id="pm-item-people-title" className="pm-people-editor__title">
               Assign People
@@ -181,7 +207,7 @@ export function ItemPeopleEditor({
           </div>
           <button
             type="button"
-            className="pm-people-editor__close"
+            className="pm-people-editor__close pm-phone-panel__close"
             onClick={handleClose}
             aria-label="Close assignment editor"
           >
@@ -189,82 +215,89 @@ export function ItemPeopleEditor({
           </button>
         </div>
 
-        {errorMessage && (
-          <div className="pm-forecast__rejection-banner" role="alert">
-            <span className="pm-forecast__rejection-text">{errorMessage}</span>
-            <button
-              type="button"
-              className="pm-forecast__rejection-dismiss"
-              onClick={() => setErrorMessage(null)}
-              aria-label="Dismiss error"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
+        {/* Phone treatment: below 768px this wrapper is the panel's single
+            scroll region (`pm-phone-panel__body`); on desktop it is
+            `display: contents`, leaving the centred 440px dialog unchanged. */}
+        <div className="pm-item-people-editor__body pm-phone-panel__body">
 
-        <div className="pm-item-people-editor__search-box">
-          <input
-            ref={searchInputRef}
-            type="search"
-            className="pm-forecast__config-input pm-item-people-editor__search"
-            placeholder="Search roster members…"
-            aria-label="Search roster members"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-
-        <div className="pm-item-people-editor__list" role="group" aria-label="Roster members">
-          {roster.length === 0 ? (
-            <div className="pm-item-people-editor__empty">
-              <p>No team members in project roster.</p>
-              {onOpenRoster && (
-                <button
-                  type="button"
-                  className="pm-forecast__button pm-forecast__button--small"
-                  onClick={() => {
-                    handleClose();
-                    onOpenRoster();
-                  }}
-                >
-                  Manage project roster…
-                </button>
-              )}
+          {errorMessage && (
+            <div className="pm-forecast__rejection-banner" role="alert">
+              <span className="pm-forecast__rejection-text">{errorMessage}</span>
+              <button
+                type="button"
+                className="pm-forecast__rejection-dismiss"
+                onClick={() => setErrorMessage(null)}
+                aria-label="Dismiss error"
+              >
+                Dismiss
+              </button>
             </div>
-          ) : filteredRoster.length === 0 ? (
-            <div className="pm-item-people-editor__empty">
-              <p>No roster members matching &ldquo;{search}&rdquo;</p>
-            </div>
-          ) : (
-            filteredRoster.map((person) => {
-              const isChecked = selectedIds.has(person.id);
-              return (
-                <label
-                  key={person.id}
-                  className={`pm-item-people-editor__item${
-                    isChecked ? ' pm-item-people-editor__item--selected' : ''
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => handleTogglePerson(person.id)}
-                    aria-label={`Assign ${person.name}`}
-                  />
-                  <div className="pm-item-people-editor__item-info">
-                    <span className="pm-item-people-editor__item-name">{person.name}</span>
-                    <span className="pm-item-people-editor__item-weight">
-                      Weight: {(person.weightUnits / 100).toFixed(2)}
-                    </span>
-                  </div>
-                </label>
-              );
-            })
           )}
+
+          <div className="pm-item-people-editor__search-box">
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="pm-forecast__config-input pm-item-people-editor__search"
+              placeholder="Search roster members…"
+              aria-label="Search roster members"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          <div className="pm-item-people-editor__list" role="group" aria-label="Roster members">
+            {roster.length === 0 ? (
+              <div className="pm-item-people-editor__empty">
+                <p>No team members in project roster.</p>
+                {onOpenRoster && (
+                  <button
+                    type="button"
+                    className="pm-forecast__button pm-forecast__button--small"
+                    onClick={() => {
+                      handleClose();
+                      onOpenRoster();
+                    }}
+                  >
+                    Manage project roster…
+                  </button>
+                )}
+              </div>
+            ) : filteredRoster.length === 0 ? (
+              <div className="pm-item-people-editor__empty">
+                <p>No roster members matching &ldquo;{search}&rdquo;</p>
+              </div>
+            ) : (
+              filteredRoster.map((person) => {
+                const isChecked = selectedIds.has(person.id);
+                return (
+                  <label
+                    key={person.id}
+                    className={`pm-item-people-editor__item${
+                      isChecked ? ' pm-item-people-editor__item--selected' : ''
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => handleTogglePerson(person.id)}
+                      aria-label={`Assign ${person.name}`}
+                    />
+                    <div className="pm-item-people-editor__item-info">
+                      <span className="pm-item-people-editor__item-name">{person.name}</span>
+                      <span className="pm-item-people-editor__item-weight">
+                        Weight: {(person.weightUnits / 100).toFixed(2)}
+                      </span>
+                    </div>
+                  </label>
+                );
+              })
+            )}
+          </div>
+
         </div>
 
-        <div className="pm-item-people-editor__footer">
+        <div className="pm-item-people-editor__footer pm-phone-panel__footer">
           <div className="pm-item-people-editor__selection-summary">
             {selectedIds.size} {selectedIds.size === 1 ? 'person' : 'people'} selected
           </div>

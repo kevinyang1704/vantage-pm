@@ -37,6 +37,9 @@ export function CoherenceChips({ chips }: CoherenceChipsProps): React.ReactEleme
           className="pm-coherence-chip pm-coherence-chip--attention"
           aria-label={riskCountPhrase(attentionCount)}
         >
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+            <path d="M6 1.2 11 10.3H1L6 1.2Zm-.6 3.3v3h1.2v-3H5.4Zm0 3.8v1.2h1.2V8.3H5.4Z" />
+          </svg>
           {riskCountPhrase(attentionCount)}
         </span>
       )}
@@ -45,7 +48,7 @@ export function CoherenceChips({ chips }: CoherenceChipsProps): React.ReactEleme
           className="pm-coherence-chip pm-coherence-chip--effort"
           aria-label={`${effortCount} effort concentration ${effortCount === 1 ? 'finding' : 'findings'}`}
         >
-          {effortCount} effort
+          {effortCount} effort {effortCount === 1 ? 'finding' : 'findings'}
         </span>
       )}
     </span>

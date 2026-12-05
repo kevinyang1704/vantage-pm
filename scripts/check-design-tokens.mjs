@@ -33,6 +33,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, extname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { isTokenTransition } from './check-motion-budget.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -334,7 +335,8 @@ function checkRule6(files) {
       const isAllowed =
         val === 'opacity 110ms ease-out' ||
         val === 'opacity 0ms' ||
-        val === 'none';
+        val === 'none' ||
+        isTokenTransition(val);
       if (!isAllowed) {
         console.error(`VIOLATION (rule 6): ${rel} contains unauthorized transition property: "${val}"`);
         violations++;

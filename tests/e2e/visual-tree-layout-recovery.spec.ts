@@ -48,7 +48,7 @@ async function seedThreeDepthThemeAndOpenVisual(page: import('@playwright/test')
   const dropdown = page.locator('.pm-outline-row__type-dropdown');
   await expect(dropdown).toBeVisible();
   await dropdown.locator('button:has-text("Theme")').click();
-  await expect(typeTag).toHaveText('THEME');
+  await expect(typeTag).toHaveText('Theme');
 
   // Row 2: sibling of Theme Alpha (Enter), indented under Theme Alpha (Tab), named + typed Feature.
   await firstInput.focus();
@@ -65,7 +65,7 @@ async function seedThreeDepthThemeAndOpenVisual(page: import('@playwright/test')
   const dropdown2 = page.locator('.pm-outline-row__type-dropdown');
   await expect(dropdown2).toBeVisible();
   await dropdown2.locator('button:has-text("Feature")').click();
-  await expect(typeTags2).toHaveText('FEATURE');
+  await expect(typeTags2).toHaveText('Feature');
 
   // Row 3: child of Feature One (Enter for a sibling, Tab to indent), typed Feature.
   await row2Input.focus();
@@ -82,7 +82,7 @@ async function seedThreeDepthThemeAndOpenVisual(page: import('@playwright/test')
   const dropdown3 = page.locator('.pm-outline-row__type-dropdown');
   await expect(dropdown3).toBeVisible();
   await dropdown3.locator('button:has-text("Feature")').click();
-  await expect(typeTags3).toHaveText('FEATURE');
+  await expect(typeTags3).toHaveText('Feature');
 
   await page.getByRole('button', { name: 'Visual Tree', exact: true }).click();
   await expect(page.locator('.pm-visual-tree-view')).toBeVisible({ timeout: 15_000 });

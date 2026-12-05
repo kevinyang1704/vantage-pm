@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   moveBlockToIndex,
+  placeFeatureBefore,
   moveGroupMember,
   clampDropIndexForBuckets,
   calculateDropIndexFromMidpoints,
@@ -26,6 +27,8 @@ import {
   formatBucketPositionAnnouncement,
   formatGrabCancelledAnnouncement,
   bucketLetterForIndex,
+  orderBacklogItems,
+  reorderBacklogIds,
   GROUP_SPLIT_ERROR_MESSAGE,
 } from './forecast-placement';
 import type { ForecastParallelGroup } from '../../../domain/forecast/forecast-plan.entity';
@@ -959,3 +962,72 @@ describe('sortByTreeOrder — outline pre-order from a flat node list', () => {
   });
 });
 
+
+describe('placeFeatureBefore — a Backlog item dropped on a Delivery Board sprint', () => {
+  it('moves the appended feature to just before the drop anchor', () => {
+    const result = placeFeatureBefore(['a', 'b', 'c', 'new'], 'new', 'b', []);
+    expect(result).toMatchObject({ success: true, ids: ['a', 'new', 'b', 'c'] });
+  });
+
+  it('leaves the order alone when the feature already sits at the drop point', () => {
+    expect(placeFeatureBefore(['a', 'b', 'new'], 'new', null, [])).toBeNull();
+    expect(placeFeatureBefore(['a', 'new', 'b'], 'new', 'b', [])).toBeNull();
+  });
+
+  it('falls back to last when the anchor left the plan, and ignores an absent feature', () => {
+    expect(placeFeatureBefore(['new', 'a', 'b'], 'new', 'gone', [])).toMatchObject({ success: true, ids: ['a', 'b', 'new'] });
+    expect(placeFeatureBefore(['a', 'b'], 'new', 'a', [])).toBeNull();
+  });
+
+  it('keeps a parallel group whole when the drop lands before it', () => {
+    const groups = [{ featureIds: ['b', 'c'] }];
+    const result = placeFeatureBefore(['a', 'b', 'c', 'new'], 'new', 'b', groups);
+    expect(result).toMatchObject({ success: true, ids: ['a', 'new', 'b', 'c'], groups: [{ featureIds: ['b', 'c'] }] });
+  });
+
+  it('refuses a drop that would split a parallel group', () => {
+    const groups = [{ featureIds: ['b', 'c'] }];
+    expect(placeFeatureBefore(['a', 'b', 'c', 'new'], 'new', 'c', groups)).toMatchObject({ success: false });
+  });
+});
+
+describe('orderBacklogItems and reorderBacklogIds — dragging Backlog order in List mode', () => {
+  const rows = [
+    { id: 'a', title: 'Alpha' },
+    { id: 'b', title: 'Beta' },
+    { id: 'c', title: 'Gamma' },
+    { id: 'd', title: 'Delta' },
+  ];
+
+  it('preserves incoming order when customOrder is empty and appends unknown new rows', () => {
+    expect(orderBacklogItems(rows, []).map((r) => r.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(orderBacklogItems(rows, ['c', 'a', 'stale']).map((r) => r.id)).toEqual(['c', 'a', 'b', 'd']);
+  });
+
+  it('moves an item up or down within full or filtered visible slices and skips no-op drops', () => {
+    expect(reorderBacklogIds(['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd'], 'a', 0)).toBeNull();
+    expect(reorderBacklogIds(['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd'], 'a', 1)).toBeNull();
+    expect(reorderBacklogIds(['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd'], 'a', 3)).toEqual(['b', 'c', 'a', 'd']);
+    expect(reorderBacklogIds(['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd'], 'd', 1)).toEqual(['a', 'd', 'b', 'c']);
+    // Filtered subset where only Beta and Delta are visible: dropping Beta at end moves it right after Delta
+    expect(reorderBacklogIds(['a', 'b', 'c', 'd'], ['b', 'd'], 'b', 2)).toEqual(['a', 'c', 'd', 'b']);
+  });
+
+  // The three guards below describe inconsistent inputs the caller should never
+  // produce, but they are the reason this module is total: a stale drag against
+  // a list that was re-filtered or re-sorted mid-gesture returns null and the
+  // caller skips the write instead of moving an item to a guessed position.
+  it('refuses a drag whose item is not in the visible slice', () => {
+    expect(reorderBacklogIds(['a', 'b', 'c'], ['a', 'c'], 'b', 1)).toBeNull();
+  });
+
+  it('refuses a drop whose anchor is visible but absent from the full order', () => {
+    // The visible slice carries a row the stored order dropped (renamed away):
+    // dropping before it has no ordered index to land on.
+    expect(reorderBacklogIds(['a', 'b', 'c'], ['a', 'b', 'c', 'ghost'], 'b', 3)).toBeNull();
+  });
+
+  it('refuses an append whose last visible row is absent from the full order', () => {
+    expect(reorderBacklogIds(['a', 'b'], ['a', 'ghost'], 'a', 2)).toBeNull();
+  });
+});

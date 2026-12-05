@@ -190,7 +190,7 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
                         {renderNodeMetaBadge(tgt)}
                         {isViolation && (
                           <span className="pm-edge-inspection-panel__violation-badge" title="Sequencing violation detected">
-                            ⚠️ Conflict
+                            Conflict
                           </span>
                         )}
                       </div>
@@ -237,7 +237,7 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
                           {renderNodeMetaBadge(src)}
                           {isViolation && (
                             <span className="pm-edge-inspection-panel__violation-badge" title="Sequencing violation detected">
-                              ⚠️ Conflict
+                              Conflict
                             </span>
                           )}
                         </div>
@@ -277,13 +277,13 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
                           onClick={() => onNavigateToNode(edge.targetNodeId)}
                           title={`Go to ${tgt?.title || edge.targetNodeId}`}
                         >
-                          → {tgt?.title || 'Untitled item'}
+                          {tgt?.title || 'Untitled item'}
                         </button>
                         <div className="pm-edge-inspection-panel__edge-details">
                           {renderNodeMetaBadge(tgt)}
                           {isViolation && (
                             <span className="pm-edge-inspection-panel__violation-badge" title="Sequencing violation detected">
-                              ⚠️ Conflict
+                              Conflict
                             </span>
                           )}
                         </div>
@@ -316,8 +316,8 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
               onChange={(e) => setSelectedDirection(e.target.value as 'unlocks' | 'unlockedBy')}
               className="pm-edge-inspection-panel__select"
             >
-              <option value="unlocks">This item unlocks...</option>
-              <option value="unlockedBy">This item is unlocked by...</option>
+              <option value="unlocks">This item unlocks…</option>
+              <option value="unlockedBy">This item is unlocked by…</option>
             </select>
           </div>
 
@@ -329,7 +329,7 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
               onChange={(e) => setSelectedTargetNodeId(e.target.value)}
               className="pm-edge-inspection-panel__select"
             >
-              <option value="">Select an item...</option>
+              <option value="">Select an item…</option>
               {candidateNodes.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.title || '(Untitled)'} {n.nodeType ? `[${n.nodeType}]` : ''}

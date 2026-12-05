@@ -60,9 +60,50 @@ export interface VisualTreeCanvasProps {
 const PAN_KEY_STEP = 48;
 const ZOOM_BUTTON_STEP = 1.25;
 
+/**
+ * Screen-space travel (CSS px) a one-finger drag must cover before it stops
+ * being a tap and becomes a pan. Deliberately screen-space and independent of
+ * `scale`: the gesture is judged against what the finger moved across the
+ * glass, not against world units the card geometry is expressed in. Below the
+ * threshold the gesture is still a tap, so the card's own `onClick` selects it.
+ */
+const TOUCH_PAN_THRESHOLD_PX = 8;
+
+/**
+ * How long a pan keeps the "this click is not a tap" flag armed. The trailing
+ * `click` the browser synthesises after `pointerup` arrives in the same task,
+ * so this window only exists as a self-healing fallback; any new `pointerdown`
+ * disarms it first, so a genuine tap immediately after a pan still selects.
+ */
+const CLICK_SUPPRESSION_WINDOW_MS = 500;
+
 function isInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(target.closest('button, input, textarea, select, a, [role="treeitem"]'));
+}
+
+/**
+ * Controls inside the tree keep their own tap behaviour on touch (the type tag,
+ * the schedule button, the inspector corner button, the viewport controls). A
+ * card is not a control: a drag that starts on a card pans after the movement
+ * threshold, which is what lets one finger pan the world from anywhere.
+ */
+function isControlTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('button, input, textarea, select, a'));
+}
+
+interface TouchPanGesture {
+  /** Only the pointer that started the gesture drives it. */
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  /** Viewport at pointerdown; every move is measured from here, not chained. */
+  readonly viewport: ViewportTransform;
+  /** True when the gesture began over a card, whose click must be suppressed. */
+  readonly startedOnCard: boolean;
+  /** Flipped once the threshold is crossed; false means "still a tap". */
+  panning: boolean;
 }
 
 /**
@@ -75,6 +116,10 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
  *
  * Viewport interactions (E10-FR9..FR12):
  * - Space held + primary-button drag pans (pointer capture, grab cursors)
+ * - One-finger touch drag pans from the background or from a card; a travel
+ *   under TOUCH_PAN_THRESHOLD_PX stays a tap and still selects the card
+ * - Two-finger pinch is left to the browser (`touch-action: pinch-zoom` on the
+ *   canvas element only), so page zoom outside the canvas is preserved
  * - Ctrl + wheel zooms toward the pointer (25%–200%, E10-NFR7)
  * - Canvas-background keyboard: arrows pan, +/- zoom, 0 reset, F fit
  * - Compact Meridian viewport control group (zoom %, fit, reset)
@@ -109,6 +154,9 @@ export function VisualTreeCanvas({
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [panning, setPanning] = useState(false);
   const panStartRef = useRef<{ pointerX: number; pointerY: number; viewport: ViewportTransform } | null>(null);
+  const touchPanRef = useRef<TouchPanGesture | null>(null);
+  const panClickSuppressedRef = useRef(false);
+  const panClickSuppressionTimerRef = useRef<number | null>(null);
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
   const geometryRef = useRef(geometry);
@@ -136,6 +184,45 @@ export function VisualTreeCanvas({
     onViewportChange?.(next);
   };
 
+  // A pan that began on a card ends with the browser's own `click` for that
+  // card. The click is suppressed explicitly here — the card must not be
+  // selected by the release of a drag that moved the world — rather than
+  // relying on the drag never having started.
+  const disarmPanClickSuppression = (): void => {
+    panClickSuppressedRef.current = false;
+    if (panClickSuppressionTimerRef.current !== null) {
+      window.clearTimeout(panClickSuppressionTimerRef.current);
+      panClickSuppressionTimerRef.current = null;
+    }
+  };
+
+  const armPanClickSuppression = (): void => {
+    panClickSuppressedRef.current = true;
+    if (panClickSuppressionTimerRef.current !== null) {
+      window.clearTimeout(panClickSuppressionTimerRef.current);
+    }
+    panClickSuppressionTimerRef.current = window.setTimeout(() => {
+      panClickSuppressedRef.current = false;
+      panClickSuppressionTimerRef.current = null;
+    }, CLICK_SUPPRESSION_WINDOW_MS);
+  };
+
+  const consumePanClickSuppression = (): boolean => {
+    if (!panClickSuppressedRef.current) return false;
+    disarmPanClickSuppression();
+    return true;
+  };
+
+  useEffect(
+    () => () => {
+      if (panClickSuppressionTimerRef.current !== null) {
+        window.clearTimeout(panClickSuppressionTimerRef.current);
+        panClickSuppressionTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
   const geomByNode = useMemo(() => {
     const map = new Map<string, NodeGeometry>();
     for (const g of geometry) map.set(g.nodeId, g);
@@ -154,6 +241,29 @@ export function VisualTreeCanvas({
     const seenGhostNodeIds = new Set<string>();
     let maxX = 0;
     let maxY = 0;
+
+    // Ghosts live in their own lane, right of the whole tree, so they never
+    // land on a sibling card (facelift V3: a ghost 48px right of its anchor
+    // sat exactly under the next card in the row). Each ghost lines up with
+    // its anchor card and steps down past any ghost already in the lane.
+    const GHOST_WIDTH = 208;
+    const GHOST_HEIGHT = 72;
+    const GHOST_GAP = 12;
+    let treeRight = 0;
+    for (const g of geomByNode.values()) treeRight = Math.max(treeRight, g.x + g.width);
+    const ghostLaneX = treeRight + 48;
+    const laneTops: number[] = [];
+    const placeGhostY = (anchorY: number): number => {
+      let y = anchorY;
+      for (const top of [...laneTops].sort((a, b) => a - b)) {
+        if (y < top + GHOST_HEIGHT + GHOST_GAP && y + GHOST_HEIGHT + GHOST_GAP > top) {
+          y = top + GHOST_HEIGHT + GHOST_GAP;
+        }
+      }
+      laneTops.push(y);
+      return y;
+    };
+    const ghostYByNode = new Map<string, number>();
 
     for (const edge of projection.unlockEdges ?? []) {
       const srcGeom = geomByNode.get(edge.sourceNodeId);
@@ -195,10 +305,14 @@ export function VisualTreeCanvas({
       } else if (edge.sourceInSubtree && edge.outsideEndpoint) {
         if (srcGeom) {
           const ghostNodeId = edge.outsideEndpoint.nodeId;
-          const ghostWidth = 208;
-          const ghostHeight = 72;
-          const gx = srcGeom.x + srcGeom.width + 48;
-          const gy = srcGeom.y;
+          const ghostWidth = GHOST_WIDTH;
+          const ghostHeight = GHOST_HEIGHT;
+          const gx = ghostLaneX;
+          let gy = ghostYByNode.get(ghostNodeId);
+          if (gy === undefined) {
+            gy = placeGhostY(srcGeom.y);
+            ghostYByNode.set(ghostNodeId, gy);
+          }
 
           if (!seenGhostNodeIds.has(ghostNodeId)) {
             seenGhostNodeIds.add(ghostNodeId);
@@ -226,10 +340,14 @@ export function VisualTreeCanvas({
         const tgtGeom = geomByNode.get(edge.targetNodeId);
         if (tgtGeom) {
           const ghostNodeId = edge.outsideEndpoint.nodeId;
-          const ghostWidth = 208;
-          const ghostHeight = 72;
-          const gx = tgtGeom.x + tgtGeom.width + 48;
-          const gy = tgtGeom.y;
+          const ghostWidth = GHOST_WIDTH;
+          const ghostHeight = GHOST_HEIGHT;
+          const gx = ghostLaneX;
+          let gy = ghostYByNode.get(ghostNodeId);
+          if (gy === undefined) {
+            gy = placeGhostY(tgtGeom.y);
+            ghostYByNode.set(ghostNodeId, gy);
+          }
 
           if (!seenGhostNodeIds.has(ghostNodeId)) {
             seenGhostNodeIds.add(ghostNodeId);
@@ -431,6 +549,34 @@ export function VisualTreeCanvas({
   };
 
   const startPan = (e: React.PointerEvent<HTMLDivElement>): void => {
+    // A fresh gesture: any suppression left over from a previous pan is stale.
+    disarmPanClickSuppression();
+
+    if (e.pointerType === 'touch') {
+      // One finger pans the world. Starting over a card is allowed: the pan
+      // only begins once the finger travels past TOUCH_PAN_THRESHOLD_PX, so a
+      // stationary tap still reaches the card's own onClick and selects it.
+      if (isControlTarget(e.target)) return;
+      if (touchPanRef.current !== null && touchPanRef.current.pointerId !== e.pointerId) {
+        // A second finger means a pinch: hand the gesture back to the browser
+        // (the canvas declares `touch-action: pinch-zoom`), never zoom in JS.
+        touchPanRef.current = null;
+        setPanning(false);
+        return;
+      }
+      touchPanRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        viewport: viewportRef.current,
+        startedOnCard: e.target instanceof Element && Boolean(e.target.closest('[role="treeitem"]')),
+        panning: false,
+      };
+      // Never preventDefault on a touch pointerdown: that would suppress the
+      // compatibility mouse events, and with them the tap's own click.
+      return;
+    }
+
     if (!spaceHeld) return;
     if (isInteractiveTarget(e.target)) return; // E10-UX7: gestures on controls never pan
     e.preventDefault();
@@ -444,6 +590,24 @@ export function VisualTreeCanvas({
   };
 
   const movePan = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const touch = touchPanRef.current;
+    if (touch && touch.pointerId === e.pointerId) {
+      const dx = e.clientX - touch.startX;
+      const dy = e.clientY - touch.startY;
+      if (!touch.panning) {
+        if (Math.hypot(dx, dy) < TOUCH_PAN_THRESHOLD_PX) return;
+        touch.panning = true;
+        setPanning(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          /* the pointer may already be gone (a native scroll won the gesture) */
+        }
+      }
+      emitViewport(panBy({ x: dx, y: dy }, touch.viewport));
+      return;
+    }
+
     const start = panStartRef.current;
     if (!start) return;
     const dx = e.clientX - start.pointerX;
@@ -456,9 +620,39 @@ export function VisualTreeCanvas({
     setPanning(false);
   };
 
-  const handlePointerUp = (): void => endPan();
-  const handlePointerCancel = (): void => endPan();
-  const handleLostPointerCapture = (): void => endPan();
+  /**
+   * Ends a one-finger gesture. Returns true when the browser's trailing click
+   * must be swallowed: the gesture became a pan *and* it started on a card, so
+   * the only handler that click could reach is the card's selection.
+   */
+  const endTouchPan = (): boolean => {
+    const touch = touchPanRef.current;
+    touchPanRef.current = null;
+    if (!touch || !touch.panning) return false;
+    setPanning(false);
+    return touch.startedOnCard;
+  };
+
+  const abortGestures = (): void => {
+    touchPanRef.current = null;
+    endPan();
+  };
+
+  const handlePointerUp = (): void => {
+    if (endTouchPan()) armPanClickSuppression();
+    endPan();
+  };
+
+  const handlePointerCancel = (): void => abortGestures();
+  const handleLostPointerCapture = (): void => abortGestures();
+
+  // Capture phase on the interaction surface: a pan's trailing click is
+  // stopped before it can reach the card underneath the finger.
+  const handleClickCapture = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (!consumePanClickSuppression()) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
 
   const zoomIn = (): void => {
     const el = canvasRef.current;
@@ -557,6 +751,7 @@ export function VisualTreeCanvas({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
       onLostPointerCapture={handleLostPointerCapture}
+      onClickCapture={handleClickCapture}
     >
       {/* The tree role must contain only treeitems (axe aria-required-children);
           the viewport controls live outside it as siblings on the fixed

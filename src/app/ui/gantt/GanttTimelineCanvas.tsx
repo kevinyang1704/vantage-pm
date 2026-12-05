@@ -19,6 +19,22 @@ import { Temporal } from 'temporal-polyfill';
 import './GanttTimelineCanvas.css';
 
 /**
+ * Screen-space travel (CSS px) a pointer must cover before a press on a bar
+ * becomes a date drag. Below it the press is a tap: a finger's couple of
+ * pixels of drift would otherwise round to a whole day of schedule change at a
+ * month-scale `pixelsPerDay`, and a tap must open details, not move the bar.
+ */
+const BAR_DRAG_THRESHOLD_PX = 6;
+
+/**
+ * How a bar was activated. `tap` is a finger (any viewport, including a phone
+ * in landscape, which keeps the desktop shell), `click` is a mouse press. The
+ * host uses it to decide whether activation should open the row's details: a
+ * phone user must not have to activate twice.
+ */
+export type GanttBarActivation = 'tap' | 'click';
+
+/**
  * Sticky-band heights. These MUST match the `height`/`min-height` on
  * `.pm-gantt-canvas__header` and `.pm-gantt-canvas__phase-footer` in
  * GanttTimelineCanvas.css. The hierarchy column consumes the same values as
@@ -64,6 +80,14 @@ export interface GanttTimelineCanvasProps {
    */
   readonly scrollRef?: React.MutableRefObject<HTMLDivElement | null>;
   readonly onSelectNode: (nodeId: string) => void;
+  /**
+   * Activation of an authored task bar — select plus open that row's existing
+   * details. The host decides what "details" means: GanttView opens the
+   * schedule editor for a tap (touch, or any phone-width viewport) and keeps
+   * select-only for a desktop mouse click. Falls back to `onSelectNode` when
+   * the host provides no activation surface.
+   */
+  readonly onActivateRow?: (row: GanttRow, activation: GanttBarActivation) => void;
   readonly onCommitSchedule?: (
     nodeId: string,
     schedule: {
@@ -103,12 +127,22 @@ export function GanttTimelineCanvas({
   focusedNodeId,
   scrollRef,
   onSelectNode,
+  onActivateRow,
   onCommitSchedule,
   onSetExplicitOverride,
 }: GanttTimelineCanvasProps): React.JSX.Element {
   const [dragState, setDragState] = useState<GanttDragState | null>(null);
   const [refusedSpanInfo, setRefusedSpanInfo] = useState<{ nodeId: string; title: string; topPx: number; leftPx: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  // Pointer origin of the press that may become a drag, and whether it has
+  // travelled far enough to count as one. Kept beside the drag state rather
+  // than inside it because `GanttDragState` is the shared drag policy's shape.
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const dragArmedRef = useRef(false);
+  /** Set when a press became a drag: its trailing click must not open details. */
+  const activationSuppressedRef = useRef(false);
+  /** Pointer type of the press that produced the next activation. */
+  const pressPointerTypeRef = useRef<string>('mouse');
 
   const setContainer = (node: HTMLDivElement | null) => {
     containerRef.current = node;
@@ -189,9 +223,20 @@ export function GanttTimelineCanvas({
     }
 
     e.stopPropagation();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    // A mouse press captures immediately so the drag survives leaving the bar.
+    // A touch press deliberately does not: touch pointers already have implicit
+    // capture, and an explicit capture here would fight the timeline's own
+    // horizontal scroll (the browser then cancels the gesture, which
+    // `handlePointerCancel` cleans up instead of committing a date change).
+    if (e.pointerType !== 'touch') {
+      (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    }
 
     setRefusedSpanInfo(null);
+    dragOriginRef.current = { x: e.clientX, y: e.clientY };
+    dragArmedRef.current = false;
+    activationSuppressedRef.current = false;
+    pressPointerTypeRef.current = e.pointerType;
     setDragState({
       active: true,
       nodeId: row.nodeId,
@@ -209,6 +254,16 @@ export function GanttTimelineCanvas({
 
   function handlePointerMove(e: React.PointerEvent) {
     if (!dragState || !dragState.active) return;
+
+    // A press only becomes a date drag after the movement threshold; until then
+    // the row's dates are untouched and the release stays a tap.
+    if (!dragArmedRef.current) {
+      const origin = dragOriginRef.current;
+      if (!origin) return;
+      if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < BAR_DRAG_THRESHOLD_PX) return;
+      dragArmedRef.current = true;
+    }
+
     const deltaX = e.clientX - dragState.initialPointerX;
     const deltaDays = Math.round(deltaX / pixelsPerDay);
 
@@ -235,13 +290,18 @@ export function GanttTimelineCanvas({
 
   function handlePointerUp(e: React.PointerEvent) {
     if (!dragState || !dragState.active) return;
-    (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+    try {
+      (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      /* the pointer was already released (a cancelled touch gesture) */
+    }
 
+    const wasDrag = dragArmedRef.current;
     const hasChanged =
       dragState.currentStartDate !== dragState.initialStartDate ||
       dragState.currentEndDate !== dragState.initialEndDate;
 
-    if (hasChanged && onCommitSchedule) {
+    if (wasDrag && hasChanged && onCommitSchedule) {
       onCommitSchedule(dragState.nodeId, {
         startDate: dragState.currentStartDate,
         endDate: dragState.currentEndDate,
@@ -250,7 +310,47 @@ export function GanttTimelineCanvas({
       });
     }
 
+    // A drag is not an activation: the click the browser fires after this
+    // pointerup must not open the date editor it just changed.
+    activationSuppressedRef.current = wasDrag;
+    dragOriginRef.current = null;
+    dragArmedRef.current = false;
     setDragState(null);
+  }
+
+  /**
+   * Resets an interrupted press (a touch scroll, or the browser taking the
+   * pointer away). Without this a cancelled gesture leaves `dragState` live and
+   * the next pointermove commits a schedule change nobody asked for.
+   */
+  function handlePointerCancel(e: React.PointerEvent) {
+    try {
+      (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      /* already released */
+    }
+    dragOriginRef.current = null;
+    dragArmedRef.current = false;
+    activationSuppressedRef.current = true;
+    setDragState(null);
+  }
+
+  /**
+   * Bar activation: select the row, then let the host open the row's existing
+   * details (on a phone that is the same `setEditingRow` path the hierarchy
+   * row's second activation uses, so one tap is enough). A drag's trailing
+   * click is ignored.
+   */
+  function activateRow(row: GanttRow) {
+    if (activationSuppressedRef.current) {
+      activationSuppressedRef.current = false;
+      return;
+    }
+    if (onActivateRow) {
+      onActivateRow(row, pressPointerTypeRef.current === 'touch' ? 'tap' : 'click');
+      return;
+    }
+    onSelectNode(row.nodeId);
   }
 
   return (
@@ -260,6 +360,7 @@ export function GanttTimelineCanvas({
       aria-label="Gantt Timeline Chart"
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       className="pm-gantt-canvas"
       data-axis-start={minDate}
       data-axis-end={maxDate}
@@ -439,7 +540,7 @@ export function GanttTimelineCanvas({
                   role="button"
                   tabIndex={-1}
                   aria-label={`${row.title || 'Untitled'}: ${activeStartDate} to ${activeEndDate}`}
-                  onClick={() => onSelectNode(row.nodeId)}
+                  onClick={() => activateRow(row)}
                   onPointerDown={(e) => handleStartDrag(e, row, 'body')}
                   title={`${row.title || 'Untitled'} (${activeStartDate} – ${activeEndDate}, ${isBeingDragged ? dragState.currentDurationDays : row.durationDays}d)`}
                   data-node-id={row.nodeId}

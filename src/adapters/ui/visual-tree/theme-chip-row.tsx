@@ -86,7 +86,9 @@ export function ThemeChipRow({
           onClick={() => onFocusAdjacentTheme('previous')}
           aria-label="Focus previous theme"
         >
-          ‹
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+            <path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       )}
       {visibleThemes.map((theme) => {
@@ -135,7 +137,9 @@ export function ThemeChipRow({
           onClick={() => onFocusAdjacentTheme('next')}
           aria-label="Focus next theme"
         >
-          ›
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+            <path d="M4.5 2.5 8 6 4.5 9.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       )}
     </div>

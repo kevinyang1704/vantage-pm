@@ -1,4 +1,4 @@
-/* Gantt hierarchy column (Story 7.1-7.4) — Meridian tokens only, no literal hex. */
+/* Gantt hierarchy column (Story 7.1-7.4, Impeccable facelift). Meridian tokens only, no literal hex. */
 
 .pm-gantt-hierarchy {
   overflow-x: hidden;
@@ -7,6 +7,13 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  /* Width is published by the component as a custom property so the phone
+     breakpoint can compact the column without touching the desktop state the
+     resizer and its `aria-valuenow` are measured against. Desktop resolves to
+     the same `${width}px` the inline style used to set. */
+  width: var(--pm-gantt-hierarchy-width, 268px);
+  min-width: var(--pm-gantt-hierarchy-width, 268px);
+  max-width: var(--pm-gantt-hierarchy-width, 268px);
   /* The timeline canvas owns the visible vertical scrollbar; this column is
      kept in lockstep by GanttView and hides its own to avoid a double track. */
   scrollbar-width: none;
@@ -43,7 +50,7 @@
   padding-right: 8px;
   border-bottom: 1px solid var(--pm-grid);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--pm-font-control-size);
   color: var(--pm-text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -52,7 +59,7 @@
 }
 
 .pm-gantt-hierarchy__row--focused {
-  background-color: color-mix(in srgb, var(--pm-accent) 5%, transparent);
+  background-color: var(--pm-accent-soft);
   color: var(--pm-text-primary);
 }
 
@@ -68,7 +75,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 9px;
   flex-shrink: 0;
 }
 
@@ -79,30 +85,16 @@
 }
 
 .pm-gantt-hierarchy__type {
-  font-size: 9px;
-  text-transform: uppercase;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  padding: 1px 4px;
-  border-radius: 3px;
-  margin-right: 6px;
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 400;
+  color: var(--pm-text-muted);
+  margin-right: var(--pm-space-2);
   flex-shrink: 0;
 }
 
-.pm-gantt-hierarchy__type--theme {
-  background-color: color-mix(in srgb, var(--pm-accent) 15%, transparent);
-  color: var(--pm-accent);
-}
-
-.pm-gantt-hierarchy__type--feature {
-  background-color: color-mix(in srgb, var(--pm-success) 15%, transparent);
-  color: var(--pm-success);
-}
-
-.pm-gantt-hierarchy__type--other {
-  background-color: color-mix(in srgb, var(--pm-text-secondary) 15%, transparent);
-  color: var(--pm-text-secondary);
-}
+/* The level reads from the indent and the bold parent title; the type is a
+   quiet word in one colour for every kind (facelift T1). The modifier classes
+   stay as hooks. */
 
 .pm-gantt-hierarchy__title {
   overflow: hidden;
@@ -115,9 +107,9 @@
 }
 
 .pm-gantt-hierarchy__flag {
-  font-size: 11px;
-  font-weight: bold;
-  margin-left: 4px;
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 600;
+  margin-left: var(--pm-space-1);
   flex-shrink: 0;
 }
 
@@ -127,5 +119,33 @@
 
 .pm-gantt-hierarchy__flag--orphan {
   color: var(--pm-flag-orphan);
-  font-size: 10px;
+}
+
+/* ── Phone: compact pinned task-name column ──────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` in src/adapters/ui/shell/responsive.ts: the
+   767px block is the phone side of that single breakpoint. A 268px column
+   would leave ~43px of timeline at 320px, so the column takes a share of the
+   split instead — as a stylesheet value only. The React `hierarchyWidth`
+   state and the resizer's `aria-valuenow` keep reporting the desktop value,
+   which is what the desktop resize spec measures.
+
+   Row heights, the sticky band spacers and their borders are untouched: the
+   canvas publishes `--pm-gantt-band-h` / `--pm-gantt-footer-band-h` and the
+   spacers still take their heights from those constants inline. */
+@media (max-width: 767px) {
+  .pm-gantt-hierarchy {
+    width: 42%;
+    min-width: 128px;
+    max-width: 180px;
+  }
+
+  /* The type badge competes with the title for every one of the ~140px this
+     column gets. The title wins on a phone. */
+  .pm-gantt-hierarchy__type {
+    display: none;
+  }
+
+  .pm-gantt-hierarchy__row {
+    padding-right: 4px;
+  }
 }

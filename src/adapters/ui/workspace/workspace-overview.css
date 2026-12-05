@@ -1,10 +1,16 @@
-/* Workspace overview (Story 5.2) — Meridian tokens only. */
+/* Workspace overview (Story 5.2, Epic 24; Impeccable facelift 2026-12).
+ *
+ * One dense, sortable "Delivery by theme" table per project, a one-line
+ * summary above it, and one amber flag for risks and blockers. Status colour
+ * lives only in data (the distribution bar, its dots, the risk flag). Depth is
+ * tonal: a panel surface and hairlines, no cast shadow. Meridian tokens only.
+ */
 
 .pm-workspace-overview {
   display: flex;
   flex-direction: column;
-  gap: var(--pm-space-section-gap, 30px);
-  padding: var(--pm-space-pane-pad, 20px);
+  gap: var(--pm-space-section-gap);
+  padding: var(--pm-space-8) var(--pm-space-8) var(--pm-space-9);
   width: 100%;
   flex: 1 1 0;
   min-height: 0;
@@ -12,166 +18,174 @@
   box-sizing: border-box;
 }
 
+/* ── Page header ─────────────────────────────────────────────────── */
+
 .pm-workspace-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--pm-space-4);
 }
 
 .pm-workspace-title {
-  font-family: var(--pm-font-panel-title-family);
-  font-size: var(--pm-font-panel-title-size);
-  font-weight: var(--pm-font-panel-title-weight);
-  letter-spacing: -0.01em;
+  font-family: var(--pm-font-sans);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.25;
   color: var(--pm-text-primary);
   margin: 0;
 }
 
+/* The side nav carries the one primary New project; this is its quiet twin. */
 .pm-workspace-new-project {
-  padding: 5px 9px;
-  background-color: var(--pm-elevated);
-  color: var(--pm-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 var(--pm-space-4);
+  background-color: var(--pm-surface);
+  color: var(--pm-text-primary);
   border: 1px solid var(--pm-border-strong);
-  border-radius: var(--pm-radius-DEFAULT);
-  font-family: var(--pm-font-control-family);
+  border-radius: var(--pm-radius-md);
+  font-family: var(--pm-font-sans);
   font-size: var(--pm-font-control-size);
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color var(--pm-motion-fast) var(--pm-ease-out);
 }
 
 .pm-workspace-new-project:hover {
-  color: var(--pm-text-primary);
-}
-
-.pm-workspace-new-project:focus-visible {
-  outline: none;
-  background-color: var(--pm-focus-bg);
-  color: var(--pm-text-on-focus);
-  box-shadow: inset 0 0 0 1px var(--pm-focus);
+  background-color: var(--pm-elevated);
 }
 
 .pm-workspace-new-project--empty {
-  margin-top: var(--pm-space-4);
-  width: auto;
+  background-color: var(--pm-accent-strong);
+  border-color: transparent;
+  color: var(--pm-on-accent);
 }
 
-.pm-workspace-stats {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: var(--pm-space-6);
+.pm-workspace-new-project--empty:hover {
+  background-color: var(--pm-accent-strong-hover);
 }
 
-.pm-workspace-stat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pm-space-3);
-  padding: var(--pm-space-5);
-  background-color: var(--pm-surface);
-  border: 1px solid var(--pm-border);
-  border-radius: var(--pm-radius-lg);
+.pm-workspace-new-project:active {
+  background-color: var(--pm-elevated);
+  border-color: var(--pm-text-muted);
 }
 
-.pm-workspace-stat-icon {
-  display: inline-flex;
-  align-items: center;
+.pm-workspace-new-project--empty:active {
+  background-color: var(--pm-accent-strong-hover);
+  border-color: transparent;
+}
+
+.pm-workspace-new-project:disabled {
+  background-color: var(--pm-elevated);
+  border-color: var(--pm-border);
   color: var(--pm-text-muted);
-  margin-bottom: 2px;
+  cursor: not-allowed;
 }
 
-.pm-workspace-stat-label {
-  font-family: var(--pm-font-stat-label-family);
-  font-size: var(--pm-font-stat-label-size);
-  font-weight: var(--pm-font-stat-label-weight);
-  letter-spacing: 0.08em;
-  color: var(--pm-text-muted);
+.pm-workspace-status {
+  margin: 0;
+  font-size: var(--pm-font-body-size);
+  color: var(--pm-text-secondary);
 }
-
-.pm-workspace-stat-value {
-  font-family: var(--pm-font-stat-value-family);
-  font-size: var(--pm-font-stat-value-size);
-  font-weight: var(--pm-font-stat-value-weight);
-  color: var(--pm-text-primary);
-}
-
-.pm-workspace-stat-value--flagged {
-  color: var(--pm-warn);
-}
-
-/* ── Over-limit warning banner ─────────────────────────────────── */
 
 .pm-workspace-limit-warning {
   padding: var(--pm-space-3) var(--pm-space-4);
-  border: 1px dashed var(--pm-warn);
-  border-radius: var(--pm-radius-sm);
-  color: var(--pm-warn);
-  background-color: var(--pm-warn-bg);
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
-  line-height: 1.5;
-}
-
-/* ── App status / refusal copy (Epic 17) ────────────────────────── */
-
-/* The overview's counterpart to the project scope's StatusLine. Uses the
-   accent rail rather than the warn treatment above: most messages here are
-   confirmations ("Workspace created"), and a refusal reads clearly enough
-   from its wording without also claiming the visual weight of a warning. */
-.pm-workspace-status {
-  margin: 0;
-  padding: var(--pm-space-3) var(--pm-space-4);
   border: 1px solid var(--pm-border);
-  border-left: 2px solid var(--pm-accent);
-  border-radius: var(--pm-radius-sm);
+  border-radius: var(--pm-radius-md);
   background-color: var(--pm-surface);
-  color: var(--pm-text-secondary);
-  font-family: var(--pm-font-body-family);
   font-size: var(--pm-font-body-size);
-  line-height: 1.5;
+  color: var(--pm-text-primary);
 }
 
-/* ── Empty workspace ────────────────────────────────────────────── */
+/* ── Empty workspace ─────────────────────────────────────────────── */
 
 .pm-workspace-empty {
-  padding: var(--pm-space-8) var(--pm-space-5);
-  text-align: center;
-  color: var(--pm-text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pm-space-1);
+  padding: var(--pm-space-8) 0;
 }
 
 .pm-workspace-empty-copy {
-  font-family: var(--pm-font-body-family);
-  font-size: var(--pm-font-body-size);
-  color: var(--pm-text-secondary);
-  margin: 0 0 var(--pm-space-2) 0;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--pm-text-primary);
 }
 
 .pm-workspace-empty-action {
-  font-family: var(--pm-font-body-family);
-  font-size: var(--pm-font-body-size);
   margin: 0;
+  font-size: var(--pm-font-body-size);
+  color: var(--pm-text-secondary);
 }
 
-/* ── Project cards ──────────────────────────────────────────────── */
+.pm-workspace-empty-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pm-space-2);
+  margin-top: var(--pm-space-4);
+}
+
+/* The steps figure (Hairline). Its only colours are Hairline's five stroke
+   variables, mapped here to theme tokens so it follows light and dark. Its
+   loop sleeps offscreen and lands at once under reduced motion; the stroke
+   fade is switched off below for reduced motion as well. */
+/* The figure draws in a 400 x 320 frame but occupies roughly y 60-300 of it:
+   the box shows that band only (400 x 250), so the heading sits close under
+   the drawing. Percentage margins resolve against the box's width, so -12.5%
+   is 50 viewBox units. */
+.pm-empty-steps {
+  position: relative;
+  width: min(100%, 320px);
+  aspect-ratio: 400 / 250;
+  overflow: hidden;
+}
+
+.pm-empty-steps__stage {
+  margin-top: -12.5%;
+  --hairline-plate: var(--pm-canvas);
+  --hairline-hi: var(--pm-text-primary);
+  --hairline-edge: var(--pm-text-muted);
+  --hairline-mid: var(--pm-border-strong);
+  --hairline-lo: var(--pm-border);
+}
+
+.pm-empty-steps__read {
+  position: absolute;
+  top: var(--pm-space-2);
+  right: 14%;
+  font-family: var(--pm-font-mono);
+  font-size: var(--pm-font-section-label-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--pm-text-secondary);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-empty-steps__stage svg * {
+    transition: none;
+  }
+}
+
+/* ── Project section ─────────────────────────────────────────────── */
 
 .pm-workspace-project-grid {
   display: flex;
   flex-direction: column;
-  gap: var(--pm-space-6);
+  gap: var(--pm-space-section-gap);
 }
 
 .pm-project-card {
-  background-color: var(--pm-surface);
-  border: 1px solid var(--pm-border);
-  border-radius: var(--pm-radius-xl);
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pm-space-4);
+  min-width: 0;
 }
 
 .pm-project-card-header {
-  background-color: var(--pm-elevated);
-  border-bottom: none;
-  background: linear-gradient(to right,
-    transparent, var(--pm-border) 48px,
-    var(--pm-border) calc(100% - 48px), transparent
-  ) no-repeat bottom / 100% 1px, var(--pm-elevated);
-  padding: var(--pm-space-4) var(--pm-space-5);
   display: flex;
   flex-direction: column;
   gap: var(--pm-space-2);
@@ -180,130 +194,125 @@
 .pm-project-card-name-row {
   display: flex;
   align-items: center;
-  gap: var(--pm-space-3);
-}
-
-.pm-project-card-name {
-  font-family: var(--pm-font-card-title-family);
-  font-size: var(--pm-font-card-title-size);
-  font-weight: var(--pm-font-card-title-weight);
-  letter-spacing: -0.01em;
-  color: var(--pm-text-primary);
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pm-project-card-name:focus-visible {
-  outline: none;
-  color: var(--pm-text-on-focus);
-  background-color: var(--pm-focus-bg);
-  box-shadow: inset 2px 0 0 var(--pm-focus);
-  padding-left: var(--pm-space-2);
-}
-
-.pm-project-card-name-input {
-  flex: 1;
-  font-family: var(--pm-font-card-title-family);
-  font-size: var(--pm-font-card-title-size);
-  font-weight: var(--pm-font-card-title-weight);
-  color: var(--pm-text-primary);
-  background-color: var(--pm-focus-bg);
-  border: none;
-  border-left: 2px solid var(--pm-focus);
-  padding: 0 0 0 var(--pm-space-2);
+  gap: var(--pm-space-4);
   min-width: 0;
 }
 
-.pm-project-card-name-input:focus {
-  outline: none;
+.pm-project-card-title {
+  margin: 0;
+  min-width: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
-.pm-project-card-revision {
-  font-family: var(--pm-font-mono-status-family);
-  font-size: var(--pm-font-mono-status-size);
-  font-weight: var(--pm-font-mono-status-weight);
-  color: var(--pm-text-secondary);
-  background-color: var(--pm-elevated);
-  border-radius: var(--pm-radius-full);
-  padding: 2px 8px;
+/* The project name renames on click; it reads as a heading, not a control. */
+.pm-project-card-name {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pm-text-primary);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.pm-project-card-name:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--pm-border-strong);
+  text-underline-offset: 3px;
+}
+
+.pm-project-card-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--pm-space-2);
+  border: 1px solid var(--pm-focus);
+  border-radius: var(--pm-radius-md);
+  background-color: var(--pm-surface);
+  color: var(--pm-text-primary);
+  font-family: var(--pm-font-sans);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.pm-project-card-delete {
+  margin-left: auto;
   flex-shrink: 0;
+  height: 28px;
+  padding: 0 var(--pm-space-2);
+  border: 0;
+  border-radius: var(--pm-radius-md);
+  background: none;
+  color: var(--pm-text-secondary);
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-control-size);
+  cursor: pointer;
+  transition: background-color var(--pm-motion-fast) var(--pm-ease-out), color var(--pm-motion-fast) var(--pm-ease-out);
 }
 
-.pm-project-card-counts {
+.pm-project-card-delete:hover {
+  background-color: var(--pm-danger-bg);
+  color: var(--pm-danger);
+}
+
+/* Summary line: items, features, delivered, points done, risks. */
+.pm-project-card-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--pm-space-3);
+  gap: var(--pm-space-1) var(--pm-space-5);
+  margin: 0;
+  font-size: var(--pm-font-body-size);
+  color: var(--pm-text-secondary);
 }
 
-.pm-project-card-count {
-  font-family: var(--pm-font-mono-status-family);
-  font-size: var(--pm-font-mono-status-size);
-  font-weight: var(--pm-font-mono-status-weight);
-  color: var(--pm-text-muted);
+.pm-project-card-count .pm-fig {
+  color: var(--pm-text-primary);
+}
+
+.pm-project-card-count--delivered strong {
+  font-weight: 500;
 }
 
 .pm-flag-count-chip {
-  font-family: var(--pm-font-mono-pill-family);
-  font-size: var(--pm-font-mono-pill-size);
-  font-weight: var(--pm-font-mono-pill-weight);
-  border-radius: var(--pm-radius-sm);
-  padding: 4px 7px;
+  white-space: nowrap;
 }
 
 .pm-flag-count-chip--has-flags {
-  color: var(--pm-warn);
+  padding: 1px var(--pm-space-2);
+  border-radius: var(--pm-radius-sm);
   background-color: var(--pm-warn-bg);
-  border: 1px solid color-mix(in srgb, var(--pm-warn) 80%, transparent);
+  color: var(--pm-warn);
+  font-weight: 500;
 }
 
 .pm-flag-count-chip--no-flags {
-  color: var(--pm-success);
-  background-color: color-mix(in srgb, var(--pm-success) 7%, transparent);
-  border: 1px solid color-mix(in srgb, var(--pm-success) 35%, transparent);
-}
-
-/* ── Project delivery summary (Epic 24) ─────────────────────────── */
-
-.pm-project-card-summary {
-  display: flex;
-  align-items: center;
-  gap: var(--pm-space-3);
-  flex-wrap: wrap;
-}
-
-.pm-project-card-count--delivered {
-  color: var(--pm-success);
-}
-
-.pm-project-card-count--unattributed {
   color: var(--pm-text-muted);
 }
 
 .pm-project-card-details {
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
 .pm-project-card-details__summary {
+  width: fit-content;
   cursor: pointer;
   color: var(--pm-text-secondary);
-}
-
-.pm-project-card-details__summary:focus-visible {
-  outline: none;
-  color: var(--pm-text-on-focus);
-  background-color: var(--pm-focus-bg);
-  box-shadow: inset 2px 0 0 var(--pm-focus);
 }
 
 .pm-project-card-details__body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 6px;
+  gap: var(--pm-space-1);
+  margin-top: var(--pm-space-2);
 }
 
 .pm-project-card-details__row {
@@ -313,196 +322,302 @@
 }
 
 .pm-project-card-details__label {
-  flex-shrink: 0;
-  min-width: 62px;
-  color: var(--pm-text-muted);
-}
-
-.pm-project-card-details__value {
+  flex: 0 0 72px;
   color: var(--pm-text-secondary);
 }
 
-.pm-project-card-actions {
-  display: flex;
-  gap: var(--pm-space-2);
-  align-items: center;
-}
-
-.pm-project-card-delete {
-  margin-left: auto;
-  padding: 4px 11px;
-  background-color: transparent;
+.pm-project-card-details__value {
   color: var(--pm-text-muted);
-  border: none;
-  border-radius: var(--pm-radius-DEFAULT);
-  font-family: var(--pm-font-control-family);
-  font-size: var(--pm-font-control-size);
-  cursor: pointer;
 }
 
-.pm-project-card-delete:hover {
-  color: var(--pm-danger);
-  border-color: var(--pm-danger);
+.pm-project-card-revision {
+  font-family: var(--pm-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
-.pm-project-card-delete:focus-visible {
-  outline: none;
-  color: var(--pm-danger);
-  border-color: var(--pm-danger);
-  box-shadow: inset 0 0 0 1px var(--pm-danger);
+.pm-project-card-empty {
+  padding: var(--pm-space-6) var(--pm-space-4);
+  border: 1px dashed var(--pm-border);
+  border-radius: var(--pm-radius-lg);
 }
 
-/* ── Theme table (Epic 24: name · status · shared timeline) ──────── */
+.pm-absence-text {
+  font-size: var(--pm-font-body-size);
+  color: var(--pm-text-muted);
+}
 
+/* ── Delivery by theme table ─────────────────────────────────────── */
+
+/* The scroll box: wide tables scroll here, never the page. */
 .pm-theme-table {
-  padding: 0 var(--pm-space-5);
+  overflow-x: auto;
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-lg);
+  background-color: var(--pm-surface);
 }
 
-.pm-theme-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.85fr) minmax(0, 1.55fr);
-  gap: var(--pm-space-6);
-  align-items: start;
-  min-height: var(--pm-space-row-overview);
-  padding: var(--pm-space-3) var(--pm-space-2);
-  border-bottom: 1px solid color-mix(in srgb, var(--pm-border) 55%, transparent);
+.pm-theme-grid {
+  width: 100%;
+  min-width: 1040px;
+  border-collapse: collapse;
+  table-layout: fixed;
 }
 
-.pm-theme-row:hover {
-  background-color: var(--pm-elevated);
-}
-
-.pm-theme-row--header {
-  min-height: var(--pm-space-table-header);
-  font-family: var(--pm-font-section-label-family);
-  font-size: var(--pm-font-section-label-size);
-  font-weight: var(--pm-font-section-label-weight);
-  letter-spacing: 0.06em;
-  color: var(--pm-text-muted);
-  align-items: end;
+.pm-theme-grid__caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .pm-theme-col {
-  min-width: 0;
+  padding: var(--pm-space-3) var(--pm-space-4);
+  border-bottom: 1px solid var(--pm-border);
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.pm-theme-row:last-child > .pm-theme-col {
+  border-bottom: 0;
+}
+
+.pm-theme-row:not(.pm-theme-row--header):hover > .pm-theme-col {
+  background-color: color-mix(in oklch, var(--pm-elevated) 55%, transparent);
 }
 
 .pm-theme-col--name {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  width: 22%;
+}
+
+.pm-theme-col--weight {
+  width: 7%;
+}
+
+.pm-theme-col--status {
+  width: 19%;
+}
+
+.pm-theme-col--points {
+  width: 8%;
+}
+
+.pm-theme-col--timeline {
+  width: 30%;
+}
+
+.pm-theme-col--risk {
+  width: 14%;
+}
+
+.pm-theme-col--weight,
+.pm-theme-col--points {
+  font-size: var(--pm-font-figure-size);
+}
+
+/* Header row: sortable column buttons; the window column also holds the axis. */
+.pm-theme-row--header > .pm-theme-col {
+  padding-top: var(--pm-space-2);
+  padding-bottom: var(--pm-space-1);
+  vertical-align: bottom;
+  background-color: var(--pm-canvas);
+}
+
+.pm-theme-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pm-space-1);
+  margin: 0 calc(var(--pm-space-1) * -1);
+  padding: var(--pm-space-1);
+  border: 0;
+  border-radius: var(--pm-radius-sm);
+  background: none;
+  color: var(--pm-text-secondary);
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--pm-motion-fast) var(--pm-ease-out), background-color var(--pm-motion-fast) var(--pm-ease-out);
+}
+
+.pm-theme-sort:hover {
+  background-color: var(--pm-elevated);
+  color: var(--pm-text-primary);
+}
+
+.pm-theme-sort__icon {
+  color: var(--pm-text-muted);
+}
+
+[aria-sort='ascending'] .pm-theme-sort,
+[aria-sort='descending'] .pm-theme-sort {
+  color: var(--pm-text-primary);
+}
+
+[aria-sort='ascending'] .pm-theme-sort__icon,
+[aria-sort='descending'] .pm-theme-sort__icon {
+  color: var(--pm-accent-ink);
+}
+
+.pm-theme-row--header .pm-theme-col--timeline .pm-theme-timeline-axis {
+  margin-top: var(--pm-space-1);
+}
+
+/* Theme cell */
+.pm-theme-col--name {
+  display: table-cell;
 }
 
 .pm-theme-name {
-  font-family: var(--pm-font-node-title-family);
-  font-size: var(--pm-font-node-title-size);
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--pm-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-node-title-size);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
 .pm-theme-name:hover {
-  color: var(--pm-accent-hover);
-}
-
-.pm-theme-name:focus-visible {
-  outline: none;
-  color: var(--pm-text-on-focus);
-  background-color: var(--pm-focus-bg);
-  box-shadow: inset 2px 0 0 var(--pm-focus);
+  color: var(--pm-accent-ink);
 }
 
 .pm-theme-meta {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
+  display: block;
+  margin-top: 2px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
-.pm-theme-col--status {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+.pm-theme-absent {
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-section-label-size);
+  color: var(--pm-text-muted);
 }
 
+.pm-theme-points {
+  white-space: nowrap;
+  color: var(--pm-text-primary);
+}
+
+.pm-theme-points__of {
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-section-label-size);
+  color: var(--pm-text-muted);
+}
+
+/* Feature status: one bar, with its counts written beneath it. */
 .pm-theme-distribution {
   display: flex;
-  height: 7px;
-  gap: 3px;
-  width: 100%;
+  gap: 2px;
+  height: 8px;
+  margin-top: var(--pm-space-1);
+  border-radius: var(--pm-radius-xs);
+  overflow: hidden;
 }
 
 .pm-theme-distribution__seg {
-  border-radius: 2px;
   min-width: 4px;
 }
 
 .pm-theme-distribution__seg--not-started {
-  background-color: var(--pm-text-muted);
+  background-color: var(--pm-status-idle);
 }
 
 .pm-theme-distribution__seg--in-progress {
-  background-color: var(--pm-warning);
+  background-color: var(--pm-status-progress);
 }
 
 .pm-theme-distribution__seg--delivered {
-  background-color: var(--pm-success);
+  background-color: var(--pm-status-delivered);
 }
 
 .pm-theme-status-counts {
   display: flex;
-  gap: var(--pm-space-3);
   flex-wrap: wrap;
+  gap: 2px var(--pm-space-3);
+  margin-top: var(--pm-space-2);
+  font-size: var(--pm-font-section-label-size);
+  color: var(--pm-text-secondary);
 }
 
 .pm-theme-status-count {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
-  color: var(--pm-text-secondary);
+  gap: var(--pm-space-1);
+  white-space: nowrap;
 }
 
 .pm-theme-status-empty {
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
-.pm-theme-col--timeline {
+/* Planned window */
+.pm-theme-col--timeline > .pm-theme-timeline-lane,
+.pm-theme-col--timeline > .pm-theme-timeline-open {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
-.pm-theme-row--header .pm-theme-col--timeline {
-  justify-content: flex-end;
+/* The expanded feature list sits directly under its theme. */
+.pm-theme-details-row > td {
+  padding: 0 var(--pm-space-4) var(--pm-space-2) var(--pm-space-8);
+  border-bottom: 1px solid var(--pm-border);
+  background-color: var(--pm-canvas);
 }
 
-.pm-theme-details-region {
-  display: flex;
-  flex-direction: column;
-}
-
-.pm-absence-text {
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
-  color: var(--pm-text-muted);
+.pm-theme-details-row[hidden] {
+  display: none;
 }
 
 .pm-theme-absence-note {
-  display: flex;
-  gap: var(--pm-space-4);
-  padding: var(--pm-space-2) var(--pm-space-2) var(--pm-space-3);
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
+  margin: 0;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
-.pm-project-card-empty {
-  padding: var(--pm-space-4) var(--pm-space-5);
+/* ── Phone layout ────────────────────────────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` (768) in ../shell/responsive.ts. The table
+   keeps its columns and scrolls inside its own box; the theme column stays
+   pinned so every row keeps its name while the figures scroll past. */
+@media (max-width: 767px) {
+  .pm-workspace-overview {
+    padding: var(--pm-space-4) max(var(--pm-space-4), env(safe-area-inset-right, 0px)) var(--pm-space-8)
+      max(var(--pm-space-4), env(safe-area-inset-left, 0px));
+    gap: var(--pm-space-8);
+  }
+
+  .pm-workspace-new-project,
+  .pm-project-card-delete {
+    min-height: 44px;
+  }
+
+  .pm-theme-grid {
+    min-width: 920px;
+  }
+
+  .pm-theme-col--name {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background-color: var(--pm-surface);
+    box-shadow: inset -1px 0 0 var(--pm-border);
+  }
+
+  .pm-theme-row--header > .pm-theme-col--name {
+    background-color: var(--pm-canvas);
+  }
+
+  .pm-theme-sort {
+    min-height: 44px;
+  }
 }

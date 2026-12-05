@@ -121,9 +121,60 @@
 
 .pm-export-preview__btn--primary {
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-export-preview__btn--primary:hover {
   background: var(--pm-accent-strong-hover);
 }
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The preview
+   opts into the shared contract in ../phone-panel.css: full-width panel,
+   sticky title row and a Cancel/Confirm footer that stays above the keyboard.
+   Desktop keeps the centred 480px dialog. */
+@media (max-width: 767px) {
+  /* The desktop scrim fades the whole subtree; on a full-screen panel that
+     would fade the panel too, so the translucency moves into the fill. */
+  .pm-export-preview__backdrop {
+    background-color: color-mix(in srgb, var(--pm-canvas) 85%, transparent);
+    opacity: 1;
+  }
+
+  .pm-export-preview.pm-phone-panel {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__body {
+    padding: var(--pm-space-5);
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__sentence {
+    margin: var(--pm-space-3) 0 var(--pm-space-5);
+    font-size: 1rem;
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__format {
+    flex-direction: column;
+    gap: var(--pm-space-3);
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__format-btn {
+    flex: 0 0 auto;
+    min-height: 44px;
+    font-size: 1rem;
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__close-btn,
+  .pm-export-preview.pm-phone-panel .pm-export-preview__btn {
+    min-height: 44px;
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__btn {
+    flex: 1 1 auto;
+    font-size: 0.9375rem;
+  }
+}
+

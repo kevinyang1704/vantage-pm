@@ -36,6 +36,8 @@ async function setupProjectWithThreeFeatures(page: import('@playwright/test').Pa
   await page.goto(PRODUCT_APP_URL);
   await expect(page.getByText('Storage Available')).toBeVisible({ timeout: 30_000 });
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+  // The new project becomes current asynchronously; wait for it before opening a view.
+  await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
   await page.locator('.pm-side-nav__item[aria-label="Outline"]').waitFor({ state: 'visible', timeout: 30_000 });
   await page.getByLabel('Outline').click();
   await expect(page.locator('[role="tree"]')).toBeVisible();
@@ -47,8 +49,8 @@ async function setupProjectWithThreeFeatures(page: import('@playwright/test').Pa
   const firstInput = page.locator('input.pm-outline-row__title-input').first();
   await firstInput.fill('Feature Alpha');
   await waitForProjectRevisionAdvance(page, () => firstInput.blur());
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Feature', exact: true }).click());
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click());
 
   // Row 2: Feature Beta
   await firstInput.focus();
@@ -58,7 +60,7 @@ async function setupProjectWithThreeFeatures(page: import('@playwright/test').Pa
   await row2Input.fill('Feature Beta');
   await waitForProjectRevisionAdvance(page, () => row2Input.blur());
   // A new sibling takes the previous row's type.
-  await expect(row2.getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await expect(row2.getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
 
   // Row 3: Feature Gamma
   await row2Input.focus();
@@ -68,7 +70,7 @@ async function setupProjectWithThreeFeatures(page: import('@playwright/test').Pa
   await row3Input.fill('Feature Gamma');
   await waitForProjectRevisionAdvance(page, () => row3Input.blur());
   // A new sibling takes the previous row's type.
-  await expect(row3.getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await expect(row3.getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
 
   // Navigate to Forecast
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
@@ -77,6 +79,8 @@ async function setupProjectWithThreeFeatures(page: import('@playwright/test').Pa
 /** Configures initial forecast parameters and saves. */
 async function configureForecastPlan(page: import('@playwright/test').Page): Promise<void> {
   const continueBtn = page.getByRole('button', { name: 'Continue', exact: true });
+  // Wait for either first-run state before deciding whether to press Continue.
+  await expect(continueBtn.or(page.getByLabel('Points per sprint'))).toBeVisible({ timeout: 30_000 });
   if (await continueBtn.isVisible()) {
     await continueBtn.click();
   }

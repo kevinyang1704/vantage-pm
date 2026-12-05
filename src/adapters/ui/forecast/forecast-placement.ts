@@ -632,3 +632,67 @@ export function computeGrabMoveTarget(
   if (nextBounds) return Math.min(currentIds.length, nextBounds.last + 1);
   return Math.min(currentIds.length, last + 2);
 }
+
+/**
+ * Apply a user-defined display order to Backlog rows while preserving every
+ * live row. Items not yet listed in `customOrder` stay in their incoming tree
+ * order after any ordered items.
+ */
+export function orderBacklogItems<T extends { readonly id: string }>(
+  items: readonly T[],
+  customOrder: readonly string[],
+): readonly T[] {
+  if (customOrder.length === 0) return items;
+  const byId = new Map(items.map((item) => [item.id, item] as const));
+  const ordered: T[] = [];
+  const emitted = new Set<string>();
+  for (const id of customOrder) {
+    const item = byId.get(id);
+    if (!item || emitted.has(id)) continue;
+    emitted.add(id);
+    ordered.push(item);
+  }
+  for (const item of items) {
+    if (emitted.has(item.id)) continue;
+    emitted.add(item.id);
+    ordered.push(item);
+  }
+  return Object.freeze(ordered);
+}
+
+/**
+ * Reorder `orderedIds` when `draggedId` is dropped at `dropVisibleIndex` in
+ * the currently visible (possibly filtered or partially collapsed) `visibleIds`
+ * slice. Returns `null` for a no-op drop or an unknown dragged id.
+ */
+export function reorderBacklogIds(
+  orderedIds: readonly string[],
+  visibleIds: readonly string[],
+  draggedId: string,
+  dropVisibleIndex: number,
+): readonly string[] | null {
+  const fromVisible = visibleIds.indexOf(draggedId);
+  if (fromVisible === -1) return null;
+  const clampedDrop = Math.max(0, Math.min(dropVisibleIndex, visibleIds.length));
+  if (clampedDrop === fromVisible || clampedDrop === fromVisible + 1) return null;
+
+  let targetOrderedIndex: number;
+  if (clampedDrop < visibleIds.length) {
+    const anchorId = visibleIds[clampedDrop];
+    targetOrderedIndex = orderedIds.indexOf(anchorId);
+    if (targetOrderedIndex === -1) return null;
+  } else {
+    const lastVisibleId = visibleIds[visibleIds.length - 1];
+    const lastIdx = orderedIds.indexOf(lastVisibleId);
+    if (lastIdx === -1) return null;
+    targetOrderedIndex = lastIdx + 1;
+  }
+
+  const result = moveBlockToIndex(orderedIds, [draggedId], targetOrderedIndex, []);
+  // With no parallel groups `moveBlockToIndex` cannot refuse the move: its only
+  // failure is a group split, and there are no groups here. The result type
+  // still carries the flag, so the false arm is a total-function guard rather
+  // than a state a caller can reach.
+  /* v8 ignore next */
+  return result.success ? result.ids : null;
+}

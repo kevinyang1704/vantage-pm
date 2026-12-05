@@ -24,6 +24,7 @@
   font-weight: var(--pm-font-panel-title-weight);
   color: var(--pm-text-primary);
   margin: 0 0 var(--pm-space-3) 0;
+  text-wrap: balance;
 }
 
 .pm-delete-dialog-copy {
@@ -32,6 +33,7 @@
   line-height: 1.55;
   color: var(--pm-text-secondary);
   margin: 0 0 var(--pm-space-4) 0;
+  text-wrap: pretty;
 }
 
 .pm-delete-dialog-input {
@@ -60,9 +62,7 @@
 }
 
 .pm-delete-dialog-input:focus-visible {
-  outline: none;
   border-color: var(--pm-focus);
-  box-shadow: inset 0 0 0 1px var(--pm-focus);
 }
 
 .pm-delete-dialog-actions {
@@ -100,13 +100,53 @@
 }
 
 .pm-delete-dialog-confirm:disabled {
-  opacity: 0.5;
-  cursor: default;
   color: var(--pm-text-muted);
   border-color: var(--pm-border);
+  opacity: 1;
+  cursor: not-allowed;
+  background: var(--pm-elevated);
+  border-color: var(--pm-border);
+  color: var(--pm-text-muted);
 }
 
-.pm-delete-dialog-confirm:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--pm-danger);
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The dialog opts
+   into the shared contract in ../phone-panel.css: full-width panel, pinned
+   title, one scrolling body and a Cancel/Delete footer that stays above the
+   keyboard while the confirmation name is typed. Desktop is unchanged. */
+@media (max-width: 767px) {
+  .pm-delete-dialog-inner.pm-phone-panel {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .pm-delete-dialog-inner.pm-phone-panel .pm-delete-dialog-title {
+    margin: 0;
+    padding-bottom: var(--pm-space-3);
+  }
+
+  .pm-delete-dialog-inner.pm-phone-panel .pm-delete-dialog-body {
+    padding: var(--pm-space-5);
+  }
+
+  .pm-delete-dialog-inner.pm-phone-panel .pm-delete-dialog-input {
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .pm-delete-dialog-inner.pm-phone-panel .pm-delete-dialog-actions {
+    flex-direction: column;
+    align-items: stretch;
+    margin-top: 0;
+  }
+
+  .pm-delete-dialog-inner.pm-phone-panel .pm-delete-dialog-cancel,
+  .pm-delete-dialog-inner.pm-phone-panel .pm-delete-dialog-confirm {
+    min-height: 44px;
+    font-size: 0.9375rem;
+  }
 }
+

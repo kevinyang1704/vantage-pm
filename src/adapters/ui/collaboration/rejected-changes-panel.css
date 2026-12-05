@@ -67,7 +67,7 @@
 .pm-rejected__button {
   border: 1px solid var(--pm-accent-strong);
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   border-radius: var(--pm-radius-md);
   padding: var(--pm-space-1) var(--pm-space-3);
   font-family: var(--pm-font-control-family);

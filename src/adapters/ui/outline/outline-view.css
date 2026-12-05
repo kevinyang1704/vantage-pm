@@ -1,5 +1,12 @@
 /**
  * Outline view styling (Epic 2, Epic 3).
+ *
+ * `--pm-outline-depth-cap` is the one variable that decides visual nesting.
+ * Desktop keeps every level (the cap is beyond any real depth, so the geometry
+ * is unchanged); the phone block below clamps it to three levels. The row
+ * indent, the sibling cue's offset and the drop lines all read it, so they can
+ * never disagree. `--outline-depth`, `--outline-cue-depth` and `--drop-depth`
+ * keep carrying the true depth: only geometry is capped, never semantics.
  */
 
 .pm-outline-container {
@@ -8,6 +15,7 @@
   display: flex;
   position: relative;
   overflow: hidden;
+  --pm-outline-depth-cap: 1000;
 }
 
 .pm-outline-main {
@@ -28,6 +36,12 @@
   box-sizing: border-box;
 }
 
+/* The list itself takes focus (tabindex 0): show it with the themed ring, inset because it scrolls. */
+.pm-outline-view:focus-visible {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: -2px;
+}
+
 .pm-outline-view__inner {
   position: relative;
   width: 100%;
@@ -41,7 +55,8 @@
 }
 
 .pm-outline-view__item:has(.pm-outline-row__type-dropdown),
-.pm-outline-view__item:has(.pm-outline-row__status-menu) {
+.pm-outline-view__item:has(.pm-outline-row__status-menu),
+.pm-outline-view__item:has(.pm-outline-row__actions-menu) {
   z-index: 100;
 }
 
@@ -98,7 +113,10 @@
   --pm-outline-cue-offset: calc(
     var(--pm-space-2, 8px) +
     var(--pm-flag-gutter, 18px) +
-    (var(--pm-indent, 16px) * var(--pm-outline-cue-depth, 0))
+    (
+      var(--pm-space-indent, 16px) *
+      min(var(--pm-outline-cue-depth, 0), var(--pm-outline-depth-cap, 1000))
+    )
   );
   display: flex;
   align-items: center;
@@ -157,3 +175,30 @@
   color: var(--pm-text-muted);
   margin-left: 4px;
 }
+
+/* ── Phone layout ─────────────────────────────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` (768) in ../shell/responsive.ts. The hierarchy
+   is still exposed in full through `aria-level`; only the drawn indentation
+   stops at three levels, so a node nested ten deep cannot push its own title
+   off the screen or push the sibling cue out of the tree. */
+
+@media (max-width: 767px) {
+  .pm-outline-container {
+    --pm-outline-depth-cap: 3;
+  }
+
+  /* The empty outline's only action, raised to the touch floor. */
+  .pm-outline-empty-state__add {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 var(--pm-space-4, 16px);
+  }
+
+  /* The sibling-insertion cue is already a real button; on a phone it is the
+     primary authoring affordance and must clear the 44px floor. Its offset
+     inherits the capped indent from above. */
+  .pm-outline-cue {
+    min-height: 44px;
+  }
+}
+

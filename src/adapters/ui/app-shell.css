@@ -51,27 +51,38 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--pm-space-5);
+  flex-wrap: wrap;
+  gap: var(--pm-space-1) var(--pm-space-5);
   flex-shrink: 0;
-  padding: 2px var(--pm-space-5);
-  border-top: none;
-  background: linear-gradient(to right,
-    transparent, var(--pm-border) 48px,
-    var(--pm-border) calc(100% - 48px), transparent
-  ) no-repeat top / 100% 1px, var(--pm-surface);
-  font-size: 10px;
+  min-height: var(--pm-space-statusline);
+  padding: var(--pm-space-1) var(--pm-space-5);
+  border-top: 1px solid var(--pm-border);
+  background-color: var(--pm-surface);
+  font-size: var(--pm-font-mono-status-size);
   color: var(--pm-text-muted);
 }
 
-/* In-strip children render compact and inline (no stacked margins). */
+/* In-strip children render as quiet inline text: no filled pill, no
+   stacked margins. Only a storage problem earns a colour. */
 .pm-shell-status-meta .pm-shell-status {
-  padding: 1px 8px;
-  border-radius: var(--pm-radius-sm);
-  font-size: 10px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--pm-space-2);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-size: var(--pm-font-mono-status-size);
   font-weight: 500;
   max-width: none;
   text-align: left;
   line-height: 1.4;
+  color: var(--pm-text-secondary);
+}
+
+.pm-shell-status-meta .pm-shell-status--denied,
+.pm-shell-status-meta .pm-shell-status--orphan {
+  color: var(--pm-danger);
 }
 
 .pm-shell-status-meta .pm-shell-provisional,
@@ -79,7 +90,14 @@
 .pm-shell-status-meta .pm-shell-boot,
 .pm-shell-status-meta .pm-shell-cause {
   margin-top: 0;
-  font-size: 10px;
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-mono-status-size);
+  font-weight: 400;
+}
+
+.pm-shell-status-meta .pm-shell-boot {
+  font-family: var(--pm-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .pm-shell-status-meta .pm-shell-title {

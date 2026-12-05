@@ -1,0 +1,35 @@
+/* Theme switch: a quiet segmented control. The checked option is a tint, not a stripe. */
+.pm-theme-switch {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--pm-space-base);
+  margin: var(--pm-space-3) 0 0;
+  padding: var(--pm-space-base);
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-lg);
+  background: var(--pm-elevated);
+}
+
+.pm-theme-switch__option {
+  height: 28px;
+  border: 0;
+  border-radius: var(--pm-radius-sm);
+  background: transparent;
+  color: var(--pm-text-secondary);
+  font: 500 var(--pm-font-control-size) / 1 var(--pm-font-sans);
+  cursor: pointer;
+  transition: background-color var(--pm-motion-fast) var(--pm-ease-out), color var(--pm-motion-fast) var(--pm-ease-out);
+}
+
+.pm-theme-switch__option:hover {
+  color: var(--pm-text-primary);
+}
+
+.pm-theme-switch__option[aria-checked='true'] {
+  background: var(--pm-accent-soft);
+  color: var(--pm-accent-ink);
+}
+
+.pm-side-nav--collapsed .pm-theme-switch {
+  display: none;
+}

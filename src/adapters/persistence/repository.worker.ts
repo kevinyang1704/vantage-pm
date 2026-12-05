@@ -655,7 +655,8 @@ function migrateForecastSchema(target: Database): void {
   if (!names.has('assignments')) {
     target.exec("ALTER TABLE forecast_plans ADD COLUMN assignments TEXT NOT NULL DEFAULT '{}'");
   }
-  // Delivery Board (schema v21): the hand placements and per-sprint capacities.
+  // Schema v20: the Delivery Board's sprint plan (hand placements and
+  // per-sprint capacities). Schema v21 adds the local-file tables above.
   if (!names.has('sprint_plan')) {
     target.exec("ALTER TABLE forecast_plans ADD COLUMN sprint_plan TEXT NOT NULL DEFAULT '{}'");
   }
@@ -1590,17 +1591,13 @@ export function queryPortableSnapshot(projectId: string): PortableProjectSnapsho
   });
 }
 
-/** Stable marker: an installed demo is never recreated automatically. */
-export const DEMO_INSTALLATION_KEY = 'demo.lumen.v1.project_id';
+// Retain the original storage key so renaming the sample cannot reinstall it.
+export const DEMO_INSTALLATION_KEY = 'demo.kestrel.v1.project_id';
 export type DemoProjectInstallResult =
   | Readonly<{ kind: 'installed' | 'already-installed'; projectId: string }>
   | Readonly<{ kind: 'failed'; code: string }>;
 
-/**
- * Install the fictional Lumen Trade demo exactly once per storage. A marker
- * and the complete project commit in one transaction; a failed installation
- * leaves neither behind. Explicit later copies use `batchImportPortable`.
- */
+/** Marker and project are committed together, independently of browser preferences. */
 export function ensureDemoProject(snapshot: PortableProjectSnapshot): DemoProjectInstallResult {
   const result = importPortableSnapshot(snapshot, undefined, true);
   if (!result.ok) return Object.freeze({ kind: 'failed' as const, code: result.code });

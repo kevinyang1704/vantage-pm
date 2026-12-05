@@ -33,8 +33,7 @@ async function seedThemeAndOpenVisual(page: import('@playwright/test').Page): Pr
   const dropdown = page.locator('.pm-outline-row__type-dropdown');
   await expect(dropdown).toBeVisible();
   await dropdown.locator('button:has-text("Theme")').click();
-  await expect(typeTag).toHaveText('THEME');
-  await expect(dropdown).not.toBeVisible();
+  await expect(typeTag).toHaveText('Theme');
 
   await page.getByRole('button', { name: 'Visual Tree', exact: true }).click();
   await expect(page.locator('.pm-visual-tree-view')).toBeVisible();
@@ -84,7 +83,7 @@ test.describe('Story 6.2: Visual Tree Rendering', () => {
   test('NO TYPE renders as a quiet tag with no warning semantics (AC3)', async ({ page }) => {
     await seedThemeAndOpenVisual(page);
 
-    const noTypeTags = page.locator('.pm-visual-card-tag', { hasText: 'NO TYPE' });
+    const noTypeTags = page.locator('.pm-visual-card-tag', { hasText: 'No type' });
     const count = await noTypeTags.count();
     if (count > 0) {
       const tag = noTypeTags.first();

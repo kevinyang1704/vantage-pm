@@ -4,7 +4,9 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { typography, MONO_ROLES, DARK_ONLY_DERIVED, colors, fontFamilies } from './meridian.tokens';
+import { typography, MONO_ROLES, FIGURE_ROLES, DARK_ONLY_DERIVED, colors, fontFamilies, spacing, motion } from './meridian.tokens';
+
+const COLOUR_RE = /^(#[0-9a-fA-F]{6}|oklch\(\s*[\d.]+%\s+[\d.]+\s+[\d.]+\s*\))$/;
 
 // ── Sans/mono role assertion ─────────────────────────────────────────────
 
@@ -44,11 +46,24 @@ describe('Typography role family split', () => {
     }
   });
 
-  it('every non-MONO_ROLES entry uses the sans family', () => {
+  it('figure roles use IBM Plex Mono; every other role uses IBM Plex Sans', () => {
+    expect(sansFamily.startsWith('"IBM Plex Sans"')).toBe(true);
+    expect(monoFamily.startsWith('"IBM Plex Mono"')).toBe(true);
     for (const [role, props] of Object.entries(typography)) {
-      if (!MONO_ROLES.has(role)) {
-        expect(props.fontFamily).toBe(sansFamily);
-      }
+      expect(props.fontFamily).toBe(FIGURE_ROLES.has(role) ? monoFamily : sansFamily);
+    }
+  });
+
+  it('no role is below the 12px functional floor', () => {
+    for (const [role, props] of Object.entries(typography)) {
+      const px = Number(props.fontSize.replace('rem', '')) * 16;
+      expect(px, role).toBeGreaterThanOrEqual(12);
+    }
+  });
+
+  it('no role carries letter spacing (no tracked uppercase labels)', () => {
+    for (const [role, props] of Object.entries(typography)) {
+      if (props.letterSpacing) expect(props.letterSpacing, role).toBe('0em');
     }
   });
 });
@@ -91,7 +106,7 @@ describe('DARK_ONLY_DERIVED', () => {
   it('every DARK_ONLY_DERIVED token has a dark value', () => {
     for (const token of DARK_ONLY_DERIVED) {
       expect(colors[token]).toBeDefined();
-      expect(colors[token]).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(colors[token]).toMatch(COLOUR_RE);
     }
   });
 
@@ -113,16 +128,35 @@ describe('Token module integrity', () => {
     expect(Object.isFrozen(typography)).toBe(true);
   });
 
-  it('all colour values are valid hex (except the oklch warn pair)', () => {
+  it('every colour is oklch, except the hex brand mark and the surface-mixed warn tint', () => {
     for (const [key, value] of Object.entries(colors)) {
-      if (key === 'warn' || key === 'warn-bg') continue;
-      expect(value).toMatch(/^#[0-9a-fA-F]{6}$/);
+      if (key === 'warn-bg') {
+        expect(value).toMatch(/^color-mix\(in oklch/);
+      } else if (key.startsWith('brand-')) {
+        expect(value).toMatch(/^#[0-9a-fA-F]{6}$/);
+      } else {
+        expect(value, key).toMatch(COLOUR_RE);
+        expect(value, key).toMatch(/^oklch\(/);
+      }
     }
   });
 
-  it('warn pair uses the oklch amber and a surface-mixed bg', () => {
-    expect(colors['warn']).toMatch(/^oklch\(/);
-    expect(colors['warn-bg']).toMatch(/^color-mix\(in oklch/);
+  it('spacing steps sit on the 4px grid (base is the 2px nudge)', () => {
+    for (const [key, value] of Object.entries(spacing)) {
+      if (key === 'base') continue;
+      for (const part of value.split(' ')) {
+        expect(Number(part.replace('px', '')) % 4, `${key}: ${value}`).toBe(0);
+      }
+    }
+  });
+
+  it('motion durations stay within 120–200ms', () => {
+    for (const [key, value] of Object.entries(motion)) {
+      if (!key.startsWith('motion-')) continue;
+      const ms = Number(value.replace('ms', ''));
+      expect(ms).toBeGreaterThanOrEqual(120);
+      expect(ms).toBeLessThanOrEqual(200);
+    }
   });
 
   it('all typography font sizes are in rem', () => {

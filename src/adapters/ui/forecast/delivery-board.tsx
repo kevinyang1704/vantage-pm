@@ -17,6 +17,10 @@ import { ItemPeopleEditor } from './item-people-editor';
 import { DeliveryBacklog } from './delivery-backlog';
 import { DeliveryTeamPanel } from './delivery-team-panel';
 import { SprintBoard } from './sprint-board';
+import { EmptyLanesFigure } from './empty-lanes-figure';
+import { PhoneForecast } from './phone-forecast';
+import { PHONE_MEDIA_QUERY, useMediaQuery } from '../shell/responsive';
+import type { MilestoneGroup } from '../../../application/forecast/forecast-milestones';
 import { buildSprintBoard } from '../../../application/forecast/sprint-board-projection';
 import { localTodayIso } from '../workspace/use-local-today';
 import { moveBlockToIndex, placeFeatureBefore } from './forecast-placement';
@@ -29,7 +33,7 @@ import {
   type DeliveryColumn,
   type DeliverySourceRow,
 } from '../../../application/forecast/delivery-board-projection';
-import type { ForecastPolicyVersion } from '../../../domain/forecast/forecast-plan.entity';
+import type { ForecastPolicyVersion, ForecastSprintPlan } from '../../../domain/forecast/forecast-plan.entity';
 import './delivery-board.css';
 
 export interface DeliveryBoardProps extends ForecastWorkspaceProps {
@@ -37,10 +41,16 @@ export interface DeliveryBoardProps extends ForecastWorkspaceProps {
   readonly groupTitle?: (id: string) => string | null;
   /** Unlock edges between nodes: an item waits for the items that unlock it. */
   readonly unlockEdges?: readonly Readonly<{ sourceNodeId: string; targetNodeId: string }>[];
+  /** The milestone (phase, else nearest theme) an item counts toward on the phone Forecast. */
+  readonly milestoneGroup?: (id: string) => MilestoneGroup | null;
+  /** An item's groups, top of the tree first (phone Forecast re-prioritize). */
+  readonly ancestorsOf?: (id: string) => readonly import('../../../application/forecast/sprint-scenarios').PriorityAncestor[];
   /** Save the sprint plan; `addFeatureId` joins the plan first (one undo step). */
   readonly onSetSprintPlan?: (
     sprintPlan: import('../../../domain/forecast/forecast-plan.entity').ForecastSprintPlan,
     addFeatureId?: string,
+    /** Also set the team capacity (a scenario), in the same batch. */
+    options?: { readonly pointsPerSprint?: number },
   ) => Promise<boolean>;
 }
 
@@ -191,6 +201,7 @@ function moveTargetForColumn(
 
 export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
   const {
+    projectId,
     plan,
     result,
     resultPending,
@@ -216,6 +227,8 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
     groupTitle,
     unlockEdges,
     onSetSprintPlan,
+    milestoneGroup,
+    ancestorsOf,
   } = props;
 
   const rows = useMemo(() => toSourceRows(eligibleFeatures), [eligibleFeatures]);
@@ -273,6 +286,37 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
   // while the whole-plan forecast is incomplete (an unestimated item is just
   // held back with its reason).
   const asOfDate = result?.arithmetic?.asOfDate ?? localTodayIso();
+  const buildBoardFor = useCallback(
+    (sprintPlan?: ForecastSprintPlan, teamCapacity?: number) => {
+      if (!plan || !configComplete) return null;
+      return buildSprintBoard({
+        plan: sprintPlan ? { ...plan, sprintPlan } : plan,
+        rows: eligibleFeatures.map((feature) => ({
+          id: feature.id,
+          title: feature.title,
+          effortPoints: feature.effortPoints,
+          effortPointsDone: feature.effortPointsDone ?? null,
+          deliveryStatus: feature.deliveryStatus,
+          included: feature.included,
+          invalid: feature.invalid,
+        })),
+        unlockEdges: unlockEdges ?? [],
+        teamCapacity: teamCapacity ?? result?.arithmetic?.pointsPerSprint ?? null,
+        asOfDate,
+      });
+    },
+    [plan, configComplete, eligibleFeatures, unlockEdges, result, asOfDate],
+  );
+  const phoneLayout = useMediaQuery(PHONE_MEDIA_QUERY);
+  const phoneGroupOf = useMemo(
+    () =>
+      milestoneGroup ??
+      ((id: string): MilestoneGroup | null => {
+        const title = groupTitle?.(id) ?? null;
+        return title ? { key: `group:${title}`, name: title, order: 0 } : null;
+      }),
+    [milestoneGroup, groupTitle],
+  );
   const sprintBoard = useMemo(() => {
     if (!plan || !configComplete) return null;
     return buildSprintBoard({
@@ -835,7 +879,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
                 disabled={!canMoveEarlier}
                 onClick={() => moveBlockEarlier(block)}
               >
-                &larr;
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M9.5 6h-7M5.5 3 2.5 6l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
               </button>
               <button
                 type="button"
@@ -844,7 +888,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
                 disabled={!canMoveLater}
                 onClick={() => moveBlockLater(block)}
               >
-                &rarr;
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 6h7M6.5 3l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
               </button>
               <button
                 type="button"
@@ -885,7 +929,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
             disabled={!canMoveEarlier}
             onClick={() => moveBlockEarlier(block)}
           >
-            &larr;
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M9.5 6h-7M5.5 3 2.5 6l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>
           <button
             type="button"
@@ -894,7 +938,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
             disabled={!canMoveLater}
             onClick={() => moveBlockLater(block)}
           >
-            &rarr;
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 6h7M6.5 3l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>
         </div>
         {renderCard(card, false, block)}
@@ -1041,6 +1085,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
           livePlanBadge={livePlanBadge}
         />
         <div className="pm-delivery__empty-state">
+          {!setupOpen && <EmptyLanesFigure />}
           {setupOpen ? (
             setupForm
           ) : levelOptions && onChoosePlanningLevel ? (
@@ -1090,6 +1135,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
         />
         {!setupOpen ? (
           <div className="pm-delivery__empty-state">
+            <EmptyLanesFigure />
             <p className="pm-delivery__empty-title">Finish the plan configuration</p>
             <p className="pm-delivery__note">
               The board needs capacity, sprint length and a start anchor before it can place work.
@@ -1114,6 +1160,33 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
         <span key={announcement.seq}>{announcement.text}</span>
       </div>
 
+      {phoneLayout && sprintBoard ? (
+        <PhoneForecast
+          board={sprintBoard}
+          buildBoard={(sprintPlan, teamCapacity) => buildBoardFor(sprintPlan, teamCapacity)}
+          rosterWeightUnits={plan.roster.map((person) => person.weightUnits)}
+          ancestorsOf={ancestorsOf}
+          backlogItems={(backlogItems ?? []) as readonly BacklogItem[]}
+          deliveredIds={deliveredIds}
+          groupOf={phoneGroupOf}
+          onSetSprintPlan={onSetSprintPlan}
+          onAnnounce={announce}
+          onSwitchView={onSwitchView}
+          settings={
+          <DeliveryTeamPanel
+            plan={plan}
+            result={stale ? null : result}
+            onSaveConfiguration={onSaveConfiguration}
+            onOpenPeople={
+              onAddPerson && onUpdatePerson && onRemovePerson
+                ? () => setPeopleEditorOpen(true)
+                : undefined
+            }
+          />
+          }
+        />
+      ) : (
+      <>
       <DeliveryHeader
         displayLevel={displayLevel}
         isStaffed={isStaffed}
@@ -1279,7 +1352,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
                     disabled={sprintPage >= pageCount - 1}
                     onClick={() => setSprintPage((page) => Math.min(pageCount - 1, page + 1))}
                   >
-                    Later sprints &rarr;
+                    Later sprints <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 6h7M6.5 3l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
                   </button>
                 </div>
               )}
@@ -1399,7 +1472,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
           ) : (
           <div
             className="pm-delivery__grid"
-            style={{ gridTemplateColumns: `196px repeat(${Math.max(visibleColumns.length, 1)}, minmax(170px, 1fr))` }}
+            data-grid-columns={String(Math.max(visibleColumns.length, 1))}
           >
             {backlogItems ? (
               <DeliveryBacklog
@@ -1484,6 +1557,9 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
           </div>
         </div>
       </div>
+
+      </>
+      )}
 
       {setupOpen && setupForm}
 

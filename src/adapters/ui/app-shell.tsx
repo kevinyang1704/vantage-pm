@@ -9,6 +9,11 @@
 
 import type { StorageHealthCategory } from '../platform/storage-health';
 import './app-shell.css';
+// Phone chrome rules shared by every view, and the panel contract that dense
+// dialogs opt into (mobile browser release). Imported here so they are in the
+// bundle before any view renders.
+import './shell/responsive.css';
+import './phone-panel.css';
 
 export interface AppShellProps {
   health?: StorageHealthCategory | null;
@@ -83,7 +88,7 @@ export function AppShell({ health, bootTime, children }: AppShellProps): React.R
                 </div>
               )}
               <div className="pm-shell-capabilities">
-                {health.capabilities.canWrite ? 'Edits accepted' : '🚫 Edits blocked'}
+                {health.capabilities.canWrite ? 'Edits accepted' : 'Edits blocked'}
                 {' · '}
                 {health.capabilities.canPersist ? 'Persistence available' : 'Persistence unavailable'}
               </div>
@@ -123,7 +128,7 @@ export function AppShell({ health, bootTime, children }: AppShellProps): React.R
 
           {/* Capability summary — written words, no emoji */}
           <div className="pm-shell-capabilities">
-            {health.capabilities.canWrite ? 'Edits accepted' : '🚫 Edits blocked'}
+            {health.capabilities.canWrite ? 'Edits accepted' : 'Edits blocked'}
             {' · '}
             {health.capabilities.canPersist ? 'Persistence available' : 'Persistence unavailable'}
           </div>

@@ -7,17 +7,23 @@
 
 import { createElement, Fragment, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource/plus-jakarta-sans/index.css';
-import '@fontsource/plus-jakarta-sans/500.css';
-import '@fontsource/plus-jakarta-sans/600.css';
-import '@fontsource/plus-jakarta-sans/700.css';
+import './theme-boot';
+import '@fontsource/ibm-plex-sans/400.css';
+import '@fontsource/ibm-plex-sans/500.css';
+import '@fontsource/ibm-plex-sans/600.css';
+import '@fontsource/ibm-plex-mono/400.css';
+import '@fontsource/ibm-plex-mono/500.css';
 import '../adapters/ui/theme/meridian.generated.css';
+import '../adapters/ui/theme/base.css';
 import './main.css';
 import { AppShell } from '../adapters/ui/app-shell';
 import { AppFrame } from '../adapters/ui/shell/app-frame';
 import { SideNav } from '../adapters/ui/shell/side-nav';
-import { DemoTour } from '../adapters/ui/demo-tour';
-import { isDemoMode } from '../adapters/ui/demo-mode';
+import type { SideNavViewId } from '../adapters/ui/shell/side-nav';
+import { MobileHeader, NavDrawer } from '../adapters/ui/shell/mobile-chrome';
+import { useShellMode, useViewportHeightVariable } from '../adapters/ui/shell/responsive';
+import { DemoTour } from '../adapters/ui/onboarding/demo-tour';
+import { installHostedDemoAnalytics, isDemoTourEligible } from '../adapters/ui/onboarding/demo-tour-preference';
 import { TreeRegion } from '../adapters/ui/shell/tree-region';
 import { StatusLine } from '../adapters/ui/shell/status-line';
 import { Breadcrumb, type Crumb } from '../adapters/ui/shell/breadcrumb';
@@ -335,9 +341,10 @@ function joinErrorMessage(code: string): string {
 }
 
 function PMAppRoot() {
-  const [demoMode] = useState(() => isDemoMode(window.location, isNativeBridge()));
-  const [demoProvisioning, setDemoProvisioning] = useState(demoMode);
-  const demoProvisioningRef = useRef(demoMode);
+  const [demoTourEnabled] = useState(() => isDemoTourEligible(window.location, isNativeBridge()));
+  const [demoTourReplayRequest, setDemoTourReplayRequest] = useState(0);
+  const [demoProvisioning, setDemoProvisioning] = useState(demoTourEnabled);
+  const demoProvisioningRef = useRef(demoTourEnabled);
   const [demoAdding, setDemoAdding] = useState(false);
   const demoAddingRef = useRef(false);
   const workspaceMutationsInFlight = useRef(0);
@@ -443,6 +450,15 @@ function PMAppRoot() {
   // project+view's view-state (E15-FR5, E15-AR2) — resynced by the effect
   // below whenever selectedProjectId or activeViewId changes.
   const [navCollapsed, setNavCollapsed] = useState(false);
+  // Mobile browser release: below the 768px breakpoint the persistent sidebar
+  // is replaced by the compact header + navigation drawer. The drawer is the
+  // only place the sidebar is mounted at that width, and it holds no
+  // navigation state of its own — every destination and callback is the same
+  // one the desktop shell uses.
+  const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const navMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const shellMode = useShellMode();
+  useViewportHeightVariable();
   const [workspaceOverview, setWorkspaceOverview] = useState<WorkspaceOverviewProjection | null>(null);
   // Epic 17: the workspace registry (list + active pointer). Refreshed at
   // boot and after every workspace mutation, which returns the full registry
@@ -1218,7 +1234,7 @@ function PMAppRoot() {
     setStartupLoading(true);
     setStartupError(null);
     let startupStep = 'open local storage';
-    if (demoMode) {
+    if (demoTourEnabled) {
       demoProvisioningRef.current = true;
       setDemoProvisioning(true);
     }
@@ -1263,26 +1279,49 @@ function PMAppRoot() {
       coalescerRef.current = new ViewStateCoalescer(port);
 
       let installedDemoId: string | null = null;
-      if (demoMode && h.capabilities.canWrite) {
+      let knownDemoId: string | null = null;
+      let demoDefaultName: string | null = null;
+      if (demoTourEnabled && h.capabilities.canWrite) {
         try {
           const { createDemoProject } = await import('./demo-project');
-          const result = await ensureDemoProject(await createDemoProject());
-          if (result.kind === 'installed' || result.kind === 'already-installed') {
-            installedDemoId = result.projectId;
-          } else if (result.kind === 'failed' && result.code === 'UNSUPPORTED_NEWER_SCHEMA') {
+          const candidate = await createDemoProject();
+          const result = await ensureDemoProject(candidate);
+          if (result.kind !== 'failed') {
+            knownDemoId = result.projectId;
+            demoDefaultName = candidate.projectName;
+          }
+          if (result.kind === 'installed') installedDemoId = result.projectId;
+          else if (result.kind === 'failed' && result.code === 'UNSUPPORTED_NEWER_SCHEMA') {
             const refusal = new Error('This project data was saved by a newer version of the app. Reload to update.');
             refusal.name = 'NewerSchemaVersionError';
             throw refusal;
-          } else if (result.kind === 'failed') {
-            setStatusMessage('The demo project could not be loaded. Use Add demo project to try again.');
           }
+          else if (result.kind === 'failed') setStatusMessage('The demo project could not be loaded. Use Add demo project to try again.');
         } catch (error) {
           if (error instanceof Error && error.name === 'NewerSchemaVersionError') throw error;
           setStatusMessage('The demo project could not be loaded. Use Add demo project to try again.');
         }
       }
-
       let currentProjects = await queryProjects();
+      const legacyDemo = currentProjects.find((project) => project.id === knownDemoId && project.name === 'Kestrel Trading — Fictional Showcase');
+      if (legacyDemo && demoDefaultName && demoDefaultName !== legacyDemo.name) {
+        // Rename only the installed local default. Shared projects require their
+        // live collaboration session; custom names are always left untouched.
+        let localOnly = !COLLABORATION_BUILD;
+        if (COLLABORATION_BUILD) {
+          try {
+            const collaboration = await loadCollaboration();
+            localOnly = collaboration !== null && !(await collaboration.ports.registry.get(legacyDemo.id));
+          } catch { /* If sharing status is unavailable, preserve the name. */ }
+        }
+        if (localOnly) {
+          await orchestrator.dispatchCommand(createRenameProjectWireCommand(createDomainRenameProject({
+            commandId: createUuidV7(), projectId: legacyDemo.id,
+            baseRevision: legacyDemo.revision, name: demoDefaultName,
+          })));
+          currentProjects = await queryProjects();
+        }
+      }
       if (currentProjects.length === 0) {
         const defaultProjectId = createUuidV7();
         const createCmd = createCreateProjectCommand(
@@ -1315,12 +1354,8 @@ function PMAppRoot() {
 
       setProjects(currentProjects);
       if (currentProjects.length > 0) {
-        const demoProject = installedDemoId
-          ? currentProjects.find((project) => project.id === installedDemoId)
-          : undefined;
-        const pId = demoProject?.id ?? currentProjects[0].id;
+        const pId = installedDemoId ?? currentProjects[0].id;
         setSelectedProjectId(pId);
-        if (demoProject) setViewMode('project');
         const model = await queryProjectNodes(pId);
         applyOutlineModel(model);
         searchIndexRef.current.rebuildFromNodes(model.nodes);
@@ -1377,7 +1412,7 @@ function PMAppRoot() {
       demoProvisioningRef.current = false;
       setDemoProvisioning(false);
     }
-  }, [port, applyOutlineModel, refreshForecast, refreshWorkspaceOverview, demoMode]);
+  }, [port, applyOutlineModel, refreshForecast, demoTourEnabled, loadCollaboration, refreshWorkspaceOverview]);
 
   useEffect(() => {
     void init();
@@ -2354,6 +2389,7 @@ function PMAppRoot() {
   const handleSetForecastSprintPlan = async (
     sprintPlan: import('../domain/forecast/forecast-plan.entity').ForecastSprintPlan,
     addFeatureId?: string,
+    options?: { readonly pointsPerSprint?: number },
   ): Promise<boolean> => {
     if (!selectedProjectId || !outlineModel) return false;
     const base = getProjectRevision(selectedProjectId);
@@ -2361,6 +2397,30 @@ function PMAppRoot() {
       createSetForecastSprintPlanWireCommand(
         createSetForecastSprintPlanCommand({ commandId: createUuidV7(), projectId: selectedProjectId, baseRevision, sprintPlan }),
       );
+    // A scenario that changes the team capacity saves it with the sprint plan
+    // in one batch: one revision step, one undo, never half applied.
+    if (options?.pointsPerSprint !== undefined && forecastPlan) {
+      const config = forecastPlan.configuration;
+      let configure;
+      try {
+        configure = createConfigureForecastPlanWireCommand(
+          createConfigureForecastPlanCommand({
+            commandId: createUuidV7(),
+            projectId: selectedProjectId,
+            baseRevision: base,
+            pointsPerSprint: options.pointsPerSprint,
+            sprintLengthDays: config.sprintLengthDays,
+            startSprintOrdinal: config.startSprintOrdinal,
+            startDate: config.startDate,
+            planningLevel: null,
+          }),
+        );
+      } catch {
+        return false;
+      }
+      const outcome = await dispatchBatchAndTrack([configure, sprintPlanCommand(base + 1)]);
+      return outcome?.kind === 'applied';
+    }
     if (!addFeatureId) {
       const outcome = await dispatchAndTrack(sprintPlanCommand(base));
       return outcome?.type === 'CommandDispatched' && outcome.result.type === 'ProductCommandApplied';
@@ -2968,6 +3028,57 @@ function PMAppRoot() {
     }
   }, [navCollapsed, selectedProjectId, activeViewId]);
 
+  // Mobile browser release: one view-selection path, shared by the desktop
+  // sidebar and the phone header's labeled view switcher, so the two shells
+  // cannot drift apart.
+  const handleSelectView = (nextViewId: SideNavViewId): void => {
+    if (viewMode === 'workspace') {
+      // From the workspace overview, choosing a view under Current
+      // Project explicitly enters that project at that view (Option A
+      // interaction contract).
+      if (selectedProjectId) {
+        // A second view chosen while the project is still opening is the
+        // one the user wants: remember it instead of refusing the click.
+        pendingEntryViewRef.current = nextViewId;
+        if (isSwitchingRef.current) return;
+        void (async () => {
+          setStatusMessage(null);
+          const outcome = await switchProject(selectedProjectId);
+          const view = pendingEntryViewRef.current ?? nextViewId;
+          pendingEntryViewRef.current = null;
+          if (outcome.kind === 'Switched' || outcome.kind === 'NoOp') {
+            setActiveViewId(view);
+            setViewMode('project');
+          } else if (outcome.kind === 'Blocked') {
+            setStatusMessage(outcome.cause);
+          }
+        })();
+      }
+      return;
+    }
+    void handleSwitchView(nextViewId);
+  };
+
+  // A phone navigation drawer is a destination picker: it closes as soon as
+  // the place it navigated to changes, including a workspace switch.
+  useEffect(() => {
+    setNavMenuOpen(false);
+  }, [viewMode, activeViewId, selectedProjectId, workspaceRegistry?.activeWorkspaceId]);
+
+  // Mobile browser release: the first-visit tour's four targets (workspace,
+  // projects shelf, view switcher, project actions) all live in the navigation
+  // drawer on a phone — the view switcher also exists in the compact header,
+  // but only while a project is open. Opening the drawer behind the tour
+  // (which owns the top layer) lets every step spotlight a real control
+  // instead of degrading to a centred card.
+  const handleTourTargetChange = useCallback(
+    (target: string | null): void => {
+      if (shellMode !== 'phone') return;
+      setNavMenuOpen(target !== null);
+    },
+    [shellMode],
+  );
+
   // Breadcrumbs calculation
   const crumbs: Crumb[] = useMemo(() => {
     const selectedProj = projects.find((p) => p.id === selectedProjectId);
@@ -2995,6 +3106,7 @@ function PMAppRoot() {
   // Global keydown handler for palette, jump, and review panels
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('.pm-demo-tour[open]')) return;
       const isCtrlOrMeta = e.ctrlKey || e.metaKey;
 
       if (isCtrlOrMeta && e.key.toLowerCase() === 'k') {
@@ -3260,6 +3372,42 @@ function PMAppRoot() {
       return null;
     };
   }, [domainNodes]);
+
+  // Re-prioritize on the phone Forecast: an item's groups, top of the tree first.
+  const forecastAncestorsOf = useMemo(() => {
+    const byId = new Map(domainNodes.map((node) => [node.id, node] as const));
+    return (id: string) => {
+      const chain: { id: string; title: string; nodeType: string | null }[] = [];
+      const seen = new Set<string>();
+      let parentId = byId.get(id)?.parentId ?? null;
+      while (parentId !== null && !seen.has(parentId)) {
+        seen.add(parentId);
+        const node = byId.get(parentId);
+        if (!node) break;
+        chain.unshift({ id: node.id, title: node.title, nodeType: node.nodeType ?? null });
+        parentId = node.parentId;
+      }
+      return chain;
+    };
+  }, [domainNodes]);
+
+  // Phone Forecast milestones: an item's phase (inherited from its ancestors),
+  // in the project's phase order; projects without phases use the nearest theme.
+  const forecastMilestoneGroup = useMemo(() => {
+    const phases = [...(outlineModel?.phases ?? [])].sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+    if (phases.length === 0) {
+      return (id: string) => {
+        const title = forecastGroupTitle(id);
+        return title ? { key: `group:${title}`, name: title, order: 0 } : null;
+      };
+    }
+    const order = new Map(phases.map((phase, index) => [phase.name, index] as const));
+    const phaseName = new Map((outlineModel?.nodes ?? []).map((node) => [node.id, node.effectivePhaseName] as const));
+    return (id: string) => {
+      const name = phaseName.get(id) ?? null;
+      return name ? { key: `phase:${name}`, name, order: order.get(name) ?? phases.length } : null;
+    };
+  }, [outlineModel, forecastGroupTitle]);
 
   const forecastLevelOptions = useMemo(() => {
     const count = (t: string) => domainNodes.filter((n) => n.nodeType === t).length;
@@ -3962,57 +4110,6 @@ function PMAppRoot() {
     }
   }, []);
 
-  const handleAddDemoProject = useCallback(async () => {
-    if (!demoMode || demoProvisioningRef.current || demoAddingRef.current || !health?.capabilities.canWrite) return;
-    if (workspaceMutationsInFlight.current > 0) {
-      setStatusMessage('The workspace is changing. Try Add demo project again when it finishes.');
-      return;
-    }
-    demoAddingRef.current = true;
-    setDemoAdding(true);
-    setStatusMessage(null);
-    let added = false;
-    try {
-      const { createDemoProject } = await import('./demo-project');
-      const candidate = await createDemoProject();
-      // A retry after failed automatic provisioning must also record the
-      // once-only installation. Subsequent explicit requests add fresh copies.
-      const installation = await ensureDemoProject(candidate);
-      const result = installation.kind === 'installed'
-        ? Object.freeze({ ok: true as const, projectId: installation.projectId, revision: 1 })
-        : installation.kind === 'failed'
-          ? Object.freeze({ ok: false as const, code: installation.code })
-          : await batchImportPortable(candidate);
-      if (!result.ok) {
-        if (result.code === 'UNSUPPORTED_NEWER_SCHEMA') {
-          const refusal = 'This project data was saved by a newer version of the app. Reload to update.';
-          setCompatibilityError(refusal);
-          setHealth({ kind: 'Denied', cause: refusal, capabilities: Object.freeze({ canWrite: false, canPersist: false, isCertified: false }) });
-          setStatusMessage(refusal);
-          return;
-        }
-        throw new Error('Demo import failed');
-      }
-      added = true;
-      setProjects(await queryProjects());
-      const switched = await switchProject(result.projectId);
-      if (switched.kind === 'Blocked') {
-        setStatusMessage('Demo project added. Finish the pending edit, then select the new project.');
-      } else {
-        setViewMode('workspace');
-        setStatusMessage('A fresh Lumen Trade demo project is ready.');
-      }
-      await refreshWorkspaceOverview();
-    } catch {
-      setStatusMessage(added
-        ? 'Demo project added. It could not be opened yet; select it from Projects.'
-        : 'The demo project could not be added. Your existing projects are unchanged. Try Add demo project again.');
-    } finally {
-      demoAddingRef.current = false;
-      setDemoAdding(false);
-    }
-  }, [demoMode, health, switchProject, refreshWorkspaceOverview]);
-
   // ── Epic 17: workspace registry handlers ──────────────────────────────
 
   /**
@@ -4119,6 +4216,58 @@ function PMAppRoot() {
     [applyWorkspaceMutation, workspaceRegistry],
   );
 
+  const handleAddDemoProject = useCallback(async () => {
+    if (!demoTourEnabled || demoProvisioningRef.current || demoAddingRef.current || !health?.capabilities.canWrite) return;
+    if (workspaceMutationsInFlight.current > 0) {
+      setStatusMessage('The workspace is changing. Try Add demo project again when it finishes.');
+      return;
+    }
+    demoAddingRef.current = true;
+    setDemoAdding(true);
+    setStatusMessage(null);
+    let added = false;
+    try {
+      const { createDemoProject } = await import('./demo-project');
+      const candidate = await createDemoProject();
+      // A retry after failed automatic provisioning must also record the
+      // once-only installation. Subsequent explicit requests add fresh copies.
+      const installation = await ensureDemoProject(candidate);
+      const result = installation.kind === 'installed'
+        ? Object.freeze({ ok: true as const, projectId: installation.projectId, revision: 1 })
+        : installation.kind === 'failed'
+          ? Object.freeze({ ok: false as const, code: installation.code })
+          : await batchImportPortable(candidate);
+      if (!result.ok) {
+        if (result.code === 'UNSUPPORTED_NEWER_SCHEMA') {
+          const refusal = 'This project data was saved by a newer version of the app. Reload to update.';
+          setCompatibilityError(refusal);
+          setHealth({ kind: 'Denied', cause: refusal, capabilities: Object.freeze({ canWrite: false, canPersist: false, isCertified: false }) });
+          setStatusMessage(refusal);
+          return;
+        }
+        throw new Error('Demo import failed');
+      }
+      added = true;
+      setProjects(await queryProjects());
+      const switched = await switchProject(result.projectId);
+      if (switched.kind === 'Blocked') {
+        setStatusMessage('Demo project added. Finish the pending edit, then select the new project.');
+      } else {
+        setViewMode('workspace');
+        setStatusMessage('A fresh Alpha Stock Trading App - Demo Project is ready.');
+      }
+      await refreshWorkspaceOverview();
+    } catch {
+      setStatusMessage(added ? 'Demo project added. It could not be opened yet; select it from Projects.' : 'The demo project could not be added. Your existing projects are unchanged. Try Add demo project again.');
+    } finally {
+      demoAddingRef.current = false;
+      setDemoAdding(false);
+    }
+  }, [demoTourEnabled, demoProvisioning, health, switchProject, refreshWorkspaceOverview]);
+
+  // Local-file collaboration: Import opens any portable or shared project
+  // file; a shared file can be merged into an existing project after review.
+  // No server is involved, so it works in every build, including local-only.
   const handleLocalFileChanged = useCallback(async (projectId: string, revision: number) => {
     undoEngineRef.current?.clearProject(projectId);
     orchestratorRef.current?.adoptAuthoritativeRevision(projectId, revision);
@@ -4150,6 +4299,9 @@ function PMAppRoot() {
       setHealth({ kind: 'Denied', cause, capabilities: Object.freeze({ canWrite: false, canPersist: false, isCertified: false }) });
     },
   });
+  // A project shared through the sync service stays on that path; file
+  // sharing is for local projects only.
+  const selectedIsServerShared = Boolean(collabSharedProjectId && collabSharedProjectId === selectedProjectId);
 
   if (startupLoading || startupError) {
     return createElement('main', { className: 'pm-startup', 'aria-busy': startupLoading },
@@ -4163,55 +4315,18 @@ function PMAppRoot() {
     );
   }
 
-  return createElement(
-    AppShell,
-    { health, bootTime },
-    createElement(DemoTour, {
-      enabled: !isNativeBridge() && !compatibilityError && viewMode === 'project' && activeViewId === 'outline' && outlineModel !== null
-        && projects.find(p => p.id === selectedProjectId)?.name === 'Lumen Trade — fictional investing app',
-    }),
-    compatibilityError
-      ? createElement(
-          'div',
-          {
-            role: 'alert',
-            className: 'pm-compatibility-gate-banner',
-            'data-testid': 'compatibility-gate-banner',
-          },
-          compatibilityError,
-        )
-      : createElement(SideNav, {
+  const inProject = viewMode === 'project';
+  const activeWorkspace =
+    workspaceRegistry?.workspaces.find((workspace) => workspace.id === workspaceRegistry?.activeWorkspaceId) ?? null;
+  const navTitle = inProject
+    ? projects.find((project) => project.id === selectedProjectId)?.name ?? 'Project'
+    : activeWorkspace?.name ?? 'Workspace';
+  const sideNavProps: Parameters<typeof SideNav>[0] = {
       collapsed: navCollapsed,
       onToggleCollapsed: handleToggleNavCollapsed,
       inProject: viewMode === 'project',
       activeViewId: viewMode === 'project' ? activeViewId : null,
-      onSelectView: (v) => {
-        if (viewMode === 'workspace') {
-          // From the workspace overview, choosing a view under Current
-          // Project explicitly enters that project at that view (Option A
-          // interaction contract).
-          if (selectedProjectId) {
-            // A second view chosen while the project is still opening is the
-            // one the user wants: remember it instead of refusing the click.
-            pendingEntryViewRef.current = v;
-            if (isSwitchingRef.current) return;
-            void (async () => {
-              setStatusMessage(null);
-              const outcome = await switchProject(selectedProjectId);
-              const view = pendingEntryViewRef.current ?? v;
-              pendingEntryViewRef.current = null;
-              if (outcome.kind === 'Switched' || outcome.kind === 'NoOp') {
-                setActiveViewId(view);
-                setViewMode('project');
-              } else if (outcome.kind === 'Blocked') {
-                setStatusMessage(outcome.cause);
-              }
-            })();
-          }
-          return;
-        }
-        void handleSwitchView(v);
-      },
+      onSelectView: handleSelectView,
       projects,
       selectedProjectId,
       onSwitchProject: (projectId) => {
@@ -4252,13 +4367,139 @@ function PMAppRoot() {
       onJoinProject: COLLABORATION_BUILD && collabOrigin ? () => { void loadCollaboration().then(() => { setJoinInitialLink(undefined); setJoinStatus({ kind: 'entry' }); }); } : undefined,
       shareLabel: collabSharedProjectId && collabSharedProjectId === selectedProjectId ? 'Sharing' : 'Share',
       onImportProject: () => void localFiles.pick(),
-      onShareForEditing: () => void localFiles.share(),
-      onRecoverLocalMerge: localFiles.recoveryAvailable ? () => void localFiles.openRecovery() : undefined,
+      onShareForEditing: selectedIsServerShared ? undefined : () => void localFiles.share(),
+      onRecoverLocalMerge: localFiles.recoveryAvailable && !selectedIsServerShared ? () => void localFiles.openRecovery() : undefined,
       localFileBusy: localFiles.busy,
-      onAddDemoProject: demoMode ? () => void handleAddDemoProject() : undefined,
+      onReplayTour: demoTourEnabled ? () => setDemoTourReplayRequest((request) => request + 1) : undefined,
+      onAddDemoProject: demoTourEnabled ? () => void handleAddDemoProject() : undefined,
       demoProjectBusy: demoProvisioning || demoAdding,
       demoProjectEnabled: Boolean(health?.capabilities.canWrite && workspaceRegistry && !compatibilityError),
-    }),
+      replayTourEnabled: Boolean(health?.capabilities.canWrite && selectedProjectId && outlineModel && workspaceRegistry
+        && (viewMode !== 'workspace' || workspaceOverview) && !compatibilityError),
+  };
+
+  // Mobile browser release: at phone widths the compact header names the
+  // current place, switches peer views with labelled controls, and opens the
+  // navigation drawer; the sidebar is mounted inside that drawer only, so the
+  // document never holds two copies of the same destinations.
+  const navChrome = shellMode === 'phone'
+    ? createElement(MobileHeader, {
+        title: navTitle,
+        inProject,
+        activeViewId: inProject ? activeViewId : null,
+        onSelectView: handleSelectView,
+        onOpenMenu: () => setNavMenuOpen(true),
+        menuOpen: navMenuOpen,
+        menuButtonRef: navMenuButtonRef,
+      })
+    : compatibilityError ? null : createElement(SideNav, sideNavProps);
+
+  // The drawer is a destination picker: every action it exposes closes it
+  // first, so a panel or dialog it opens is never stacked behind an open
+  // navigation surface. Navigation callbacks also close through the effect
+  // below; this covers the dialog-opening ones.
+  function closeMenuThen<Args extends readonly unknown[]>(
+    action: (...args: Args) => void,
+  ): (...args: Args) => void {
+    return (...args: Args): void => {
+      setNavMenuOpen(false);
+      action(...args);
+    };
+  }
+
+  const drawerNavProps: Parameters<typeof SideNav>[0] = {
+    ...sideNavProps,
+    collapsed: false,
+    onToggleCollapsed: () => undefined,
+    onSelectView: closeMenuThen(sideNavProps.onSelectView),
+    onSwitchProject: closeMenuThen(sideNavProps.onSwitchProject),
+    onOpenWorkspace: closeMenuThen(sideNavProps.onOpenWorkspace),
+    onCreateProject: closeMenuThen(sideNavProps.onCreateProject),
+    onSwitchWorkspace: closeMenuThen(sideNavProps.onSwitchWorkspace),
+    onCreateWorkspace: closeMenuThen(sideNavProps.onCreateWorkspace),
+    onRenameWorkspace: closeMenuThen(sideNavProps.onRenameWorkspace),
+    onDeleteWorkspace: closeMenuThen(sideNavProps.onDeleteWorkspace),
+    onOpenJump: closeMenuThen(sideNavProps.onOpenJump),
+    onOpenExport: closeMenuThen(sideNavProps.onOpenExport),
+    onBackUpProject: closeMenuThen(sideNavProps.onBackUpProject),
+    onImportProject: closeMenuThen(sideNavProps.onImportProject),
+    onShareForEditing:
+      sideNavProps.onShareForEditing === undefined ? undefined : closeMenuThen(sideNavProps.onShareForEditing),
+    onRecoverLocalMerge:
+      sideNavProps.onRecoverLocalMerge === undefined ? undefined : closeMenuThen(sideNavProps.onRecoverLocalMerge),
+    onShareProject:
+      sideNavProps.onShareProject === undefined
+        ? undefined
+        : closeMenuThen(sideNavProps.onShareProject),
+    onJoinProject:
+      sideNavProps.onJoinProject === undefined ? undefined : closeMenuThen(sideNavProps.onJoinProject),
+    onReplayTour:
+      sideNavProps.onReplayTour === undefined ? undefined : closeMenuThen(sideNavProps.onReplayTour),
+    onAddDemoProject:
+      sideNavProps.onAddDemoProject === undefined
+        ? undefined
+        : closeMenuThen(sideNavProps.onAddDemoProject),
+  };
+
+  const navDrawer = shellMode === 'phone'
+    ? createElement(NavDrawer, {
+        open: navMenuOpen,
+        onClose: () => setNavMenuOpen(false),
+        trigger: navMenuButtonRef,
+        children: createElement(SideNav, drawerNavProps),
+      })
+    : null;
+  const compatibilityBanner = compatibilityError
+    ? createElement(
+        'div',
+        {
+          role: 'alert',
+          className: 'pm-compatibility-gate-banner',
+          'data-testid': 'compatibility-gate-banner',
+        },
+        compatibilityError,
+      )
+    : null;
+  // Persistent view-only / read-only-copy copy (AC 27.6-4/-5). On a phone it
+  // cannot stay in the fixed collaboration layer: the layer is pinned to the
+  // viewport top-right, and a notice there floats over the first row's actions
+  // button. Below the breakpoint it is an in-flow banner under the header
+  // instead, so it pushes the content down rather than covering it.
+  const collaborationNotice = selectedProjectId
+    ? collabReadOnly.has(selectedProjectId)
+      ? 'This copy is read-only. You can still read, copy or export it, or delete it from the workspace.'
+      : collabSessionsRef.current.get(selectedProjectId)?.record.role === 'viewer'
+        ? 'View only — ask an owner for edit access.'
+        : null
+    : null;
+  const inlineCollaborationNotice =
+    shellMode === 'phone' && collaborationNotice && viewMode !== 'workspace'
+      ? createElement(
+          'p',
+          {
+            role: 'status',
+            className: 'pm-collaboration-layer__notice pm-collaboration-layer__notice--inline',
+            'data-testid': 'view-only-notice',
+          },
+          collaborationNotice,
+        )
+      : null;
+
+  return createElement(
+    AppShell,
+    { health, bootTime },
+    navChrome,
+    compatibilityBanner,
+    inlineCollaborationNotice,
+    navDrawer,
+    demoTourEnabled ? createElement(DemoTour, {
+      ready: Boolean(!demoProvisioning && !demoAdding && health?.capabilities.canWrite && selectedProjectId && outlineModel && workspaceRegistry
+        && (viewMode !== 'workspace' || workspaceOverview) && !compatibilityError
+        && activeSurface === 'none' && workspaceDialog.kind === 'none' && !pendingRenameProjectId
+        && !exportPreview && !firstShare && !shareView && !joinStatus && !memberDialog),
+      replayRequest: demoTourReplayRequest,
+      onActiveTargetChange: handleTourTargetChange,
+    }) : null,
     viewMode === 'workspace'
       ? createElement(WorkspaceOverview, {
           overview: workspaceOverview ?? createEmptyOverview(),
@@ -4266,6 +4507,8 @@ function PMAppRoot() {
           pendingRenameProjectId,
           onPendingRenameConsumed: () => setPendingRenameProjectId(null),
           onCreateProject: () => void handleCreateProject(),
+          onAddDemoProject: demoTourEnabled ? () => void handleAddDemoProject() : undefined,
+          demoProjectBusy: demoProvisioning || demoAdding,
           onRenameProject: async (projectId, name) => {
             if (!orchestratorRef.current) return;
             const target = projects.find((p) => p.id === projectId);
@@ -4479,6 +4722,8 @@ function PMAppRoot() {
                       onSaveWhatIf: handleSaveWhatIf,
                       onCaptureWhatIfBaseline: handleCaptureWhatIfBaseline,
                       groupTitle: forecastGroupTitle,
+                      milestoneGroup: forecastMilestoneGroup,
+                      ancestorsOf: forecastAncestorsOf,
                     })
                   : activeViewId === 'visual'
                   ? createElement(VisualTreeView, {
@@ -4831,11 +5076,7 @@ function PMAppRoot() {
           onCopy: handleCollabCopy,
           onDiscard: handleCollabDiscard,
           shareDialog: collabShareDialogProps,
-          notice: collabReadOnly.has(selectedProjectId)
-            ? 'This copy is read-only. You can still read, copy or export it, or delete it from the workspace.'
-            : collabSessionsRef.current.get(selectedProjectId)?.record.role === 'viewer'
-              ? 'View only — ask an owner for edit access.'
-              : null,
+          notice: shellMode === 'phone' ? null : collaborationNotice,
           viewOnly: collabReadOnly.has(selectedProjectId) || collabSessionsRef.current.get(selectedProjectId)?.record.role === 'viewer',
           activityOpen: activityView.open,
           onToggleActivity: () => {
@@ -4860,6 +5101,7 @@ function PMAppRoot() {
 }
 
 async function boot(): Promise<void> {
+  installHostedDemoAnalytics(document, window.location, isNativeBridge());
   const rootEl = document.getElementById('root');
   if (!rootEl) {
     throw new Error('Fatal: #root element not found in index.html');

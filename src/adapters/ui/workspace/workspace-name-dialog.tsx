@@ -12,6 +12,7 @@ import {
   validateWorkspaceName,
   MAX_WORKSPACE_NAME_LENGTH,
 } from '../../../domain/workspace/workspace.policy';
+import { focusableWithin, useShellMode } from '../shell/responsive';
 import './workspace-name-dialog.css';
 
 export interface WorkspaceNameDialogProps {
@@ -33,11 +34,54 @@ export function WorkspaceNameDialog({
   // typing their first character into an empty field.
   const [submitted, setSubmitted] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  /** The control that opened the dialog; focus returns there on close. */
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
+  // Below 768px the dialog is a full-width panel covering the app, so Tab
+  // stays inside it. Desktop keeps its current (non-trapping) behaviour.
+  const isPhonePanel = useShellMode() === 'phone';
 
   useEffect(() => {
+    const trigger = document.activeElement;
+    triggerFocusRef.current =
+      trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
     inputRef.current?.focus();
     inputRef.current?.select();
+    return () => {
+      const element = triggerFocusRef.current;
+      triggerFocusRef.current = null;
+      if (element?.isConnected) element.focus({ preventScroll: true });
+    };
   }, []);
+
+  useEffect(() => {
+    if (!isPhonePanel) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab' || event.defaultPrevented) return;
+      const panel = panelRef.current;
+      const focusable = focusableWithin(panel);
+      if (!panel || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!(active instanceof Node) || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPhonePanel]);
 
   const validation = validateWorkspaceName(name);
   const titleId = 'pm-ws-dialog-title';
@@ -74,45 +118,47 @@ export function WorkspaceNameDialog({
       }}
       onClick={onCancel}
     >
-      <div className="pm-ws-dialog-inner" onClick={(e) => e.stopPropagation()}>
-        <h3 id={titleId} className="pm-ws-dialog-title">
+      <div ref={panelRef} className="pm-ws-dialog-inner pm-phone-panel" onClick={(e) => e.stopPropagation()}>
+        <h3 id={titleId} className="pm-ws-dialog-title pm-phone-panel__header">
           {mode === 'create' ? 'New workspace' : 'Rename workspace'}
         </h3>
-        <p className="pm-ws-dialog-copy">
-          {mode === 'create'
-            ? 'A workspace is a named group of projects. It starts empty — you can move existing projects into it from the project shelf.'
-            : 'Renaming a workspace does not affect the projects inside it.'}
-        </p>
-
-        <label className="pm-ws-dialog-label" htmlFor="pm-ws-dialog-name">
-          Name
-        </label>
-        <input
-          ref={inputRef}
-          id="pm-ws-dialog-name"
-          className="pm-ws-dialog-input"
-          value={name}
-          placeholder="Workspace name"
-          aria-invalid={message !== null}
-          aria-describedby={message ? 'pm-ws-dialog-message' : undefined}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              submit();
-            }
-          }}
-        />
-
-        {message ? (
-          <p id="pm-ws-dialog-message" className="pm-ws-dialog-error" role="alert">
-            {message}
+        <div className="pm-ws-dialog-body pm-phone-panel__body">
+          <p className="pm-ws-dialog-copy">
+            {mode === 'create'
+              ? 'A workspace is a named group of projects. It starts empty — you can move existing projects into it from the project shelf.'
+              : 'Renaming a workspace does not affect the projects inside it.'}
           </p>
-        ) : (
-          <p className="pm-ws-dialog-hint">Stored on this device. Nothing is uploaded.</p>
-        )}
 
-        <div className="pm-ws-dialog-actions">
+          <label className="pm-ws-dialog-label" htmlFor="pm-ws-dialog-name">
+            Name
+          </label>
+          <input
+            ref={inputRef}
+            id="pm-ws-dialog-name"
+            className="pm-ws-dialog-input"
+            value={name}
+            placeholder="Workspace name"
+            aria-invalid={message !== null}
+            aria-describedby={message ? 'pm-ws-dialog-message' : undefined}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+
+          {message ? (
+            <p id="pm-ws-dialog-message" className="pm-ws-dialog-error" role="alert">
+              {message}
+            </p>
+          ) : (
+            <p className="pm-ws-dialog-hint">Stored on this device. Nothing is uploaded.</p>
+          )}
+        </div>
+
+        <div className="pm-ws-dialog-actions pm-phone-panel__footer">
           <button type="button" className="pm-ws-dialog-cancel" onClick={onCancel}>
             Cancel
           </button>

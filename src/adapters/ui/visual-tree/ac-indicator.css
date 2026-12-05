@@ -33,7 +33,8 @@
 }
 
 .pm-ac-ratio-text {
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
+  font-family: var(--pm-font-mono);
+  font-size: var(--pm-font-figure-sm-size);
+  font-variant-numeric: tabular-nums;
   color: var(--pm-text-muted);
 }

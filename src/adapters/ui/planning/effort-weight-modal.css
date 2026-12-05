@@ -105,11 +105,6 @@
   color: var(--pm-text-primary);
 }
 
-.pm-effort-modal__input:focus {
-  outline: none;
-  border-color: var(--pm-focus);
-}
-
 .pm-effort-modal__input--sm {
   padding: 6px 8px;
   font-size: 12px;
@@ -136,9 +131,8 @@
 
 .pm-effort-modal__section-title {
   font-family: var(--pm-font-sans);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.5px;
   color: var(--pm-text-muted);
   margin: 0;
 }
@@ -193,7 +187,7 @@
 .pm-effort-modal__promote-btn {
   background: transparent;
   border: 1px solid var(--pm-border-strong);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   padding: 2px 6px;
   border-radius: 3px;
   cursor: pointer;
@@ -241,7 +235,7 @@
 
 .pm-effort-modal__btn--primary {
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-effort-modal__btn--primary:hover:not(:disabled) {
@@ -256,7 +250,7 @@
 
 .pm-effort-modal__btn--sm {
   padding: 4px 10px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-effort-modal__field-header {
@@ -268,7 +262,7 @@
 .pm-effort-modal__link-btn {
   background: transparent;
   border: none;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-accent);
   cursor: pointer;
@@ -300,7 +294,7 @@
   border: 1px solid var(--pm-border);
   color: var(--pm-text-secondary);
   border-radius: 6px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   padding: 8px 10px;
   cursor: pointer;
   white-space: nowrap;
@@ -318,8 +312,93 @@
 }
 
 .pm-effort-modal__section-desc {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   margin: 0;
   line-height: 1.4;
 }
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The modal opts
+   into the shared contract in ../phone-panel.css: full-width panel, pinned
+   header and a Cancel/Save footer that stays above the on-screen keyboard.
+   Desktop keeps the centred 500px dialog. */
+@media (max-width: 767px) {
+  /* The desktop scrim fades the whole subtree; on a full-screen panel that
+     would fade the panel too, so the translucency moves into the fill. */
+  .pm-effort-modal__backdrop {
+    background-color: color-mix(in srgb, var(--pm-canvas) 85%, transparent);
+    opacity: 1;
+  }
+
+  .pm-effort-modal.pm-phone-panel {
+    border: 0;
+    border-radius: 0;
+  }
+
+  /* The 75vh cap would stop the body short of the pinned footer. */
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__body {
+    max-height: none;
+    padding: var(--pm-space-5);
+    gap: var(--pm-space-4);
+  }
+
+  /* Effort / weight / phase read as one column. */
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__input,
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__select {
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__close-btn,
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__btn,
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__promote-btn,
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__del-btn,
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__link-btn {
+    min-height: 44px;
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__btn {
+    font-size: 0.9375rem;
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__phase-select-row,
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__quick-phase-row {
+    flex-wrap: wrap;
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__phase-select-row .pm-effort-modal__select,
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__quick-phase-row .pm-effort-modal__input {
+    flex: 1 1 100%;
+  }
+
+  /* Custom-field rows: key/value on one line, its actions on the next. */
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__field-item {
+    flex-wrap: wrap;
+    gap: var(--pm-space-2);
+    padding: var(--pm-space-2) var(--pm-space-3);
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__field-info {
+    flex: 1 1 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__add-field-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__actions {
+    flex-wrap: wrap;
+    margin: 0 calc(-1 * var(--pm-space-5)) calc(-1 * var(--pm-space-5));
+  }
+
+  .pm-effort-modal.pm-phone-panel .pm-effort-modal__actions .pm-effort-modal__btn {
+    flex: 1 1 auto;
+  }
+}
+

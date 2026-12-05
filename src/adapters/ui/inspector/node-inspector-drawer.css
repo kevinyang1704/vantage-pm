@@ -36,7 +36,7 @@
   width: 1px;
   background: var(--pm-border-strong);
   opacity: 0;
-  transition: opacity 110ms ease-out;
+  transition: opacity var(--pm-motion-fast) var(--pm-ease-out);
 }
 
 .pm-inspector__resizer:hover::before,
@@ -52,7 +52,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pm-inspector__resizer::before {
-    transition: opacity 0ms;
+    transition: none;
   }
 }
 
@@ -63,6 +63,20 @@
 
 .pm-inspector--resizing {
   user-select: none;
+}
+
+/* Phone scroll region wrapper. On desktop it is transparent to layout
+   (`display: contents`), so the docked rail keeps its header / props / tabs /
+   body column exactly as before; below 768px it becomes the panel's single
+   scroll region (see the phone block at the end of this file). */
+.pm-inspector__scroll {
+  display: contents;
+}
+
+/* Commit / cancel wrapper: transparent on desktop, the phone panel's sticky
+   footer below 768px (see the phone block at the end of this file). */
+.pm-inspector__brief-actions {
+  display: contents;
 }
 
 .pm-inspector__header {
@@ -125,7 +139,6 @@
   font-size: 0.8125rem;
   line-height: 1.4;
 }
-
 .pm-inspector__props dt {
   color: var(--pm-text-muted);
 }
@@ -189,7 +202,6 @@
 }
 
 .pm-inspector__effort-input:focus {
-  outline: none;
   border-color: var(--pm-focus);
   background: var(--pm-focus-bg);
 }
@@ -284,7 +296,7 @@
 .pm-inspector__dirty-badge {
   font-family: var(--pm-font-sans);
   font-size: 0.75rem;
-  color: var(--pm-warning);
+  color: var(--pm-accent-ink);
   font-weight: 500;
   margin-right: 2px;
 }
@@ -310,19 +322,22 @@
 }
 
 .pm-inspector__toolbar-btn:disabled {
-  opacity: 0.4;
+  opacity: 1;
   cursor: not-allowed;
+  background: var(--pm-elevated);
+  border-color: var(--pm-border);
+  color: var(--pm-text-muted);
 }
 
 .pm-inspector__toolbar-btn--primary {
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   background: var(--pm-accent-strong);
   border-color: var(--pm-accent-strong);
   font-weight: 500;
 }
 
 .pm-inspector__toolbar-btn--primary:hover:not(:disabled) {
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   background: var(--pm-accent-strong-hover);
   border-color: var(--pm-accent-strong-hover);
 }
@@ -385,7 +400,6 @@
   margin: 18px 0 4px;
   font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
   line-height: 1.4;
   color: var(--pm-text-muted);
 }
@@ -481,7 +495,6 @@
   border: 1px solid var(--pm-border);
   border-radius: 7px;
   padding: 7px 10px;
-  outline: none;
 }
 
 .pm-inspector__question-input:focus,
@@ -505,8 +518,11 @@
 }
 
 .pm-inspector__resolve-all:disabled {
-  opacity: 0.5;
-  cursor: default;
+  opacity: 1;
+  cursor: not-allowed;
+  background: var(--pm-elevated);
+  border-color: var(--pm-border);
+  color: var(--pm-text-muted);
 }
 
 .pm-inspector__question-list {
@@ -537,7 +553,7 @@
 
 .pm-inspector__question-status {
   font-family: var(--pm-font-sans);
-  font-size: 0.6875rem;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   padding: 2px 8px;
   border-radius: 999px;
@@ -545,8 +561,9 @@
 }
 
 .pm-inspector__question-status--open {
-  color: var(--pm-warning);
-  background: var(--pm-orphan-bg);
+  color: var(--pm-text-primary);
+  background: var(--pm-elevated);
+  font-weight: 600;
 }
 
 .pm-inspector__question-status--decided {
@@ -673,7 +690,6 @@
   border: 1px solid var(--pm-border);
   border-radius: 7px;
   padding: 7px 8px;
-  outline: none;
   width: 100%;
   min-width: 0;
 }
@@ -690,7 +706,6 @@
   font-family: var(--pm-font-sans);
   font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
   color: var(--pm-text-muted);
   margin: 0 0 6px;
 }
@@ -774,4 +789,184 @@
 .pm-inspector__changed-by {
   color: var(--pm-text-muted);
   font-size: 0.75rem;
+}
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The drawer
+   opts into the shared contract in ../phone-panel.css: below 768px it is a
+   full-width panel whose header and Brief commit/cancel footer stay put while
+   the properties, tab strip and tab content scroll in one region. No motion
+   is added — the panel appears instantly. */
+@media (max-width: 767px) {
+  /* The narrower-viewport slide-over rule above asks for min(440px, 92vw)
+     with !important; on a phone the panel is the whole surface, so say it
+     here at higher specificity rather than relying on stylesheet order. */
+  .pm-inspector.pm-phone-panel {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    border: 0;
+    border-radius: 0;
+  }
+
+  /* Resizing is a docked-rail affordance; the phone panel is full width. */
+  .pm-inspector.pm-phone-panel .pm-inspector__resizer {
+    display: none;
+  }
+
+  /* One scroll region, sized against the visual viewport by the contract. */
+  .pm-inspector.pm-phone-panel .pm-inspector__scroll {
+    display: block;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__header {
+    gap: var(--pm-space-2);
+    padding: var(--pm-space-3) var(--pm-space-5);
+    padding-left: max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--pm-space-5), env(safe-area-inset-right, 0px));
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__title {
+    font-size: 1.0625rem;
+  }
+
+  /* Properties stack: the 92px label lane costs a third of a 320px screen.
+     Each label sits directly above its value, one pair per block. */
+  .pm-inspector.pm-phone-panel .pm-inspector__props {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+    padding: var(--pm-space-3) var(--pm-space-5) var(--pm-space-4);
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__props dt {
+    padding-top: var(--pm-space-2);
+    font-size: 0.75rem;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__props dt:first-child {
+    padding-top: 0;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__props dd {
+    padding-bottom: var(--pm-space-2);
+  }
+
+  /* The tab strip pins under the header so switching tabs never needs a
+     scroll back to the top. */
+  .pm-inspector.pm-phone-panel .pm-inspector__tabs {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: 0 var(--pm-space-5);
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__tab {
+    min-height: 44px;
+    padding: var(--pm-space-2) var(--pm-space-1);
+  }
+
+  /* The 360px-rail body stops scrolling: the wrapper above is the only
+     scroll region on a phone. */
+  .pm-inspector.pm-phone-panel .pm-inspector__body {
+    --pm-inspector-gutter: max(
+      var(--pm-space-5),
+      env(safe-area-inset-left, 0px),
+      env(safe-area-inset-right, 0px)
+    );
+    flex: 0 0 auto;
+    overflow: visible;
+    padding: var(--pm-space-4) var(--pm-inspector-gutter) var(--pm-space-5);
+  }
+
+  /* Commit / cancel + the unsaved banner, as the panel footer. It is the first
+     child in the DOM (that keeps the docked desktop rail identical), so the
+     phone column re-orders it to the end: a sticky `bottom: 0` box only pins
+     once its flow position is past the scrollport, which is what makes the
+     actions reachable with the keyboard open. */
+  .pm-inspector.pm-phone-panel .pm-inspector__brief-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: var(--pm-space-3);
+    order: 2;
+    z-index: 1;
+    margin: 0 calc(-1 * var(--pm-inspector-gutter)) calc(-1 * var(--pm-space-5));
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__brief-toolbar {
+    margin: 0;
+    min-height: 0;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__unsaved-banner {
+    margin-bottom: 0;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__unsaved-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  /* 44 x 44 touch floor for every control a thumb has to hit. */
+  .pm-inspector.pm-phone-panel .pm-inspector__close,
+  .pm-inspector.pm-phone-panel .pm-inspector__toolbar-btn,
+  .pm-inspector.pm-phone-panel .pm-inspector__icon-btn,
+  .pm-inspector.pm-phone-panel .pm-inspector__template-btn,
+  .pm-inspector.pm-phone-panel .pm-inspector__resolve-all,
+  .pm-inspector.pm-phone-panel .pm-inspector__ac-delete,
+  .pm-inspector.pm-phone-panel .pm-inspector__question-delete,
+  .pm-inspector.pm-phone-panel .pm-inspector__unlock-delete {
+    min-height: 44px;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__template-btn,
+  .pm-inspector.pm-phone-panel .pm-inspector__toolbar-btn {
+    padding-left: var(--pm-space-4);
+    padding-right: var(--pm-space-4);
+  }
+
+  /* The shared contract stacks every label inside a phone panel. The criteria
+     and question rows keep their checkbox/status beside the text instead. */
+  .pm-inspector.pm-phone-panel .pm-inspector__ac-label,
+  .pm-inspector.pm-phone-panel .pm-inspector__question-row {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__ac-label input[type='checkbox'] {
+    margin-top: 3px;
+  }
+
+  /* Action rows stack: a text field plus its button side by side leaves the
+     field too narrow to read at 320px. */
+  .pm-inspector.pm-phone-panel .pm-inspector__add-row,
+  .pm-inspector.pm-phone-panel .pm-inspector__decision-row,
+  .pm-inspector.pm-phone-panel .pm-inspector__unlock-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__unlock-row .pm-inspector__toolbar-btn {
+    flex: 0 0 auto;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__question-input,
+  .pm-inspector.pm-phone-panel .pm-inspector__decision-input,
+  .pm-inspector.pm-phone-panel .pm-inspector__unlock-select,
+  .pm-inspector.pm-phone-panel .pm-inspector__effort-input {
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__ac-item,
+  .pm-inspector.pm-phone-panel .pm-inspector__unlock-item {
+    align-items: flex-start;
+    padding: var(--pm-space-2) 0;
+  }
+
+  .pm-inspector.pm-phone-panel .pm-inspector__unlock-link {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }

@@ -13,7 +13,6 @@
 
 import { expect, test } from '../support/fixtures';
 import { openFirstProjectOutline } from '../support/helpers/outline-navigation';
-import { waitForProjectRevisionAdvance } from '../support/helpers/forecast-s1';
 import { addAcceptanceCriterionViaInspector } from '../support/helpers/acceptance-criteria';
 
 const PRODUCT_APP_URL = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
@@ -46,7 +45,7 @@ test.describe('Epic 3: Progressive Tree Structuring & Planning Model', () => {
     await featureOption.click();
 
     // Type tag should now show FEATURE
-    await expect(typeBtn).toHaveText('FEATURE');
+    await expect(typeBtn).toHaveText('Feature');
   });
 
   test('Story 3.1: Component sits between Theme and Feature in the type ladder', async ({ page }) => {
@@ -55,41 +54,41 @@ test.describe('Epic 3: Progressive Tree Structuring & Planning Model', () => {
     await expect(tree).toBeVisible();
 
     const row = page.locator('.pm-outline-row').first();
-    const title = row.locator('input.pm-outline-row__title-input');
-    await title.fill('Account Opening');
-    await waitForProjectRevisionAdvance(page, () => title.blur());
+    await row.locator('input.pm-outline-row__title-input').fill('Account Opening');
 
-    // The dropdown offers Component in ladder order (Vision → Theme → Component → Feature).
+    // The dropdown offers Component in ladder order (Vision · Theme · Component · Feature).
     await row.locator('.pm-outline-row__type-tag').click();
     const options = page.locator('.pm-outline-row__type-dropdown .pm-outline-row__type-option');
     await expect(options.filter({ hasText: /^Component$/ })).toBeVisible();
-    await waitForProjectRevisionAdvance(page, () =>
-      page.locator('.pm-outline-row__type-dropdown button:has-text("Component")').click(),
-    );
-    await expect(row.locator('.pm-outline-row__type-tag')).toHaveText('COMPONENT');
+    await page.locator('.pm-outline-row__type-dropdown button:has-text("Component")').click();
+    await expect(row.locator('.pm-outline-row__type-tag')).toHaveText('Component');
     await expect(row).toHaveAttribute('data-node-type', 'Component');
 
     // A Feature nests under a Component…
-    await title.focus();
-    await waitForProjectRevisionAdvance(page, () => page.keyboard.press('Enter'));
-    await page.keyboard.press('Tab'); // indent under Account Opening
+    await row.locator('input.pm-outline-row__title-input').focus();
+    await page.keyboard.press('Enter');
+    // The sibling is created by an asynchronous command: wait until it exists
+    // and owns focus before pressing Tab. Pressing Tab immediately after Enter
+    // raced that creation, so the indent was occasionally lost and the new row
+    // stayed a root — where a Theme is a legal type, which made the inversion
+    // assertion below fail intermittently (measured ~1 in 4).
     const child = page.locator('.pm-outline-row').nth(1);
-    const childTitle = child.locator('input.pm-outline-row__title-input');
-    await childTitle.fill('CB Account Opening');
-    await waitForProjectRevisionAdvance(page, () => childTitle.blur());
+    await expect(child.locator('input.pm-outline-row__title-input')).toBeFocused();
+    await page.keyboard.press('Tab'); // indent under Account Opening
+    // The premise of the inversion check below: the child really is nested.
+    await expect(child).toHaveAttribute('aria-level', '2');
+    await child.locator('input.pm-outline-row__title-input').fill('CB Account Opening');
     await child.locator('.pm-outline-row__type-tag').click();
-    await waitForProjectRevisionAdvance(page, () =>
-      page.locator('.pm-outline-row__type-dropdown button:has-text("Feature")').click(),
-    );
-    await expect(child.locator('.pm-outline-row__type-tag')).toHaveText('FEATURE');
+    await page.locator('.pm-outline-row__type-dropdown button:has-text("Feature")').click();
+    await expect(child.locator('.pm-outline-row__type-tag')).toHaveText('Feature');
 
     // …but a Theme cannot (rank inversion is rejected).
     await child.locator('.pm-outline-row__type-tag').click();
     await page.locator('.pm-outline-row__type-dropdown button:has-text("Theme")').click();
-    await expect(child.locator('.pm-outline-row__type-tag')).toHaveText('FEATURE');
+    await expect(child.locator('.pm-outline-row__type-tag')).toHaveText('Feature');
   });
 
-  test('Story 3.1: Vision, Theme, and Feature rows carry distinct muted type cues', async ({ page }) => {
+  test('Story 3.1: Vision, Theme, and Feature rows name their type in a neutral tag', async ({ page }) => {
     await openFirstProjectOutline(page);
     const tree = page.locator('[role="tree"]');
     await expect(tree).toBeVisible();
@@ -99,7 +98,7 @@ test.describe('Epic 3: Progressive Tree Structuring & Planning Model', () => {
       await row.locator('input.pm-outline-row__title-input').fill(`${label} row`);
       await row.locator('.pm-outline-row__type-tag').click();
       await page.locator(`.pm-outline-row__type-dropdown button:has-text("${label}")`).click();
-      await expect(row.locator('.pm-outline-row__type-tag')).toHaveText(label.toUpperCase());
+      await expect(row.locator('.pm-outline-row__type-tag')).toHaveText(label);
     };
 
     // Row 0 exists from boot; add two more siblings.
@@ -117,21 +116,24 @@ test.describe('Epic 3: Progressive Tree Structuring & Planning Model', () => {
     await expect(page.locator('.pm-outline-row').nth(1)).toHaveAttribute('data-node-type', 'Theme');
     await expect(page.locator('.pm-outline-row').nth(2)).toHaveAttribute('data-node-type', 'Feature');
 
-    // The slim accent bar renders for each typed row and the three colours differ.
-    const barColor = (index: number) =>
-      page.locator('.pm-outline-row').nth(index).locator('.pm-outline-row__type-container').evaluate(
-        (el) => {
-          const s = getComputedStyle(el, '::before');
-          return { content: s.content, bg: s.backgroundColor, width: s.width };
-        },
-      );
-
-    const [vision, theme, feature] = await Promise.all([barColor(0), barColor(1), barColor(2)]);
-    for (const b of [vision, theme, feature]) {
-      expect(b.content).not.toBe('none');
-      expect(b.bg).not.toBe('rgba(0, 0, 0, 0)');
+    // The type reads from the tag's words, not from colour: the three tags
+    // differ in text, and every row and tag keeps the same neutral treatment
+    // (facelift L1/L7 retired the per-type wash and accent bar).
+    const cue = (index: number) =>
+      page.locator('.pm-outline-row').nth(index).evaluate((row) => {
+        const tag = row.querySelector('.pm-outline-row__type-tag') as HTMLElement;
+        const bar = getComputedStyle(row.querySelector('.pm-outline-row__type-container') as HTMLElement, '::before');
+        const t = getComputedStyle(tag);
+        return { text: tag.textContent, bar: bar.content, color: t.color, bg: t.backgroundColor, transform: t.textTransform };
+      });
+    const [vision, theme, feature] = await Promise.all([cue(0), cue(1), cue(2)]);
+    expect([vision.text, theme.text, feature.text]).toEqual(['Vision', 'Theme', 'Feature']);
+    for (const c of [vision, theme, feature]) {
+      expect(c.bar).toBe('none');
+      expect(c.transform).toBe('none');
     }
-    expect(new Set([vision.bg, theme.bg, feature.bg]).size).toBe(3);
+    expect(new Set([vision.color, theme.color, feature.color]).size).toBe(1);
+    expect(new Set([vision.bg, theme.bg, feature.bg]).size).toBe(1);
 
     // The tag stays interactive in its existing position — reopen the dropdown.
     const featureTag = page.locator('.pm-outline-row').nth(2).locator('.pm-outline-row__type-tag');

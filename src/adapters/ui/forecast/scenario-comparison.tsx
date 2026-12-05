@@ -130,7 +130,7 @@ export function ScenarioComparison({ evaluation, names, disclosureLabel, showTot
           <ul className="pm-forecast__scenario-changes">
             {evaluation.assignmentCleanups.map((c) => (
               <li key={`${c.featureId}-${c.reason}`}>
-                {c.removedPersonIds.map(names.person).join(', ')} no longer assigned to {names.item(c.featureId)} —{' '}
+                {c.removedPersonIds.map(names.person).join(', ')} no longer assigned to {names.item(c.featureId)}:{' '}
                 {c.reason === 'scope-removed' ? 'the item left the scenario scope' : 'the item has 0 points'}.
               </li>
             ))}

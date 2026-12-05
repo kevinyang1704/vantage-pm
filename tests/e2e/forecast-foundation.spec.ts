@@ -15,6 +15,7 @@
 
 import { expect, test } from '../support/fixtures';
 import { expectForecastReady } from '../support/helpers/forecast';
+import { waitForProjectRevisionAdvance } from '../support/helpers/forecast-s1';
 
 /** Overridable so a worktree can run against its own dev server port. */
 const PRODUCT_APP_URL = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
@@ -28,8 +29,8 @@ const PRODUCT_APP_URL = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 async function typeFirstNodeAsFeature(page: import('@playwright/test').Page): Promise<void> {
   await page.goto(PRODUCT_APP_URL);
   await page.getByLabel('Outline').click();
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await page.getByRole('button', { name: 'Feature', exact: true }).click();
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
 }
 
@@ -96,14 +97,14 @@ test('an outline item added after a Feature is a Feature and lands in the Foreca
   const firstInput = rows.first().locator('input.pm-outline-row__title-input');
   await firstInput.fill('Alpha');
   await firstInput.blur();
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await page.getByRole('button', { name: 'Feature', exact: true }).click();
-  await expect(rows.first().getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
+  await expect(rows.first().getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
 
   // Enter on a Feature makes a Feature — no type step needed.
   await firstInput.focus();
   await page.keyboard.press('Enter');
-  await expect(rows.nth(1).getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await expect(rows.nth(1).getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
   const secondInput = rows.nth(1).locator('input.pm-outline-row__title-input');
   await secondInput.fill('Bravo');
   await secondInput.blur();
@@ -254,7 +255,9 @@ test('`/` focuses the Backlog search and filters rows in real time (AC 21.5-6, U
   await configureCompletePlan(page);
 
   // Pressing `/` from anywhere in the workspace (not editing text) focuses
-  // the Backlog search input.
+  // the Backlog search input. Wait for the Backlog to render first: the
+  // shortcut has nothing to focus before it does.
+  await expect(page.getByRole('searchbox', { name: /Search the Features backlog/ })).toBeVisible();
   await page.keyboard.press('/');
   await expect(page.getByRole('searchbox', { name: /Search the Features backlog/ })).toBeFocused();
 
@@ -393,7 +396,8 @@ test('a twice-fired add announces the failure text in the transient status regio
   // Fire the ＋ handler twice in the SAME task: the first include applies,
   // the second is domain-rejected (duplicate inclusion) and onAdd RESOLVES
   // `false` — the path that D3 fixed. A resolved-false add must be announced,
-  // not silently dropped.
+  // not silently dropped. Wait for the Backlog to render before reaching in.
+  await expect(page.locator('.pm-forecast__backlog-add').first()).toBeVisible();
   await page.evaluate(() => {
     const button = document.querySelector<HTMLButtonElement>('.pm-forecast__backlog-add');
     if (!button) throw new Error('backlog add button missing');
@@ -459,26 +463,30 @@ async function setupWithFeatures(page: import('@playwright/test').Page, names: s
   await page.goto(PRODUCT_APP_URL);
   await expect(page.getByText('Storage Available')).toBeVisible({ timeout: 30_000 });
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+  // The new project becomes current asynchronously; wait for it before opening a view.
+  await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
   await page.locator('.pm-side-nav__item[aria-label="Outline"]').waitFor({ state: 'visible', timeout: 30_000 });
   await page.getByLabel('Outline').click();
   await expect(page.locator('[role="tree"]')).toBeVisible();
 
   const addFirstNode = page.getByRole('button', { name: '+ Add node', exact: true });
-  if (await addFirstNode.isVisible()) await addFirstNode.click();
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await page.getByRole('button', { name: 'Feature', exact: true }).click();
+  if (await addFirstNode.isVisible()) await waitForProjectRevisionAdvance(page, () => addFirstNode.click());
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  // Settle each edit before the next: a sibling created before the type is
+  // saved would take no type.
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click());
 
   for (let i = 0; i < names.length; i += 1) {
     const row = page.locator('.pm-outline-row').nth(i);
     const input = row.locator('input.pm-outline-row__title-input');
     await input.fill(names[i]);
-    await input.blur();
+    await waitForProjectRevisionAdvance(page, () => input.blur());
     if (i < names.length - 1) {
       await input.focus();
-      await page.keyboard.press('Enter');
+      await waitForProjectRevisionAdvance(page, () => page.keyboard.press('Enter'));
       const nextRow = page.locator('.pm-outline-row').nth(i + 1);
       // A new sibling takes the previous row's type.
-      await expect(nextRow.getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+      await expect(nextRow.getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
     }
   }
 

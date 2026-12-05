@@ -1,18 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
-import type { WorkspaceOverviewProjection, WorkspaceProjectRow, WorkspaceThemeRow } from '../../../contracts/workspace-overview';
+import type {
+  WorkspaceOverviewProjection,
+  WorkspacePoints,
+  WorkspaceProjectRow,
+  WorkspaceThemeRow,
+} from '../../../contracts/workspace-overview';
 import { DeleteProjectDialog } from './delete-project-dialog';
 import { CoherenceChips } from './coherence-chips';
 import { encodeCoherenceChips } from './coherence.encoding';
 import { ThemeDetailsToggle, ThemeDetailsPanel } from './theme-details';
-import { ThemeTimelineAxis, ThemeTimelineLane } from './theme-timeline';
+import {
+  PHONE_TIMELINE_AXIS_MAX_TICKS,
+  ThemeTimelineAxis,
+  ThemeTimelineLane,
+} from './theme-timeline';
 import { deliveryBuckets, deliveryCountPhrase } from './delivery-status';
 import { useLocalToday } from './use-local-today';
+import { useShellMode } from '../shell/responsive';
+import { EmptyStepsFigure } from './empty-steps-figure';
 import {
   classifyTimelineSpan,
   computeTimelineDomain,
   type TimelineDomain,
 } from '../../../application/workspace/workspace-overview-timeline';
 import { itemCountPhrase, riskCountPhrase } from '../vocabulary';
+import { Fragment } from 'react';
 import './workspace-overview.css';
 
 export interface WorkspaceOverviewProps {
@@ -25,6 +37,13 @@ export interface WorkspaceOverviewProps {
   pendingRenameProjectId?: string | null;
   onPendingRenameConsumed?: () => void;
   onCreateProject: (name: string) => void;
+  /**
+   * Adds a fresh fictional demo project. Offered in the empty workspace only
+   * where the side nav offers it too (the demo-eligible web build).
+   */
+  onAddDemoProject?: () => void;
+  /** True while a demo project is being prepared; the button waits. */
+  demoProjectBusy?: boolean;
   onRenameProject: (projectId: string, name: string) => void;
   onDeleteProject: (projectId: string) => void;
   onOpenTheme: (projectId: string, themeId: string) => void;
@@ -48,14 +67,28 @@ function statusPhrase(statusCounts: WorkspaceProjectRow['statusCounts']): string
   return parts.length > 0 ? parts.join(' · ') : 'No features yet';
 }
 
+function pointsPhrase(points: WorkspacePoints): string {
+  return `${points.done} of ${points.total} points done`;
+}
+
 function ProjectDeliverySummary({ project }: { project: WorkspaceProjectRow }): React.ReactElement {
   return (
-    <div className="pm-project-card-summary">
-      <span className="pm-project-card-count">{itemCountPhrase(project.nodeCount)}</span>
-      <span className="pm-project-card-count">{featureCountPhrase(project.featureCount)}</span>
-      <span className="pm-project-card-count pm-project-card-count--delivered">
-        <strong>{project.statusCounts.delivered}</strong> delivered
+    <p className="pm-project-card-summary">
+      <span className="pm-project-card-count">
+        <span className="pm-fig">{project.nodeCount}</span> {project.nodeCount === 1 ? 'item' : 'items'}
       </span>
+      <span className="pm-project-card-count">
+        <span className="pm-fig">{project.featureCount}</span> {project.featureCount === 1 ? 'feature' : 'features'}
+      </span>
+      <span className="pm-project-card-count pm-project-card-count--delivered">
+        <strong className="pm-fig">{project.statusCounts.delivered}</strong> delivered
+      </span>
+      {project.points.total > 0 && (
+        <span className="pm-project-card-count" aria-label={pointsPhrase(project.points)}>
+          <span className="pm-fig">{project.points.done}</span> of{' '}
+          <span className="pm-fig">{project.points.total}</span> points done
+        </span>
+      )}
       {project.openFindingCount > 0 ? (
         <span className="pm-flag-count-chip pm-flag-count-chip--has-flags">
           {riskCountPhrase(project.openFindingCount)}
@@ -70,7 +103,62 @@ function ProjectDeliverySummary({ project }: { project: WorkspaceProjectRow }): 
           {featureCountPhrase(project.unattributedFeatureCount)} without a theme
         </span>
       )}
-    </div>
+    </p>
+  );
+}
+
+type SortKey = 'theme' | 'weight' | 'status' | 'points' | 'window' | 'risk';
+type SortState = Readonly<{ key: SortKey; direction: 'ascending' | 'descending' }> | null;
+
+const SORT_COLUMNS: readonly { key: SortKey; label: string; className: string }[] = [
+  { key: 'theme', label: 'Theme', className: 'pm-theme-col--name' },
+  { key: 'weight', label: 'Weight', className: 'pm-theme-col--weight' },
+  { key: 'status', label: 'Feature status', className: 'pm-theme-col--status' },
+  { key: 'points', label: 'Points', className: 'pm-theme-col--points' },
+  { key: 'window', label: 'Planned window', className: 'pm-theme-col--timeline' },
+  { key: 'risk', label: 'Risk', className: 'pm-theme-col--risk' },
+];
+
+/** Sort value for a theme row; `null` always sorts last whatever the direction. */
+function sortValue(theme: WorkspaceThemeRow, key: SortKey): string | number | null {
+  switch (key) {
+    case 'theme':
+      return theme.themeName.toLocaleLowerCase();
+    case 'weight':
+      return theme.strategyShare;
+    case 'status':
+      return theme.featureCount > 0 ? theme.statusCounts.delivered / theme.featureCount : null;
+    case 'points':
+      return theme.points.total > 0 ? theme.points.done / theme.points.total : null;
+    case 'window':
+      return theme.spanStartDate;
+    case 'risk':
+      return theme.openFindingCount;
+  }
+}
+
+export function sortThemes(themes: readonly WorkspaceThemeRow[], sort: SortState): readonly WorkspaceThemeRow[] {
+  if (sort === null) return themes;
+  const sign = sort.direction === 'ascending' ? 1 : -1;
+  return [...themes].sort((a, b) => {
+    const va = sortValue(a, sort.key);
+    const vb = sortValue(b, sort.key);
+    if (va === null && vb === null) return 0;
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    if (va < vb) return -sign;
+    if (va > vb) return sign;
+    return 0;
+  });
+}
+
+function SortIcon({ direction }: { direction: 'ascending' | 'descending' | 'none' }): React.ReactElement {
+  return (
+    <svg className="pm-theme-sort__icon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {direction === 'ascending' && <path d="M3 7.5 6 4.5l3 3" />}
+      {direction === 'descending' && <path d="M3 4.5 6 7.5l3-3" />}
+      {direction === 'none' && <path d="M3.5 5 6 2.5 8.5 5M3.5 7 6 9.5 8.5 7" />}
+    </svg>
   );
 }
 
@@ -80,6 +168,8 @@ export function WorkspaceOverview({
   pendingRenameProjectId,
   onPendingRenameConsumed,
   onCreateProject,
+  onAddDemoProject,
+  demoProjectBusy = false,
   onRenameProject,
   onDeleteProject,
   onOpenTheme,
@@ -92,8 +182,23 @@ export function WorkspaceOverview({
   // Disclosure state lives only here (in-memory), keyed by projectId/themeId.
   // Never persisted, never a graph write (AC 24.3-3/4).
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // Column sort is view state only: in memory, shared by every project table,
+  // never persisted. `null` keeps the projection's own order.
+  const [sort, setSort] = useState<SortState>(null);
+
+  const cycleSort = (key: SortKey): void => {
+    setSort((current) => {
+      if (current === null || current.key !== key) return { key, direction: 'ascending' };
+      if (current.direction === 'ascending') return { key, direction: 'descending' };
+      return null;
+    });
+  };
 
   const today = useLocalToday({ fixedTodayIso: todayIso });
+  // The shared axis is ~250px wide inside a stacked phone card, so the phone
+  // layout renders fewer of the projection's ticks (never overlapping text).
+  // Desktop keeps the projection's full adaptive set.
+  const phone = useShellMode() === 'phone';
 
   useEffect(() => {
     if (!pendingRenameProjectId) return;
@@ -229,16 +334,30 @@ export function WorkspaceOverview({
 
       {overview.projects.length === 0 ? (
         <div className="pm-workspace-empty">
-          <p className="pm-workspace-empty-copy">No projects yet.</p>
+          <EmptyStepsFigure />
+          <h2 className="pm-workspace-empty-copy">No projects yet</h2>
           <p className="pm-workspace-empty-action">Create a project to start planning.</p>
-          <button
-            type="button"
-            className="pm-workspace-new-project pm-workspace-new-project--empty"
-            ref={newProjectRef}
-            onClick={() => onCreateProject('New Project')}
-          >
-            New project
-          </button>
+          <div className="pm-workspace-empty-buttons">
+            <button
+              type="button"
+              className="pm-workspace-new-project pm-workspace-new-project--empty"
+              ref={newProjectRef}
+              onClick={() => onCreateProject('New Project')}
+            >
+              New project
+            </button>
+            {onAddDemoProject && (
+              <button
+                type="button"
+                className="pm-workspace-new-project pm-workspace-demo-project"
+                disabled={demoProjectBusy}
+                aria-busy={demoProjectBusy}
+                onClick={onAddDemoProject}
+              >
+                Add demo project
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="pm-workspace-project-grid">
@@ -282,20 +401,16 @@ export function WorkspaceOverview({
                         aria-label="Project name"
                       />
                     ) : (
-                      <span
-                        className="pm-project-card-name"
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => startEdit(project)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            startEdit(project);
-                          }
-                        }}
-                      >
-                        {project.projectName}
-                      </span>
+                      <h2 className="pm-project-card-title">
+                        <button
+                          type="button"
+                          className="pm-project-card-name"
+                          title="Rename project"
+                          onClick={() => startEdit(project)}
+                        >
+                          {project.projectName}
+                        </button>
+                      </h2>
                     )}
                     <button
                       type="button"
@@ -316,7 +431,7 @@ export function WorkspaceOverview({
                         <span className="pm-project-card-details__label">Revision</span>
                         <span className="pm-project-card-details__value">
                           <span className="pm-project-card-revision">v{project.projectRevision}</span>
-                          {' '}— increments with every change to this project
+                          {', '}increments with every change to this project
                         </span>
                       </p>
                       <p className="pm-project-card-details__row">
@@ -328,7 +443,7 @@ export function WorkspaceOverview({
                               project.coverage.scheduleCoveragePercentage) /
                               3,
                           )}
-                          % — the average across themes of complete strategic weight, effort and schedule inputs.
+                          %, the average across themes of complete strategic weight, effort and schedule inputs.
                         </span>
                       </p>
                     </div>
@@ -336,149 +451,192 @@ export function WorkspaceOverview({
                 </header>
 
                 {hasThemes ? (
-                  <div className="pm-theme-table">
-                    <div className="pm-theme-row pm-theme-row--header">
-                      <span className="pm-theme-col pm-theme-col--name">Delivery by theme</span>
-                      <span className="pm-theme-col pm-theme-col--status">Feature status</span>
-                      <span className="pm-theme-col pm-theme-col--timeline">
-                        {domain ? (
-                          <ThemeTimelineAxis domain={domain} todayIso={today} label={axisLabel} />
-                        ) : (
-                          <span className="pm-theme-col__timeline-empty">{axisLabel}</span>
-                        )}
-                      </span>
+                  <>
+                    <div className="pm-theme-table" role="region" aria-label={`Delivery by theme, ${project.projectName}`} tabIndex={0}>
+                      <table className="pm-theme-grid">
+                        <caption className="pm-theme-grid__caption">Delivery by theme</caption>
+                        <thead>
+                          <tr className="pm-theme-row pm-theme-row--header">
+                            {SORT_COLUMNS.map((column) => {
+                              const direction = sort?.key === column.key ? sort.direction : 'none';
+                              return (
+                                <th
+                                  key={column.key}
+                                  scope="col"
+                                  className={`pm-theme-col ${column.className}`}
+                                  aria-sort={direction}
+                                >
+                                  <button
+                                    type="button"
+                                    className="pm-theme-sort"
+                                    onClick={() => cycleSort(column.key)}
+                                  >
+                                    {column.label}
+                                    <SortIcon direction={direction} />
+                                  </button>
+                                  {column.key === 'window' &&
+                                    (domain ? (
+                                      <ThemeTimelineAxis
+                                        domain={domain}
+                                        todayIso={today}
+                                        label={axisLabel}
+                                        maxTicks={phone ? PHONE_TIMELINE_AXIS_MAX_TICKS : undefined}
+                                      />
+                                    ) : (
+                                      <span className="pm-theme-col__timeline-empty">{axisLabel}</span>
+                                    ))}
+                                </th>
+                              );
+                            })}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sortThemes(project.themes, sort).map((theme) => {
+                            const spanState = classifyTimelineSpan({
+                              spanStartDate: theme.spanStartDate,
+                              spanEndDate: theme.spanEndDate,
+                            });
+                            const buckets = deliveryBuckets(theme.statusCounts);
+                            const detailKey = `${project.projectId}:${theme.themeId}`;
+                            const isOpen = expanded.has(detailKey);
+                            return (
+                              <Fragment key={theme.themeId}>
+                                <tr className="pm-theme-row" data-theme-id={theme.themeId}>
+                                  <th scope="row" className="pm-theme-col pm-theme-col--name">
+                                    <button
+                                      type="button"
+                                      className="pm-theme-name"
+                                      onClick={() => onOpenTheme(project.projectId, theme.themeId)}
+                                    >
+                                      {theme.themeName}
+                                    </button>
+                                    <span className="pm-theme-meta">
+                                      {theme.featureCount === 0 ? 'No features yet' : featureCountPhrase(theme.featureCount)}
+                                    </span>
+                                    <ThemeDetailsToggle
+                                      projectId={project.projectId}
+                                      theme={theme}
+                                      open={isOpen}
+                                      onToggle={toggleTheme}
+                                    />
+                                  </th>
+
+                                  <td className="pm-theme-col pm-theme-col--weight">
+                                    {theme.strategyShare === null ? (
+                                      <span className="pm-theme-absent">Not set</span>
+                                    ) : (
+                                      <span className="pm-fig">{theme.strategyShare}%</span>
+                                    )}
+                                  </td>
+
+                                  <td className="pm-theme-col pm-theme-col--status">
+                                    {theme.featureCount === 0 ? (
+                                      <span className="pm-theme-status-empty">No features yet</span>
+                                    ) : (
+                                      <>
+                                        <span
+                                          className="pm-theme-distribution"
+                                          role="img"
+                                          aria-label={statusPhrase(theme.statusCounts)}
+                                        >
+                                          {buckets.map((bucket) => (
+                                            <span
+                                              key={bucket.descriptor.value}
+                                              className={`pm-theme-distribution__seg pm-theme-distribution__seg--${bucket.descriptor.modifier}`}
+                                              style={{ flexGrow: bucket.count }}
+                                            />
+                                          ))}
+                                        </span>
+                                        <span className="pm-theme-status-counts">
+                                          {buckets.map((bucket) => (
+                                            <span key={bucket.descriptor.value} className="pm-theme-status-count">
+                                              <span
+                                                className={`pm-theme-status-dot pm-theme-status-dot--${bucket.descriptor.modifier}`}
+                                                aria-hidden="true"
+                                              />
+                                              <span className="pm-fig">{bucket.count}</span> {bucket.descriptor.label}
+                                            </span>
+                                          ))}
+                                        </span>
+                                      </>
+                                    )}
+                                  </td>
+
+                                  <td className="pm-theme-col pm-theme-col--points">
+                                    {theme.points.total === 0 ? (
+                                      <span className="pm-theme-absent">No estimates</span>
+                                    ) : (
+                                      <span className="pm-theme-points" aria-label={pointsPhrase(theme.points)}>
+                                        <span className="pm-fig">{theme.points.done}</span>
+                                        <span className="pm-theme-points__of"> of </span>
+                                        <span className="pm-fig">{theme.points.total}</span>
+                                      </span>
+                                    )}
+                                  </td>
+
+                                  <td className="pm-theme-col pm-theme-col--timeline">
+                                    {domain ? (
+                                      <ThemeTimelineLane
+                                        domain={domain}
+                                        state={spanState}
+                                        todayIso={today}
+                                        themeName={theme.themeName}
+                                      />
+                                    ) : (
+                                      <span className="pm-theme-timeline-lane__state">
+                                        {spanState.kind === 'not_scheduled'
+                                          ? 'Not scheduled'
+                                          : spanState.kind === 'incomplete'
+                                            ? 'Dates incomplete'
+                                            : 'Invalid schedule'}
+                                      </span>
+                                    )}
+                                    {spanState.kind === 'scheduled' && domain && (
+                                      <button
+                                        type="button"
+                                        className="pm-theme-timeline-open"
+                                        aria-label={`Open the Gantt for ${project.projectName}`}
+                                        onClick={() => onOpenGantt(project.projectId)}
+                                      >
+                                        Open Gantt
+                                      </button>
+                                    )}
+                                  </td>
+
+                                  <td className="pm-theme-col pm-theme-col--risk">
+                                    <CoherenceChips chips={encodeCoherenceChips(theme.findingCounts)} />
+                                  </td>
+                                </tr>
+                                {theme.featureCount > 0 && (
+                                  <tr className="pm-theme-details-row" hidden={!isOpen}>
+                                    <td colSpan={SORT_COLUMNS.length}>
+                                      <ThemeDetailsPanel projectId={project.projectId} theme={theme} open={isOpen} />
+                                    </td>
+                                  </tr>
+                                )}
+                              </Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
                     </div>
 
-                    {project.themes.map((theme) => {
-                      const spanState = classifyTimelineSpan({
-                        spanStartDate: theme.spanStartDate,
-                        spanEndDate: theme.spanEndDate,
-                      });
-                      const buckets = deliveryBuckets(theme.statusCounts);
-                      const detailKey = `${project.projectId}:${theme.themeId}`;
-                      const isOpen = expanded.has(detailKey);
-                      return (
-                        <div key={theme.themeId} className="pm-theme-row" data-theme-id={theme.themeId}>
-                          <div className="pm-theme-col pm-theme-col--name">
-                            <span
-                              className="pm-theme-name"
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => onOpenTheme(project.projectId, theme.themeId)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  onOpenTheme(project.projectId, theme.themeId);
-                                }
-                              }}
-                            >
-                              {theme.themeName}
-                            </span>
-                            <span className="pm-theme-meta">
-                              {theme.featureCount === 0 ? 'No features yet' : featureCountPhrase(theme.featureCount)}
-                              {' · '}
-                              <CoherenceChips chips={encodeCoherenceChips(theme.findingCounts)} />
-                            </span>
-                            <ThemeDetailsToggle
-                              projectId={project.projectId}
-                              theme={theme}
-                              open={isOpen}
-                              onToggle={toggleTheme}
-                            />
-                          </div>
-
-                          <div className="pm-theme-col pm-theme-col--status">
-                            {theme.featureCount === 0 ? (
-                              <span className="pm-theme-status-empty">No features yet</span>
-                            ) : (
-                              <>
-                                <span
-                                  className="pm-theme-distribution"
-                                  role="img"
-                                  aria-label={statusPhrase(theme.statusCounts)}
-                                >
-                                  {buckets.map((bucket) => (
-                                    <span
-                                      key={bucket.descriptor.value}
-                                      className={`pm-theme-distribution__seg pm-theme-distribution__seg--${bucket.descriptor.modifier}`}
-                                      style={{ flexGrow: bucket.count }}
-                                    />
-                                  ))}
-                                </span>
-                                <span className="pm-theme-status-counts">
-                                  {buckets.map((bucket) => (
-                                    <span key={bucket.descriptor.value} className="pm-theme-status-count">
-                                      <span
-                                        className={`pm-theme-status-dot pm-theme-status-dot--${bucket.descriptor.modifier}`}
-                                        aria-hidden="true"
-                                      />
-                                      {bucket.count} {bucket.descriptor.label}
-                                    </span>
-                                  ))}
-                                </span>
-                              </>
-                            )}
-                          </div>
-
-                          <div className="pm-theme-col pm-theme-col--timeline">
-                            {domain ? (
-                              <ThemeTimelineLane
-                                domain={domain}
-                                state={spanState}
-                                todayIso={today}
-                                themeName={theme.themeName}
-                              />
-                            ) : (
-                              <span className="pm-theme-timeline-lane__state">
-                                {spanState.kind === 'not_scheduled'
-                                  ? 'Not scheduled'
-                                  : spanState.kind === 'incomplete'
-                                    ? 'Dates incomplete'
-                                    : 'Invalid schedule'}
-                              </span>
-                            )}
-                            {spanState.kind === 'scheduled' && domain && (
-                              <button
-                                type="button"
-                                className="pm-theme-timeline-open"
-                                aria-label={`Open the Gantt for ${project.projectName}`}
-                                onClick={() => onOpenGantt(project.projectId)}
-                              >
-                                Open Gantt
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-
                     {undated > 0 && (
-                      <div className="pm-theme-absence-note">
-                        <span>{undated} theme(s) not fully scheduled</span>
-                      </div>
+                      <p className="pm-theme-absence-note">
+                        {undated} theme(s) not fully scheduled
+                      </p>
                     )}
                     {invalidCount > 0 && (
-                      <div className="pm-theme-absence-note">
-                        <span>{invalidCount} theme(s) with an invalid schedule</span>
-                      </div>
+                      <p className="pm-theme-absence-note">
+                        {invalidCount} theme(s) with an invalid schedule
+                      </p>
                     )}
                     {!hasScheduledTheme && (
-                      <div className="pm-theme-absence-note">
-                        <span>No theme in this project has a complete scheduled span.</span>
-                      </div>
+                      <p className="pm-theme-absence-note">
+                        No theme in this project has a complete scheduled span.
+                      </p>
                     )}
-
-                    {project.themes
-                      .filter((theme) => theme.featureCount > 0)
-                      .map((theme) => (
-                        <ThemeDetailsPanel
-                          key={theme.themeId}
-                          projectId={project.projectId}
-                          theme={theme}
-                          open={expanded.has(`${project.projectId}:${theme.themeId}`)}
-                        />
-                      ))}
-                  </div>
+                  </>
                 ) : (
                   <div className="pm-project-card-empty">
                     <span className="pm-absence-text">No themes yet.</span>

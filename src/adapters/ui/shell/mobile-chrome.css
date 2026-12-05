@@ -1,0 +1,231 @@
+/**
+ * Mobile chrome CSS — compact header + navigation drawer.
+ *
+ * Mirrors `PHONE_BREAKPOINT_PX` in src/adapters/ui/shell/responsive.ts:
+ * `@media (max-width: 767px)` is the phone side of that single breakpoint.
+ *
+ * Meridian tokens only. Depth is tonal, never cast: no box-shadow. Motion is
+ * token-only hover and press feedback (docs/UX-CONTRACT.md §8, amended).
+ */
+
+/* ── Compact header ───────────────────────────────────────────────── */
+
+.pm-mobile-header {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background-color: var(--pm-surface);
+  border-bottom: 1px solid var(--pm-border);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  /* Block size of the whole compact header (48px bar + 44px view row + its 8px
+     bottom padding + the notch inset). Fixed overlays that must clear it — the
+     collaboration layer's sync/notice stack, which is otherwise pinned to the
+     viewport top and covers the Menu button — read this instead of guessing. */
+  --pm-mobile-header-block-size: calc(100px + env(safe-area-inset-top, 0px));
+}
+
+.pm-mobile-header__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--pm-space-3);
+  min-height: 48px;
+  padding: 0 var(--pm-space-5) 0 var(--pm-space-3);
+}
+
+.pm-mobile-header__menu {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--pm-radius-md);
+  background: transparent;
+  color: var(--pm-text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+
+.pm-mobile-header__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pm-text-primary);
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-card-title-size);
+  font-weight: 600;
+}
+
+/* The view switcher is a labelled segmented control. It scrolls sideways
+   only if four view names cannot fit (320px), never wrapping into content. */
+.pm-mobile-header__views {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  margin: 0 var(--pm-space-4) var(--pm-space-2);
+  padding: 2px;
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-lg);
+  background-color: var(--pm-elevated);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pm-mobile-header__views::-webkit-scrollbar {
+  display: none;
+}
+
+.pm-mobile-header__view {
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 0 var(--pm-space-3);
+  margin: 0;
+  border: 0;
+  border-radius: var(--pm-radius-md);
+  background: transparent;
+  color: var(--pm-text-secondary);
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-control-size);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--pm-motion-fast) var(--pm-ease-out), color var(--pm-motion-fast) var(--pm-ease-out);
+}
+
+/* Active entry: the same tint SideNav uses, no stripe, no filled accent. */
+.pm-mobile-header__view[aria-current='page'] {
+  background-color: var(--pm-accent-soft);
+  color: var(--pm-accent-ink);
+}
+
+/* ── Navigation drawer ───────────────────────────────────────────── */
+
+.pm-nav-drawer-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+}
+
+.pm-nav-drawer__scrim {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background-color: color-mix(in srgb, var(--pm-canvas) 72%, transparent);
+  cursor: pointer;
+}
+
+.pm-nav-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(86vw, 320px);
+  height: 100%;
+  max-height: var(--pm-vv-height, 100%);
+  background-color: var(--pm-surface);
+  border-right: 1px solid var(--pm-border);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  overflow: hidden;
+}
+
+.pm-nav-drawer__head {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding: var(--pm-space-3) var(--pm-space-3) 0;
+}
+
+.pm-nav-drawer__close {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-md);
+  background: transparent;
+  color: var(--pm-text-primary);
+  cursor: pointer;
+}
+
+
+/* The drawer body owns the only vertical scroll inside the drawer. */
+.pm-nav-drawer__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The hosted navigation fills the drawer: it must not reserve its own
+   desktop width or scroll region. */
+.pm-nav-drawer__body .pm-side-nav {
+  width: 100%;
+  height: auto;
+  min-height: 100%;
+  border-right: 0;
+  overflow: visible;
+}
+
+.pm-nav-drawer__body .pm-side-nav__collapse-btn,
+.pm-nav-drawer__body .pm-side-nav__item-hint {
+  display: none;
+}
+
+/* Touch targets: rows in the drawer grow to 44px. */
+.pm-nav-drawer__body .pm-side-nav__item,
+.pm-nav-drawer__body .pm-side-nav__project,
+.pm-nav-drawer__body .pm-side-nav__action {
+  height: 44px;
+}
+
+/* ── Phone shell geometry ─────────────────────────────────────────── */
+
+@media (max-width: 767px) {
+  /* One column: compact header, then the active scope, then the storage
+     strip. The scope keeps the single primary vertical scroll region. */
+  .pm-shell-body {
+    flex-direction: column;
+  }
+
+  .pm-shell-body > * {
+    min-width: 0;
+  }
+
+  /* Dynamic viewport height with a static fallback, plus the notch insets.
+     A phone browser's collapsing URL bar otherwise clips the status strip
+     and the last outline row. */
+  .pm-shell-frame {
+    height: 100vh;
+    height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* The storage strip stays in flow (UAT #10) but must not steal height. */
+  .pm-shell-status-meta {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: var(--pm-space-1) var(--pm-space-3);
+    padding: var(--pm-space-1) var(--pm-space-4);
+  }
+
+  .pm-shell-status-meta .pm-shell-boot,
+  .pm-shell-status-meta .pm-shell-capabilities {
+    display: none;
+  }
+}

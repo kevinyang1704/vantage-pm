@@ -92,11 +92,29 @@ describe('Dark mode — text contrast (≥ 4.5:1)', () => {
   // Filled accent surfaces carrying white text (primary buttons, badges).
   // This pair was never pinned: white on `accent` (#4179FF) is 3.89:1 and
   // its lighter hover 3.52:1, so those fills use `accent-strong`.
-  it('text-on-focus on accent-strong (filled accent with text)', () => {
-    expect(c('text-on-focus', 'accent-strong')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  it('on-accent on accent-strong (dark ink on the lighter dark-mode primary)', () => {
+    expect(c('on-accent', 'accent-strong')).toBeGreaterThanOrEqual(TEXT_FLOOR);
   });
-  it('text-on-focus on accent-strong-hover', () => {
-    expect(c('text-on-focus', 'accent-strong-hover')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  it('on-accent on accent-strong-hover', () => {
+    expect(c('on-accent', 'accent-strong-hover')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('accent-ink on accent-soft (active nav, links on tint)', () => {
+    expect(c('accent-ink', 'accent-soft')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('accent (as text) on surface and elevated', () => {
+    expect(c('accent', 'surface')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    expect(c('accent', 'elevated')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('selection-ink on selection-bg', () => {
+    expect(c('selection-ink', 'selection-bg')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('warn (blocked) on surface and on warn tint', () => {
+    expect(c('warn', 'surface')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    expect(c('warn', 'status-blocked-bg')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('danger on surface and on danger-bg', () => {
+    expect(c('danger', 'surface')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    expect(c('danger', 'danger-bg')).toBeGreaterThanOrEqual(TEXT_FLOOR);
   });
   it('accent-hover on accent-soft', () => {
     expect(c('accent-hover', 'accent-soft')).toBeGreaterThanOrEqual(TEXT_FLOOR);
@@ -156,17 +174,42 @@ describe('Light mode — text contrast (≥ 4.5:1)', () => {
   it('text-muted-light on elevated-light', () => {
     expect(c('text-muted-light', 'elevated-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
   });
+  it('text-on-focus-light on focus-bg-light (focused control text)', () => {
+    expect(c('text-on-focus-light', 'focus-bg-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
   it('text-primary-light on focus-bg-light', () => {
     expect(c('text-primary-light', 'focus-bg-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
   });
   it('accent-light on canvas-light', () => {
     expect(c('accent-light', 'canvas-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
   });
-  it('text-on-focus-light on accent-strong-light (filled accent with text)', () => {
-    expect(c('text-on-focus-light', 'accent-strong-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  it('on-accent-light on accent-strong-light (filled accent with text)', () => {
+    expect(c('on-accent-light', 'accent-strong-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
   });
-  it('text-on-focus-light on accent-strong-hover-light', () => {
-    expect(c('text-on-focus-light', 'accent-strong-hover-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  it('on-accent-light on accent-strong-hover-light', () => {
+    expect(c('on-accent-light', 'accent-strong-hover-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('accent-ink-light on accent-soft-light (active nav, links on tint)', () => {
+    expect(c('accent-ink-light', 'accent-soft-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('accent-light (as text) on surface, elevated and focus tint', () => {
+    expect(c('accent-light', 'surface-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    expect(c('accent-light', 'elevated-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    expect(c('accent-light', 'focus-bg-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('selection-ink-light on selection-bg-light', () => {
+    expect(c('selection-ink-light', 'selection-bg-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('warn-light (blocked) on surface-light and on its tint', () => {
+    expect(c('warn-light', 'surface-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    expect(c('warn-light', 'status-blocked-bg-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('danger-light on surface-light and on danger-bg-light', () => {
+    expect(c('danger-light', 'surface-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    expect(c('danger-light', 'danger-bg-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
+  });
+  it('text-muted-light on focus-bg-light (meta on a selected row)', () => {
+    expect(c('text-muted-light', 'focus-bg-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
   });
   it('accent-hover-light on accent-soft-light', () => {
     expect(c('accent-hover-light', 'accent-soft-light')).toBeGreaterThanOrEqual(TEXT_FLOOR);
@@ -357,18 +400,15 @@ describe('Workstream ramp — hue on canvas (≥ 3:1)', () => {
 describe('Workstream ramp — label ink on fill (≥ 4.5:1)', () => {
   const TEXT_FLOOR = 4.5;
 
-  // Slot 1 is the accent; its white label mirrors the un-coded accent bar,
-  // which the codebase already ships below the text floor (11px/500 label,
-  // name repeated in the hierarchy column). Not asserted here, same as the
-  // existing accent bar.
-  for (let n = 2; n <= 6; n++) {
+  // Every dark-mode fill, slot 1 (the accent) included, takes near-black ink.
+  for (let n = 1; n <= 6; n++) {
     it(`workstream-ink on workstream-${n} (dark)`, () => {
       expect(c('workstream-ink', `workstream-${n}`)).toBeGreaterThanOrEqual(TEXT_FLOOR);
     });
   }
   for (let n = 1; n <= 6; n++) {
-    it(`text-on-focus on workstream-${n}-light`, () => {
-      expect(c('text-on-focus-light', `workstream-${n}-light`)).toBeGreaterThanOrEqual(TEXT_FLOOR);
+    it(`on-accent-light on workstream-${n}-light`, () => {
+      expect(c('on-accent-light', `workstream-${n}-light`)).toBeGreaterThanOrEqual(TEXT_FLOOR);
     });
   }
 });
@@ -394,19 +434,48 @@ describe('Named exemptions', () => {
   });
 });
 
-// ── warning/danger bound by reference ─────────────────────────────────────
+// ── One warning colour ────────────────────────────────────────────────────
+// Amber is the single warning colour and marks blocked work. The legacy
+// `warning` name is bound to it; red `danger` is a separate hue kept for
+// destructive actions and never doubles as a status.
 
-describe('warning/danger bound by reference', () => {
-  it('warning equals flag-orphan', () => {
-    expect(colors['warning']).toBe(colors['flag-orphan']);
+describe('one warning colour, bound by reference', () => {
+  it('warning equals warn, and blocked status shares it', () => {
+    expect(colors['warning']).toBe(colors['warn']);
+    expect(colors['status-blocked']).toBe(colors['warn']);
+    expect(colors['flag-seq']).toBe(colors['warn']);
   });
-  it('danger equals flag-seq', () => {
-    expect(colors['danger']).toBe(colors['flag-seq']);
+  it('warning-light equals warn-light, and the sequencing flag shares it', () => {
+    expect(colors['warning-light']).toBe(colors['warn-light']);
+    expect(colors['flag-seq-light']).toBe(colors['warn-light']);
   });
-  it('warning-light equals flag-orphan-light', () => {
-    expect(colors['warning-light']).toBe(colors['flag-orphan-light']);
+  it('danger is not the warning colour', () => {
+    expect(colors['danger']).not.toBe(colors['warn']);
+    expect(colors['danger-light']).not.toBe(colors['warn-light']);
   });
-  it('danger-light equals flag-seq-light', () => {
-    expect(colors['danger-light']).toBe(colors['flag-seq-light']);
-  });
+});
+
+// ── Status ramp: lightness, not just hue ──────────────────────────────────
+// Delivered, in progress, not started and blocked must differ in lightness
+// so they read without colour vision. Each fill also clears 3:1 as a mark.
+
+function oklchLightness(value: string): number {
+  const m = /^oklch\(\s*([\d.]+)%/.exec(value);
+  if (!m) throw new Error(`Status token is not oklch: ${value}`);
+  return Number(m[1]);
+}
+
+describe('Status ramp', () => {
+  const STATUSES = ['status-delivered', 'status-progress', 'status-idle', 'status-blocked'];
+  for (const suffix of ['', '-light']) {
+    it(`status fills differ by at least 8 lightness points${suffix || ' (dark)'}`, () => {
+      const ls = STATUSES.map((k) => oklchLightness(colors[k + suffix])).sort((a, b) => a - b);
+      for (let i = 1; i < ls.length; i++) expect(ls[i] - ls[i - 1]).toBeGreaterThanOrEqual(8);
+    });
+    for (const k of ['status-delivered', 'status-progress', 'status-blocked']) {
+      it(`${k}${suffix} clears 3:1 on surface${suffix}`, () => {
+        expect(c(k + suffix, 'surface' + suffix)).toBeGreaterThanOrEqual(3.0);
+      });
+    }
+  }
 });

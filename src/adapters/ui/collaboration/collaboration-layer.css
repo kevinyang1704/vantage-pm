@@ -63,3 +63,29 @@ body[data-pm-view-only] [data-pm-view-only] {
   cursor: not-allowed;
   opacity: 0.72;
 }
+
+/* ── Phone: clear the compact header ──────────────────────────────────
+   The layer is pinned to the viewport's top-right corner, which at phone
+   widths is exactly where the header's Menu button sits — the sync glyph
+   intercepted its pointer events, so the drawer could not be opened on a
+   shared project. Below the breakpoint the stack starts under the header and
+   spans the content width instead. Panels and the drawer paint above it, so a
+   panel never has a pill floating over its footer. */
+@media (max-width: 767px) {
+  .pm-collaboration-layer {
+    inset-block-start: var(--pm-mobile-header-block-size, 100px);
+    inset-inline: 0;
+    padding-left: calc(var(--pm-space-3) + env(safe-area-inset-left, 0px));
+    padding-right: calc(var(--pm-space-3) + env(safe-area-inset-right, 0px));
+  }
+
+  .pm-collaboration-layer__notice {
+    max-width: none;
+  }
+
+  /* Phone: the same notice rendered in flow by the shell, under the header. */
+  .pm-collaboration-layer__notice--inline {
+    margin: var(--pm-space-2) 12px 0;
+    max-width: none;
+  }
+}

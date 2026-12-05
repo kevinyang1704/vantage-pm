@@ -84,7 +84,7 @@
 .pm-share-dialog__button {
   border: 1px solid var(--pm-accent-strong);
   background: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   border-radius: var(--pm-radius-md);
   padding: var(--pm-space-2) var(--pm-space-3);
   font-family: var(--pm-font-control-family);
@@ -189,7 +189,149 @@
 
 /* AC 27.4-4: a visible warning while join approval is off. */
 .pm-share-dialog__warning {
-  color: var(--pm-warning);
-  border-inline-start: 3px solid var(--pm-warning);
-  padding-inline-start: var(--pm-space-2);
+  color: var(--pm-text-primary);
+  background: var(--pm-elevated);
+  border: 1px solid var(--pm-border-strong);
+  border-radius: var(--pm-radius-sm);
+  padding: var(--pm-space-2) var(--pm-space-3);
 }
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. All four
+   collaboration dialogs (share, first-share, join, member) share
+   `.pm-share-dialog__inner` and opt into the contract in ../phone-panel.css:
+   the panel fills the screen, its header and footer pin, and only the
+   regions between them scroll. Desktop keeps the centred 640px dialog. */
+@media (max-width: 767px) {
+  /* The layer no longer centres a card with a gutter: the panel is the
+     surface. Its own height comes from `--pm-vv-height` so the footer stays
+     above the on-screen keyboard. */
+  .pm-share-dialog {
+    padding: 0;
+    align-items: stretch;
+    background-color: color-mix(in srgb, var(--pm-canvas) 90%, transparent);
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel {
+    width: 100% !important;
+    max-width: 100% !important;
+    /* The panel itself is the single scroll region here: the header and the
+       footer pin against it, so no extra body wrapper is needed. */
+    height: var(--pm-vv-height, 100%);
+    max-height: var(--pm-vv-height, 100%) !important;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: 0;
+    padding: var(--pm-space-3) max(var(--pm-space-5), env(safe-area-inset-right, 0px))
+      var(--pm-space-3) max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+    background-color: var(--pm-surface);
+    border-bottom: 1px solid var(--pm-border);
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__title {
+    font-size: var(--pm-font-panel-title-size);
+    overflow-wrap: anywhere;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__region {
+    margin: 0;
+    padding: var(--pm-space-4) max(var(--pm-space-5), env(safe-area-inset-right, 0px))
+      var(--pm-space-4) max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+    border-bottom: 1px solid var(--pm-border);
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__region:last-of-type {
+    border-bottom: 0;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    margin: 0;
+  }
+
+  /* Invite-link rows become field-over-actions: a link plus three buttons in
+     one line leaves the URL unreadable at 320px. */
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__link-row {
+    flex-wrap: wrap;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__link {
+    /* 16px stops iOS Safari zooming the page when the field is focused. */
+    font-size: 1rem;
+    min-height: 44px;
+    flex: 1 1 100%;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__row {
+    flex-wrap: wrap;
+    gap: var(--pm-space-2);
+    padding: var(--pm-space-2) 0;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__who {
+    flex: 1 1 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__actions {
+    display: flex;
+    gap: var(--pm-space-2);
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__close,
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__button {
+    min-height: 44px;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__footer .pm-share-dialog__button {
+    width: 100%;
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__footer .pm-share-dialog__hint {
+    font-size: var(--pm-font-body-size);
+  }
+
+  /* The shared contract stacks every label inside a phone panel; these two
+     are inline checkbox captions and stay on one line. */
+  .pm-share-dialog__inner.pm-phone-panel label.pm-share-dialog__meta {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--pm-space-2);
+  }
+
+  .pm-share-dialog__inner.pm-phone-panel .pm-share-dialog__meta {
+    min-height: 24px;
+    overflow-wrap: anywhere;
+  }
+
+  /* Status lines that sit directly in the panel (member and join states) need
+     the gutter the regions bring with them. */
+  .pm-share-dialog__inner.pm-phone-panel > .pm-share-dialog__meta {
+    margin: var(--pm-space-3) 0 0;
+    padding: 0 max(var(--pm-space-5), env(safe-area-inset-right, 0px)) 0
+      max(var(--pm-space-5), env(safe-area-inset-left, 0px));
+  }
+}
+

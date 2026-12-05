@@ -32,6 +32,18 @@ export interface WorkspaceStatusCounts {
  * existing read-path status; nothing is inferred from completed flags or
  * parent status (AC 24.1-1).
  */
+/**
+ * Story-point rollup over a set of Features (Impeccable facelift overview).
+ * Derived on read, never stored. `done` counts a delivered Feature's full
+ * estimate and an in-progress Feature's recorded done points (the same rule
+ * forecast-remaining uses); `unestimated` counts Features with no estimate.
+ */
+export interface WorkspacePoints {
+  readonly done: number;
+  readonly total: number;
+  readonly unestimated: number;
+}
+
 export interface WorkspaceFeatureRow {
   readonly featureId: string;
   readonly title: string;
@@ -57,6 +69,7 @@ export interface WorkspaceThemeRow {
   }>;
   /** Feature delivery-status buckets for this theme's attributed Features. */
   readonly statusCounts: WorkspaceStatusCounts;
+  readonly points: WorkspacePoints;
   /**
    * This theme's Features, pre-order (containment/document order), each once.
    * Bounded presentation data for the expandable read-only details.
@@ -73,6 +86,7 @@ export interface WorkspaceProjectRow {
   readonly featureCount: number;
   /** Project-wide Feature status buckets, including unattributed Features. */
   readonly statusCounts: WorkspaceStatusCounts;
+  readonly points: WorkspacePoints;
   /**
    * Features whose nearest Theme ancestor is null. Non-zero only when project
    * totals exceed the sum of the displayed theme buckets (AC 24.1-2).

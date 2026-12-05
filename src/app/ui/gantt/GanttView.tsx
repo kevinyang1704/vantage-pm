@@ -31,6 +31,7 @@ import {
   GANTT_HIERARCHY_MAX_WIDTH,
   GANTT_HIERARCHY_WIDTH_STEP,
 } from '../../../application/gantt/gantt-hierarchy-width';
+import { useShellMode } from '../../../adapters/ui/shell/responsive';
 import './GanttView.css';
 
 export interface GanttViewProps {
@@ -87,6 +88,10 @@ export function GanttView({
   onSetExplicitOverride,
   onViewStateChange,
 }: GanttViewProps): React.JSX.Element {
+  // The one phone/desktop breakpoint (src/adapters/ui/shell/responsive.ts).
+  // Only activation behaviour below reads it: the pinned column's compact width
+  // and every other phone rule live in the stylesheets.
+  const shellMode = useShellMode();
   const [editingRow, setEditingRow] = useState<GanttRow | null>(null);
   const [localGranularity, setLocalGranularity] = useState<GanttGranularity | null>(granularity ?? null);
   const [localDateWindowStart, setLocalDateWindowStart] = useState<string | null>(dateWindowStart ?? null);
@@ -408,14 +413,14 @@ export function GanttView({
             <path d="M 1 8 H 29" fill="none" stroke="var(--pm-border-strong)" strokeWidth="1.5" />
             <path d="M 28 4 L 35 8 L 28 12 Z" fill="var(--pm-border-strong)" />
           </svg>
-          <span><strong>Dependency</strong> — arrow points to the item it unlocks</span>
+          <span><strong>Dependency:</strong> the arrow points to the item it unlocks</span>
         </span>
         <span className="pm-gantt-legend__item">
           <svg width="36" height="16" viewBox="0 0 36 16" aria-hidden="true">
             <path d="M 1 8 H 29" fill="none" stroke="var(--pm-flag-seq)" strokeWidth="2" strokeDasharray="4 2" />
             <path d="M 28 4 L 35 8 L 28 12 Z" fill="var(--pm-flag-seq)" />
           </svg>
-          <span><strong>Schedule conflict</strong> — dependent item starts before its prerequisite finishes</span>
+          <span><strong>Schedule conflict:</strong> a dependent item starts before its prerequisite finishes</span>
         </span>
       </div>
 
@@ -479,6 +484,14 @@ export function GanttView({
           focusedNodeId={focusedNodeId}
           scrollRef={canvasScrollRef}
           onSelectNode={onSelectNode}
+          onActivateRow={(row, activation) => {
+            onSelectNode(row.nodeId);
+            // A task tap must open its details: one tap on the bar, no second
+            // tap hunting for the label. A phone-width click counts too, so the
+            // behaviour holds on a desktop browser narrowed to a phone. On the
+            // desktop shell a *mouse* click keeps its existing select-only path.
+            if (shellMode === 'phone' || activation === 'tap') setEditingRow(row);
+          }}
           onCommitSchedule={onCommitSchedule}
           onSetExplicitOverride={onSetExplicitOverride}
         />

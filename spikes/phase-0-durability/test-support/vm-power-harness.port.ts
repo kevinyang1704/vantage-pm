@@ -11,6 +11,7 @@
 // createRepositoryWorkerTestPort() — it intentionally throws REAL_BROWSER_SQLITE_WORKER_REQUIRED
 // to enforce that browser-backed SQLite is the only authority", AGENTS.md), this port
 // intentionally throws rather than faking a result. See
+// the Gate B physical and VM runbook for the exact manual
 // procedure a future session with real VM/hardware access must follow instead.
 export type VmPowerCaseKind = 'VM_POWER_LOSS' | 'PHYSICAL_POWER_INTERRUPTION';
 

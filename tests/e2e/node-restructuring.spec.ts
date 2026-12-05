@@ -134,7 +134,7 @@ test.describe('Story 2.4 / Task 06: Direct-Manipulation Drag Reorder & Reparenti
   ) {
     await row.locator('.pm-outline-row__type-tag').click();
     await row.locator('.pm-outline-row__type-option', { hasText: typeName }).click();
-    await expect(row.locator('.pm-outline-row__type-tag')).toHaveText(typeName.toUpperCase());
+    await expect(row.locator('.pm-outline-row__type-tag')).toHaveText(typeName);
   }
 
   for (const ratio of [0.2, 0.9]) {

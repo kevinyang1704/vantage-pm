@@ -35,6 +35,8 @@ async function setupThreeFeaturesAndOpenForecast(page: import('@playwright/test'
   await page.goto(PRODUCT_APP_URL);
   await expect(page.getByText('Storage Available')).toBeVisible({ timeout: 30_000 });
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+  // The new project becomes current asynchronously; wait for it before opening a view.
+  await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
   const outlineNav = page.locator('.pm-side-nav__item[aria-label="Outline"]');
   await outlineNav.waitFor({ state: 'visible', timeout: 30_000 });
   await outlineNav.click();
@@ -49,8 +51,8 @@ async function setupThreeFeaturesAndOpenForecast(page: import('@playwright/test'
   const firstInput = page.locator('input.pm-outline-row__title-input').first();
   await firstInput.fill('Feature Alpha');
   await waitForProjectRevisionAdvance(page, () => firstInput.blur());
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Feature', exact: true }).click());
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click());
 
   // Feature Beta (row 2)
   await firstInput.focus();
@@ -60,7 +62,7 @@ async function setupThreeFeaturesAndOpenForecast(page: import('@playwright/test'
   await row2Input.fill('Feature Beta');
   await waitForProjectRevisionAdvance(page, () => row2Input.blur());
   // A new sibling takes the previous row's type.
-  await expect(row2.getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await expect(row2.getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
 
   // Feature Gamma (row 3)
   await row2Input.focus();
@@ -70,7 +72,7 @@ async function setupThreeFeaturesAndOpenForecast(page: import('@playwright/test'
   await row3Input.fill('Feature Gamma');
   await waitForProjectRevisionAdvance(page, () => row3Input.blur());
   // A new sibling takes the previous row's type.
-  await expect(row3.getByRole('button', { name: 'FEATURE', exact: true })).toBeVisible();
+  await expect(row3.getByRole('button', { name: 'Feature', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
 }
@@ -273,7 +275,7 @@ test('groups contiguous features for parallel execution with equal capacity shar
   // Parallel group container rendered with the authoritative bucket header.
   const groupContainer = page.locator('.pm-forecast__group');
   await expect(groupContainer).toBeVisible();
-  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('⣿ BUCKET A · 2 ITEMS · EQUAL CAPACITY SHARE');
+  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('Bucket A · 2 items · Equal capacity share');
   await expect(page.locator('.pm-forecast__group-explanation')).toContainText('progress concurrently');
   await expect(page.locator('.pm-forecast__row', { hasText: 'Feature Alpha' })).toBeFocused();
 
@@ -336,7 +338,7 @@ test('snaps a bucket-splitting drop to the exterior boundary, keeping the bucket
 
   // The bucket is intact (the group badge still shows both members) and the
   // whole-set completion is unchanged. Gamma snapped above the bucket.
-  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('⣿ BUCKET A · 2 ITEMS · EQUAL CAPACITY SHARE');
+  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('Bucket A · 2 items · Equal capacity share');
   await expect(page.locator('.pm-forecast__completion-value')).toHaveText('Sprint 17');
   await expect(page.getByRole('spinbutton', { name: 'Points for Feature Alpha' })).toHaveValue('10');
   await expect(page.getByRole('spinbutton', { name: 'Points for Feature Beta' })).toHaveValue('20');
@@ -380,7 +382,7 @@ test('drags a bucket header as a contiguous block (AC 21.3-5, AC 21.5-6)', async
   // Gamma is first; the bucket (both members) follows contiguously.
   await expect(page.locator('.pm-forecast__row').first()).toContainText('Feature Gamma');
   await expect(page.locator('.pm-forecast__group')).toBeVisible();
-  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('⣿ BUCKET A · 2 ITEMS · EQUAL CAPACITY SHARE');
+  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('Bucket A · 2 items · Equal capacity share');
   await expect(page.locator('.pm-forecast__completion-value')).toHaveText('Sprint 17');
 });
 
@@ -604,7 +606,7 @@ test('atomically removes a grouped feature and dissolves the bucket, restoring b
   await page.getByLabel('Select Feature Beta for parallel group').click();
   await page.getByRole('button', { name: 'Create parallel group' }).click();
   await expect(page.locator('.pm-forecast__group')).toBeVisible();
-  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('⣿ BUCKET A · 2 ITEMS · EQUAL CAPACITY SHARE');
+  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('Bucket A · 2 items · Equal capacity share');
 
   // Remove Feature Alpha via the ✕ control (UX-DR9).
   await page.getByRole('button', { name: 'Remove Feature Alpha from the priority list' }).click();
@@ -617,7 +619,7 @@ test('atomically removes a grouped feature and dissolves the bucket, restoring b
 
   // Both Feature Alpha and the parallel group are atomically restored!
   await expect(page.locator('.pm-forecast__group')).toBeVisible();
-  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('⣿ BUCKET A · 2 ITEMS · EQUAL CAPACITY SHARE');
+  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('Bucket A · 2 items · Equal capacity share');
 });
 
 test('groups and ungroups using keyboard shortcuts G and U (AC 19.4)', async ({ page }) => {
@@ -670,7 +672,7 @@ test('persists delivery sequence and parallel groups across reload (AC 19.5)', a
 
   // Parallel group is preserved across reload
   await expect(page.locator('.pm-forecast__group')).toBeVisible();
-  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('⣿ BUCKET A · 2 ITEMS · EQUAL CAPACITY SHARE');
+  await expect(page.locator('.pm-forecast__group-badge')).toHaveText('Bucket A · 2 items · Equal capacity share');
 
   // Feature Beta is still first
   await expect(page.locator('.pm-forecast__row').first()).toContainText('Feature Beta');

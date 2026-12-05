@@ -1,0 +1,121 @@
+/**
+ * Shared phone rules for the authoring shell.
+ *
+ * Mirrors `PHONE_BREAKPOINT_PX` in ./responsive.ts: `@media (max-width:
+ * 767px)` is the phone side of that one breakpoint. Rules that belong to a
+ * single view live with that view's stylesheet; only chrome shared by every
+ * view belongs here (docs/MOBILE-BROWSER-IMPLEMENTATION-PLAN.md, step 5).
+ *
+ * Starting values from the plan: 12px horizontal gutters and 44 x 44 CSS pixel
+ * primary touch targets.
+ *
+ * Meridian tokens only. No box-shadow, no transitions, no animations.
+ */
+
+/* Coarse pointers get the 44px floor even on wide screens: a touch laptop is
+   still a touch device, and the floor never shrinks a control that is
+   already larger. */
+@media (pointer: coarse) {
+  .pm-touch-target {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 767px) {
+  /* ── Toolbar: view identity is in the compact header ───────────────
+     What remains here is the breadcrumb and the view-scoped theme chips.
+     The row scrolls horizontally rather than wrapping into the content, so
+     the primary scroll region below stays the only vertical scroller. */
+  .pm-toolbar {
+    height: auto;
+    min-height: 44px;
+    padding: 0 12px;
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+    gap: var(--pm-space-3);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .pm-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* The compact header already names the active view; repeating it here
+     costs a row of usable width on a 320px screen. */
+  .pm-toolbar-view-title {
+    display: none;
+  }
+
+  .pm-toolbar-location {
+    flex-shrink: 0;
+    max-width: 60vw;
+  }
+
+  /* Single-line toolbar: the breadcrumb and the theme-chip row scroll or
+     shrink horizontally instead of wrapping into the content area, so the
+     toolbar keeps one 44px row on a phone. */
+  .pm-toolbar > * {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .pm-toolbar .pm-breadcrumb,
+  .pm-toolbar .pm-breadcrumb__list,
+  .pm-toolbar .pm-theme-chip-row {
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .pm-toolbar .pm-breadcrumb__list::-webkit-scrollbar,
+  .pm-toolbar .pm-theme-chip-row::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pm-toolbar .pm-breadcrumb__item,
+  .pm-toolbar .pm-breadcrumb__button,
+  .pm-toolbar .pm-breadcrumb__current,
+  .pm-toolbar .pm-breadcrumb__separator {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  /* ── Status line ──────────────────────────────────────────────────── */
+  .pm-status-line {
+    height: auto;
+    min-height: 24px;
+    padding: 2px 12px;
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+    font-size: var(--pm-font-section-label-size);
+    white-space: normal;
+  }
+
+  /* ── Banners and notices sit inside the gutter, not against it ───── */
+  .pm-compatibility-gate-banner {
+    margin: 12px;
+    padding: 12px;
+  }
+
+  /* ── Primary touch targets ───────────────────────────────────────── */
+  .pm-touch-target {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* Nothing in the shell may exceed the viewport width; each view clips or
+     scrolls its own content instead (Visual Tree and Gantt scroll inside
+     their own regions). */
+  .pm-shell-frame,
+  .pm-shell-body,
+  .pm-app-frame {
+    max-width: 100vw;
+    overflow-x: hidden;
+  }
+}

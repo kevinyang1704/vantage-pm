@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- viewport-fit=cover lets the phone shell honour the notch/home-bar
+       safe-area insets (src/adapters/ui/shell/responsive.css). Browser zoom
+       stays available: no maximum-scale and no user-scalable=no. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; img-src 'self' data: blob:; font-src 'self';"
@@ -10,7 +13,9 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <meta name="theme-color" content="#0A0C10" />
+  <meta name="theme-color" content="#0D0F15" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#F9FAFC" media="(prefers-color-scheme: light)" />
+  <meta name="description" content="Vantage links strategy to delivery: vision, themes and features, with roadmaps, Gantt, forecasts and sprint plans. Local-first." />
   <title>Vantage</title>
   <link rel="stylesheet" href="/src/adapters/ui/theme/meridian.generated.css" />
   <style>

@@ -9,6 +9,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { ProjectRole } from '../../../domain/collaboration/share-lifecycle';
+import { focusableWithin, useShellMode } from '../shell/responsive';
 import { CopyButton } from './copy-button';
 import './share-dialog.css';
 
@@ -58,9 +59,50 @@ export interface ShareDialogProps {
 
 export function ShareDialog(props: ShareDialogProps): React.ReactElement {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Below 768px the dialog is a full-width panel covering the app, so Tab
+  // stays inside it. Desktop keeps its current (non-trapping) behaviour.
+  const isPhonePanel = useShellMode() === 'phone';
+
   useEffect(() => {
+    // Remember the control that opened the dialog so closing returns focus to
+    // it, then land on the close action (the dialog's first control).
+    const trigger = document.activeElement;
+    const previous = trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
     closeRef.current?.focus();
+    return () => {
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
   }, []);
+
+  useEffect(() => {
+    if (!isPhonePanel) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab' || event.defaultPrevented) return;
+      const panel = panelRef.current;
+      const focusable = focusableWithin(panel);
+      if (!panel || focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!(active instanceof Node) || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPhonePanel]);
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
     if (e.key === 'Escape') {
@@ -77,8 +119,8 @@ export function ShareDialog(props: ShareDialogProps): React.ReactElement {
       aria-labelledby="pm-share-dialog-title"
       onKeyDown={onKeyDown}
     >
-      <div className="pm-share-dialog__inner">
-        <div className="pm-share-dialog__header">
+      <div ref={panelRef} className="pm-share-dialog__inner pm-phone-panel">
+        <div className="pm-share-dialog__header pm-phone-panel__header">
           <h2 id="pm-share-dialog-title" className="pm-share-dialog__title">
             Share “{props.projectName}”
           </h2>
@@ -175,7 +217,7 @@ export function ShareDialog(props: ShareDialogProps): React.ReactElement {
           </ul>
         </section>
 
-        <div className="pm-share-dialog__footer">
+        <div className="pm-share-dialog__footer pm-phone-panel__footer">
           <button type="button" className="pm-share-dialog__button pm-share-dialog__button--danger" onClick={props.onStopSharing}>
             Stop sharing
           </button>

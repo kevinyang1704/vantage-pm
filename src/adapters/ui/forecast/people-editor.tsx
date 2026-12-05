@@ -121,6 +121,11 @@ export function PeopleEditor({
   triggerRef,
 }: PeopleEditorProps): React.ReactElement | null {
   const dialogRef = useRef<HTMLDivElement>(null);
+  /** The control that opened the editor; focus returns there on close. */
+  const openerFocusRef = useRef<HTMLElement | null>(null);
+  /** Latest `triggerRef` prop, read by the close cleanup without re-running it. */
+  const triggerRefLatest = useRef(triggerRef);
+  triggerRefLatest.current = triggerRef;
   const addNameInputRef = useRef<HTMLInputElement>(null);
   const addWeightInputRef = useRef<HTMLInputElement>(null);
   const discardConfirmRef = useRef<HTMLDivElement>(null);
@@ -241,6 +246,26 @@ export function PeopleEditor({
   // stale confirmation (review R4: Escape used to read an old removal state).
   const keyStateRef = useRef({ removalImpactPerson, showDiscardConfirm, handleRequestClose, handleKeepEditing, handleCancelRemoval });
   keyStateRef.current = { removalImpactPerson, showDiscardConfirm, handleRequestClose, handleKeepEditing, handleCancelRemoval };
+
+  // Focus return (mobile browser release): the editor is a phone panel below
+  // 768px, so closing it must not drop focus on the document body. `triggerRef`
+  // stays authoritative when the caller supplies one; otherwise the element
+  // that was active when the editor opened is recorded and refocused.
+  useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement;
+    openerFocusRef.current =
+      opener instanceof HTMLElement && opener !== document.body && !dialogRef.current?.contains(opener)
+        ? opener
+        : null;
+    return () => {
+      const explicit = triggerRefLatest.current?.current ?? null;
+      const captured = openerFocusRef.current;
+      openerFocusRef.current = null;
+      const target = explicit?.isConnected ? explicit : captured;
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
 
   // Focus trap and Escape handling for whichever surface is active: a
   // confirmation owns the keyboard while it is open (AC 22.12-3/-4).
@@ -487,7 +512,7 @@ export function PeopleEditor({
         role="dialog"
         aria-modal="true"
         aria-label="Manage project people and capacity"
-        className="pm-people-editor"
+        className="pm-people-editor pm-phone-panel"
         // While a confirmation is open the editor behind it is obscured: not
         // focusable, not clickable, not in the accessibility tree.
         inert={confirmationOpen}
@@ -497,7 +522,7 @@ export function PeopleEditor({
         }}
       >
         {/* Header */}
-        <div className="pm-people-editor__header">
+        <div className="pm-people-editor__header pm-phone-panel__header">
           <div className="pm-people-editor__title-group">
             <h2 className="pm-people-editor__title">Project People & Capacity</h2>
             <p className="pm-people-editor__subtitle">
@@ -506,7 +531,7 @@ export function PeopleEditor({
           </div>
           <button
             type="button"
-            className="pm-people-editor__close-button"
+            className="pm-people-editor__close-button pm-phone-panel__close"
             aria-label="Close people editor"
             onClick={handleRequestClose}
           >
@@ -514,317 +539,325 @@ export function PeopleEditor({
           </button>
         </div>
 
-        {/* Capacity Notice Callout */}
-        <div className="pm-people-editor__notice-card">
-          <div className="pm-people-editor__notice-headline">
-            {pointsPerSprint !== null ? (
-              <span>
-                Total team capacity: <strong>{pointsPerSprint} points/sprint</strong>
-              </span>
+        {/* Phone treatment: below 768px this wrapper is the panel's single
+            scroll region (`pm-phone-panel__body`); on desktop it is
+            `display: contents`, so the centred dialog keeps its original flow
+            and the panel itself stays the scroll container. */}
+        <div className="pm-people-editor__body pm-phone-panel__body">
+
+          {/* Capacity Notice Callout */}
+          <div className="pm-people-editor__notice-card">
+            <div className="pm-people-editor__notice-headline">
+              {pointsPerSprint !== null ? (
+                <span>
+                  Total team capacity: <strong>{pointsPerSprint} points/sprint</strong>
+                </span>
+              ) : (
+                <span>Team capacity is not configured yet.</span>
+              )}
+            </div>
+            <p className="pm-people-editor__notice-copy">
+              Adding headcount alone does not increase team capacity. Total capacity remains{' '}
+              {pointsPerSprint !== null ? `${pointsPerSprint} points/sprint` : 'as configured'}.
+              Each person receives a relative capacity share proportional to their weight.
+            </p>
+            <div className="pm-people-editor__formula">
+              Formula: <code>c_p = (C × w_p) / W</code> (where <code>W = ∑w_i</code> is total team weight)
+            </div>
+          </div>
+
+          {generalError && (
+            <div className="pm-people-editor__error-banner" role="alert">
+              {generalError}
+            </div>
+          )}
+
+          {/* Current Roster Section */}
+          <div className="pm-people-editor__roster-section">
+            <h3 className="pm-people-editor__section-heading">
+              Current Roster ({roster.length} {roster.length === 1 ? 'person' : 'people'})
+            </h3>
+
+            {roster.length === 0 ? (
+              <p className="pm-people-editor__empty-text">
+                No people added yet. Add a person below to define capacity shares.
+              </p>
             ) : (
-              <span>Team capacity is not configured yet.</span>
+              <div className="pm-people-editor__table-wrap">
+                <table className="pm-people-editor__table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Weight</th>
+                      <th>Capacity Share</th>
+                      <th className="pm-people-editor__th-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {roster.map((person) => {
+                      const isEditing = editingPersonId === person.id;
+                      const share = computePersonShare(
+                        person.weightUnits,
+                        currentTotalWeightUnits,
+                        pointsPerSprint,
+                      );
+
+                      return (
+                        <tr key={person.id} className="pm-people-editor__row">
+                          <td className="pm-people-editor__cell-name">
+                            {isEditing ? (
+                              <div>
+                                <input
+                                  type="text"
+                                  className="pm-people-editor__input pm-people-editor__input--inline"
+                                  value={editName}
+                                  aria-label={`Edit name for ${person.name}`}
+                                  onChange={(e) => setEditName(e.target.value)}
+                                />
+                                {editError && <div className="pm-people-editor__field-error">{editError}</div>}
+                              </div>
+                            ) : (
+                              <span className="pm-people-editor__person-name">{person.name}</span>
+                            )}
+                          </td>
+                          <td className="pm-people-editor__cell-weight">
+                            {isEditing ? (
+                              <div>
+                                {/* Text, not type=number: the browser would blank
+                                    "1.5x" and accept "1e2", hiding the exact draft
+                                    from the canonical grammar (AC 22.12-1). */}
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  autoComplete="off"
+                                  className="pm-people-editor__input pm-people-editor__input--weight"
+                                  value={editWeight}
+                                  aria-label={`Edit weight for ${person.name}`}
+                                  aria-invalid={editWeightError ? true : undefined}
+                                  aria-describedby={editWeightError ? editWeightErrorId : undefined}
+                                  onChange={(e) => {
+                                    setEditWeight(e.target.value);
+                                    if (editWeightError && parseWeightDraft(e.target.value) !== null) {
+                                      setEditWeightError(null);
+                                    }
+                                  }}
+                                  // Validated on Save only. A blur-time error grows
+                                  // this row mid-click and moved Save out from under
+                                  // the pointer, so the click landed on Cancel.
+                                />
+                                {editWeightError && (
+                                  <div id={editWeightErrorId} className="pm-people-editor__field-error">
+                                    {editWeightError}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="pm-people-editor__person-weight">
+                                {(person.weightUnits / 100).toFixed(2)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="pm-people-editor__cell-share">
+                            <span className="pm-people-editor__share-exact">
+                              {share.exactFraction} {unitLabel}
+                            </span>
+                            {!share.isExactInteger && pointsPerSprint !== null && (
+                              <span className="pm-people-editor__share-rounded">
+                                {' '}(~{share.decimalRounded})
+                              </span>
+                            )}
+                          </td>
+                          <td className="pm-people-editor__cell-actions">
+                            {isEditing ? (
+                              <div className="pm-people-editor__actions-group">
+                                <button
+                                  type="button"
+                                  className="pm-forecast__button pm-forecast__button--primary pm-people-editor__btn-small"
+                                  aria-label={`Save changes for ${person.name}`}
+                                  disabled={isSubmittingEdit}
+                                  onClick={() => handleSaveEdit(person.id)}
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  className="pm-forecast__button pm-people-editor__btn-small"
+                                  aria-label={`Cancel editing ${person.name}`}
+                                  disabled={isSubmittingEdit}
+                                  onClick={handleCancelEdit}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="pm-people-editor__actions-group">
+                                <button
+                                  type="button"
+                                  ref={(el) => {
+                                    if (el) rowActionRefs.current.set(person.id, el);
+                                    else rowActionRefs.current.delete(person.id);
+                                  }}
+                                  className="pm-people-editor__action-link"
+                                  aria-label={`Edit ${person.name}`}
+                                  onClick={() => handleStartEdit(person)}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="pm-people-editor__action-link pm-people-editor__action-link--danger"
+                                  aria-label={`Remove ${person.name}`}
+                                  onClick={(e) => void handleRemove(person, e.currentTarget)}
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
-          <p className="pm-people-editor__notice-copy">
-            Adding headcount alone does not increase team capacity. Total capacity remains{' '}
-            {pointsPerSprint !== null ? `${pointsPerSprint} points/sprint` : 'as configured'}.
-            Each person receives a relative capacity share proportional to their weight.
-          </p>
-          <div className="pm-people-editor__formula">
-            Formula: <code>c_p = (C × w_p) / W</code> (where <code>W = ∑w_i</code> is total team weight)
-          </div>
-        </div>
 
-        {generalError && (
-          <div className="pm-people-editor__error-banner" role="alert">
-            {generalError}
-          </div>
-        )}
+          {/* Add Person Form */}
+          <div className="pm-people-editor__add-section">
+            <h3 className="pm-people-editor__section-heading">Add Person</h3>
+            <form className="pm-people-editor__add-form" onSubmit={handleAddSubmit}>
+              <div className="pm-people-editor__form-row">
+                <div className="pm-people-editor__form-field">
+                  <label htmlFor="pm-pe-new-name" className="pm-people-editor__label">
+                    Person Name
+                  </label>
+                  <input
+                    ref={addNameInputRef}
+                    id="pm-pe-new-name"
+                    type="text"
+                    placeholder="e.g. Robin"
+                    className="pm-people-editor__input"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                  />
+                </div>
 
-        {/* Current Roster Section */}
-        <div className="pm-people-editor__roster-section">
-          <h3 className="pm-people-editor__section-heading">
-            Current Roster ({roster.length} {roster.length === 1 ? 'person' : 'people'})
-          </h3>
+                <div className="pm-people-editor__form-field pm-people-editor__form-field--weight">
+                  <label htmlFor="pm-pe-new-weight" className="pm-people-editor__label">
+                    Relative Weight
+                  </label>
+                  <input
+                    ref={addWeightInputRef}
+                    id="pm-pe-new-weight"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    className="pm-people-editor__input"
+                    value={newWeight}
+                    aria-invalid={addWeightError ? true : undefined}
+                    aria-describedby={addWeightError ? addWeightErrorId : undefined}
+                    onChange={(e) => {
+                      setNewWeight(e.target.value);
+                      if (addWeightError && parseWeightDraft(e.target.value) !== null) setAddWeightError(null);
+                    }}
+                    onBlur={() => {
+                      if (parseWeightDraft(newWeight) === null) setAddWeightError(WEIGHT_FIELD_ERROR);
+                    }}
+                  />
+                </div>
 
-          {roster.length === 0 ? (
-            <p className="pm-people-editor__empty-text">
-              No people added yet. Add a person below to define capacity shares.
-            </p>
-          ) : (
-            <div className="pm-people-editor__table-wrap">
-              <table className="pm-people-editor__table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Weight</th>
-                    <th>Capacity Share</th>
-                    <th className="pm-people-editor__th-actions">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {roster.map((person) => {
-                    const isEditing = editingPersonId === person.id;
-                    const share = computePersonShare(
-                      person.weightUnits,
-                      currentTotalWeightUnits,
+                <div className="pm-people-editor__form-submit">
+                  <button
+                    type="submit"
+                    className="pm-forecast__button pm-forecast__button--primary"
+                    disabled={isSubmittingAdd || !newName.trim()}
+                  >
+                    {isSubmittingAdd ? 'Adding…' : 'Add Person'}
+                  </button>
+                </div>
+              </div>
+
+              {addError && (
+                <div className="pm-people-editor__field-error" role="alert">
+                  {addError}
+                </div>
+              )}
+              {/* Below the row, not inside the weight field: the row bottom-aligns
+                  its fields, so an in-field error would lift the input out of line.
+                  Still associated through the input's aria-describedby. */}
+              {addWeightError && (
+                <div id={addWeightErrorId} className="pm-people-editor__field-error">
+                  {addWeightError}
+                </div>
+              )}
+            </form>
+
+            {/* Live Redistribution Preview before save */}
+            {addPreviewRoster && (
+              <div className="pm-people-editor__preview-card" aria-label="Redistribution preview">
+                <div className="pm-people-editor__preview-title">
+                  Redistribution Preview (Before Save)
+                </div>
+                <p className="pm-people-editor__preview-desc">
+                  Adding <strong>{newName.trim()}</strong> with weight {newWeight} will redistribute
+                  team capacity as follows:
+                </p>
+                <div className="pm-people-editor__preview-list">
+                  {addPreviewRoster.map((candidate) => {
+                    const isNewCandidate = candidate.id === 'candidate-new';
+                    const priorPerson = roster.find((p) => p.id === candidate.id);
+                    const priorShare = priorPerson
+                      ? computePersonShare(priorPerson.weightUnits, currentTotalWeightUnits, pointsPerSprint)
+                      : null;
+                    const newShare = computePersonShare(
+                      candidate.weightUnits,
+                      addPreviewTotalWeightUnits,
                       pointsPerSprint,
                     );
 
                     return (
-                      <tr key={person.id} className="pm-people-editor__row">
-                        <td className="pm-people-editor__cell-name">
-                          {isEditing ? (
-                            <div>
-                              <input
-                                type="text"
-                                className="pm-people-editor__input pm-people-editor__input--inline"
-                                value={editName}
-                                aria-label={`Edit name for ${person.name}`}
-                                onChange={(e) => setEditName(e.target.value)}
-                              />
-                              {editError && <div className="pm-people-editor__field-error">{editError}</div>}
-                            </div>
+                      <div key={candidate.id} className="pm-people-editor__preview-item">
+                        <span className="pm-people-editor__preview-name">
+                          {candidate.name} {isNewCandidate && <span className="pm-people-editor__tag">New</span>}
+                        </span>
+                        <span className="pm-people-editor__preview-share">
+                          {priorShare ? (
+                            <>
+                              <span className="pm-people-editor__prior-share">
+                                {priorShare.exactFraction}
+                                {!priorShare.isExactInteger && pointsPerSprint !== null && ` (~${priorShare.decimalRounded})`}
+                              </span>
+                              <span className="pm-people-editor__arrow"> → </span>
+                            </>
                           ) : (
-                            <span className="pm-people-editor__person-name">{person.name}</span>
+                            <span className="pm-people-editor__arrow">none → </span>
                           )}
-                        </td>
-                        <td className="pm-people-editor__cell-weight">
-                          {isEditing ? (
-                            <div>
-                              {/* Text, not type=number: the browser would blank
-                                  "1.5x" and accept "1e2", hiding the exact draft
-                                  from the canonical grammar (AC 22.12-1). */}
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                autoComplete="off"
-                                className="pm-people-editor__input pm-people-editor__input--weight"
-                                value={editWeight}
-                                aria-label={`Edit weight for ${person.name}`}
-                                aria-invalid={editWeightError ? true : undefined}
-                                aria-describedby={editWeightError ? editWeightErrorId : undefined}
-                                onChange={(e) => {
-                                  setEditWeight(e.target.value);
-                                  if (editWeightError && parseWeightDraft(e.target.value) !== null) {
-                                    setEditWeightError(null);
-                                  }
-                                }}
-                                // Validated on Save only. A blur-time error grows
-                                // this row mid-click and moved Save out from under
-                                // the pointer, so the click landed on Cancel.
-                              />
-                              {editWeightError && (
-                                <div id={editWeightErrorId} className="pm-people-editor__field-error">
-                                  {editWeightError}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="pm-people-editor__person-weight">
-                              {(person.weightUnits / 100).toFixed(2)}
-                            </span>
-                          )}
-                        </td>
-                        <td className="pm-people-editor__cell-share">
-                          <span className="pm-people-editor__share-exact">
-                            {share.exactFraction} {unitLabel}
-                          </span>
-                          {!share.isExactInteger && pointsPerSprint !== null && (
+                          <strong>
+                            {newShare.exactFraction} {unitLabel}
+                          </strong>
+                          {!newShare.isExactInteger && pointsPerSprint !== null && (
                             <span className="pm-people-editor__share-rounded">
-                              {' '}(~{share.decimalRounded})
+                              {' '}(~{newShare.decimalRounded})
                             </span>
                           )}
-                        </td>
-                        <td className="pm-people-editor__cell-actions">
-                          {isEditing ? (
-                            <div className="pm-people-editor__actions-group">
-                              <button
-                                type="button"
-                                className="pm-forecast__button pm-forecast__button--primary pm-people-editor__btn-small"
-                                aria-label={`Save changes for ${person.name}`}
-                                disabled={isSubmittingEdit}
-                                onClick={() => handleSaveEdit(person.id)}
-                              >
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                className="pm-forecast__button pm-people-editor__btn-small"
-                                aria-label={`Cancel editing ${person.name}`}
-                                disabled={isSubmittingEdit}
-                                onClick={handleCancelEdit}
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="pm-people-editor__actions-group">
-                              <button
-                                type="button"
-                                ref={(el) => {
-                                  if (el) rowActionRefs.current.set(person.id, el);
-                                  else rowActionRefs.current.delete(person.id);
-                                }}
-                                className="pm-people-editor__action-link"
-                                aria-label={`Edit ${person.name}`}
-                                onClick={() => handleStartEdit(person)}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                className="pm-people-editor__action-link pm-people-editor__action-link--danger"
-                                aria-label={`Remove ${person.name}`}
-                                onClick={(e) => void handleRemove(person, e.currentTarget)}
-                              >
-                                Remove
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
+                        </span>
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-
-        {/* Add Person Form */}
-        <div className="pm-people-editor__add-section">
-          <h3 className="pm-people-editor__section-heading">Add Person</h3>
-          <form className="pm-people-editor__add-form" onSubmit={handleAddSubmit}>
-            <div className="pm-people-editor__form-row">
-              <div className="pm-people-editor__form-field">
-                <label htmlFor="pm-pe-new-name" className="pm-people-editor__label">
-                  Person Name
-                </label>
-                <input
-                  ref={addNameInputRef}
-                  id="pm-pe-new-name"
-                  type="text"
-                  placeholder="e.g. Robin"
-                  className="pm-people-editor__input"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                />
-              </div>
-
-              <div className="pm-people-editor__form-field pm-people-editor__form-field--weight">
-                <label htmlFor="pm-pe-new-weight" className="pm-people-editor__label">
-                  Relative Weight
-                </label>
-                <input
-                  ref={addWeightInputRef}
-                  id="pm-pe-new-weight"
-                  type="text"
-                  inputMode="decimal"
-                  autoComplete="off"
-                  className="pm-people-editor__input"
-                  value={newWeight}
-                  aria-invalid={addWeightError ? true : undefined}
-                  aria-describedby={addWeightError ? addWeightErrorId : undefined}
-                  onChange={(e) => {
-                    setNewWeight(e.target.value);
-                    if (addWeightError && parseWeightDraft(e.target.value) !== null) setAddWeightError(null);
-                  }}
-                  onBlur={() => {
-                    if (parseWeightDraft(newWeight) === null) setAddWeightError(WEIGHT_FIELD_ERROR);
-                  }}
-                />
-              </div>
-
-              <div className="pm-people-editor__form-submit">
-                <button
-                  type="submit"
-                  className="pm-forecast__button pm-forecast__button--primary"
-                  disabled={isSubmittingAdd || !newName.trim()}
-                >
-                  {isSubmittingAdd ? 'Adding…' : 'Add Person'}
-                </button>
-              </div>
-            </div>
-
-            {addError && (
-              <div className="pm-people-editor__field-error" role="alert">
-                {addError}
+                </div>
+                <div className="pm-people-editor__preview-footer">
+                  Total capacity remains{' '}
+                  {pointsPerSprint !== null ? `${pointsPerSprint} points/sprint` : 'unchanged'}.
+                </div>
               </div>
             )}
-            {/* Below the row, not inside the weight field: the row bottom-aligns
-                its fields, so an in-field error would lift the input out of line.
-                Still associated through the input's aria-describedby. */}
-            {addWeightError && (
-              <div id={addWeightErrorId} className="pm-people-editor__field-error">
-                {addWeightError}
-              </div>
-            )}
-          </form>
+          </div>
 
-          {/* Live Redistribution Preview before save */}
-          {addPreviewRoster && (
-            <div className="pm-people-editor__preview-card" aria-label="Redistribution preview">
-              <div className="pm-people-editor__preview-title">
-                Redistribution Preview (Before Save)
-              </div>
-              <p className="pm-people-editor__preview-desc">
-                Adding <strong>{newName.trim()}</strong> with weight {newWeight} will redistribute
-                team capacity as follows:
-              </p>
-              <div className="pm-people-editor__preview-list">
-                {addPreviewRoster.map((candidate) => {
-                  const isNewCandidate = candidate.id === 'candidate-new';
-                  const priorPerson = roster.find((p) => p.id === candidate.id);
-                  const priorShare = priorPerson
-                    ? computePersonShare(priorPerson.weightUnits, currentTotalWeightUnits, pointsPerSprint)
-                    : null;
-                  const newShare = computePersonShare(
-                    candidate.weightUnits,
-                    addPreviewTotalWeightUnits,
-                    pointsPerSprint,
-                  );
-
-                  return (
-                    <div key={candidate.id} className="pm-people-editor__preview-item">
-                      <span className="pm-people-editor__preview-name">
-                        {candidate.name} {isNewCandidate && <span className="pm-people-editor__tag">New</span>}
-                      </span>
-                      <span className="pm-people-editor__preview-share">
-                        {priorShare ? (
-                          <>
-                            <span className="pm-people-editor__prior-share">
-                              {priorShare.exactFraction}
-                              {!priorShare.isExactInteger && pointsPerSprint !== null && ` (~${priorShare.decimalRounded})`}
-                            </span>
-                            <span className="pm-people-editor__arrow"> → </span>
-                          </>
-                        ) : (
-                          <span className="pm-people-editor__arrow">— → </span>
-                        )}
-                        <strong>
-                          {newShare.exactFraction} {unitLabel}
-                        </strong>
-                        {!newShare.isExactInteger && pointsPerSprint !== null && (
-                          <span className="pm-people-editor__share-rounded">
-                            {' '}(~{newShare.decimalRounded})
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="pm-people-editor__preview-footer">
-                Total capacity remains{' '}
-                {pointsPerSprint !== null ? `${pointsPerSprint} points/sprint` : 'unchanged'}.
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Footer actions */}
-        <div className="pm-people-editor__footer">
+        <div className="pm-people-editor__footer pm-phone-panel__footer">
           <button
             type="button"
             className="pm-forecast__button"

@@ -104,3 +104,70 @@
   color: var(--pm-text-muted);
   font-size: var(--pm-font-control-size);
 }
+
+/* Phone-only dismissal: on a phone the palette fills the screen, so the
+   backdrop tap that closes it on desktop is no longer reachable. Hidden above
+   the breakpoint to keep the desktop surface unchanged. */
+.pm-command-palette__close {
+  display: none;
+  place-items: center;
+  color: var(--pm-text-secondary);
+  background: transparent;
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-sm);
+  cursor: pointer;
+}
+
+/* ── Phone panel (mobile browser release) ───────────────────────────────
+   Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The palette opts
+   into the shared contract in ../phone-panel.css: full-height panel, the input
+   row pinned at the top and the results list as the only scrolling region.
+   JumpToNode shares these class names but not `pm-phone-panel`, so it keeps
+   its centred card. */
+@media (max-width: 767px) {
+  .pm-command-palette.pm-phone-panel {
+    border: 0;
+    border-radius: 0;
+  }
+
+  .pm-command-palette.pm-phone-panel .pm-command-palette__input-wrapper {
+    gap: var(--pm-space-3);
+  }
+
+  .pm-command-palette.pm-phone-panel .pm-command-palette__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    /* 16px stops iOS Safari zooming the page when the field is focused. */
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .pm-command-palette.pm-phone-panel .pm-command-palette__close {
+    flex: none;
+    display: grid;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .pm-command-palette.pm-phone-panel .pm-command-palette__results {
+    max-height: none;
+    padding-bottom: calc(var(--pm-space-3) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .pm-command-palette.pm-phone-panel .pm-command-palette__item {
+    min-height: 44px;
+    padding: var(--pm-space-3) var(--pm-space-4);
+    align-items: flex-start;
+    gap: var(--pm-space-2);
+  }
+
+  .pm-command-palette.pm-phone-panel .pm-command-palette__label,
+  .pm-command-palette.pm-phone-panel .pm-command-palette__reason {
+    overflow-wrap: anywhere;
+  }
+
+  .pm-command-palette.pm-phone-panel .pm-command-palette__binding {
+    flex: none;
+  }
+}
+

@@ -36,12 +36,12 @@ async function openForecastWithTwoFeatures(page: import('@playwright/test').Page
   const addFirstNode = page.getByRole('button', { name: '+ Add node', exact: true });
   await expect(addFirstNode).toBeVisible();
   await addFirstNode.click();
-  await expect(page.getByRole('button', { name: 'NO TYPE' }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'No type' }).first()).toBeVisible();
   // Type the seeded first node as a Feature; add a sibling and type it too.
-  const noType = page.getByRole('button', { name: 'NO TYPE' }).first();
+  const noType = page.getByRole('button', { name: 'No type' }).first();
   if (await noType.isVisible()) {
     await noType.click();
-    await page.getByRole('button', { name: 'Feature', exact: true }).click();
+    await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
   }
 
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();

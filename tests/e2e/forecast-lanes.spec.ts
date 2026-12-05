@@ -25,8 +25,8 @@ test.describe('Story 26.3 — who is busy when', () => {
   test('AC 26.3-3: shared mode shows one whole-team lane', async ({ page }) => {
     await page.goto(process.env.BASE_URL ?? 'http://127.0.0.1:5173');
     await page.getByLabel('Outline').click();
-    await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-    await page.getByRole('button', { name: 'Feature', exact: true }).click();
+    await page.getByRole('button', { name: 'No type' }).first().click();
+    await page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click();
     await page.getByRole('button', { name: 'Forecast', exact: true }).click();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await page.getByLabel('Points per sprint').fill('10');

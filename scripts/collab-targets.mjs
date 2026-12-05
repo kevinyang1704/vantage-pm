@@ -1,16 +1,21 @@
-// The sync services a collaboration build can point at. One place to change
-// a URL; every run/build script resolves a target name through here.
-// Local-only builds omit network synchronization; local file exchange remains available.
-export const COLLAB_TARGETS = Object.freeze({
-  staging: process.env.VANTAGE_SYNC_STAGING_ORIGIN,
-  production: process.env.VANTAGE_SYNC_PRODUCTION_ORIGIN,
-});
+// The sync services a collaboration build can point at. The origins come from
+// `scripts/hosted-config.mjs` (VANTAGE_SYNC_*_ORIGIN env vars, then the private
+// deploy/hosted.json). Local-only builds (no target) contain no collaboration
+// code at all; local file exchange works either way.
+import { loadHostedConfig } from './hosted-config.mjs';
+
+export const COLLAB_TARGETS = loadHostedConfig().syncOrigins;
 
 /** Set the build-time collaboration variables for `name` on process.env. */
 export function applyCollabTarget(name, label) {
+  if (!Object.hasOwn(COLLAB_TARGETS, name)) {
+    console.error(`[${label}] unknown collaboration target "${name}"; use one of: ${Object.keys(COLLAB_TARGETS).join(', ')}`);
+    process.exit(64);
+  }
   const origin = COLLAB_TARGETS[name];
   if (!origin) {
-    console.error(`[${label}] unknown collaboration target "${name}"; use one of: ${Object.keys(COLLAB_TARGETS).join(', ')}`);
+    const envName = `VANTAGE_SYNC_${name.toUpperCase()}_ORIGIN`;
+    console.error(`[${label}] no origin configured for "${name}": set ${envName} or add it to deploy/hosted.json`);
     process.exit(64);
   }
   process.env.PMAPP_COLLABORATION = '1';

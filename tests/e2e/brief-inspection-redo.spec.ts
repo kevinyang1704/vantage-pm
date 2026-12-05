@@ -26,6 +26,7 @@ for (const bodyText of ['', 'Synthetic brief retained through deletion.']) {
 
     const openBrief = async (): Promise<void> => {
       await page.getByRole('button', { name: 'Open brief for Inspect then redo deletion', exact: true }).click();
+      await page.getByRole('button', { name: 'Edit', exact: true }).click();
       await expect(page.getByRole('textbox', { name: 'Node brief', exact: true })).toBeVisible();
     };
     if (bodyText) {
@@ -95,6 +96,7 @@ test('an unchanged persisted empty-string brief does not advance the project rev
     return (await client.queryProjects())[0].revision;
   });
   await page.getByRole('button', { name: 'Open brief for Persisted empty brief', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const revision = await readRevision();
   await expect(page.getByRole('textbox', { name: 'Node brief', exact: true })).toHaveValue('');
   await page.getByRole('tab', { name: /Questions & Decisions/ }).click();
@@ -121,6 +123,7 @@ test('the same brief draft can be retried after an asynchronous save refusal', a
     };
   });
   await page.getByRole('button', { name: 'Open brief for Retry refused brief', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const brief = page.getByRole('textbox', { name: 'Node brief', exact: true });
   await brief.fill('Synthetic draft survives refusal.');
   await page.getByRole('tab', { name: /Questions & Decisions/ }).click();

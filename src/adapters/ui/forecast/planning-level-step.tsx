@@ -37,7 +37,7 @@ export function PlanningLevelStep({ options, onChoose }: PlanningLevelStepProps)
       <p className="pm-forecast__level-title">What are you forecasting?</p>
       <p className="pm-forecast__level-copy">
         Rank and bucket work at one granularity so every row is a like-for-like comparison. You can
-        switch later — the ranking and buckets don’t carry across.
+        switch later: the ranking and buckets don’t carry across.
       </p>
 
       <div className="pm-forecast__level-options">

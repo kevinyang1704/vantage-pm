@@ -1,9 +1,15 @@
 /**
- * Meridian token set — typed, frozen transcription of DESIGN.md frontmatter.
+ * Meridian token set — typed, frozen source of every design value.
  *
- * This module wins on conflict with any mockup. Twelve colour values and thirteen
- * alpha values were deliberately moved off the render to reach the WCAG 2.2 AA floor
- * (DESIGN.md → Colors → Contrast → "What moved off the render, and by how much").
+ * Impeccable facelift (2026-12): colours are OKLCH, defined once for dark
+ * (primary, bare :root) and once for light (`-light` peers). Text roles each
+ * clear 4.5:1 on every surface they sit on and fills clear 3:1, asserted in
+ * contrast.spec.ts. DESIGN.md at the repo root describes the system in prose.
+ *
+ * Status colour (delivered, in progress, not started, blocked) appears only in
+ * data: bars, chips and the risk column. Each status also steps in lightness,
+ * so it reads without hue. Amber is the single warning colour and marks
+ * blocked work only. Red (`danger`) is reserved for destructive actions.
  *
  * Conventions (root AGENTS.md):
  *   - Readonly<> + Object.freeze() on every map
@@ -14,59 +20,67 @@
 // ── Dark colours (primary mode) ──────────────────────────────────────────
 
 const darkColors = Object.freeze({
-  canvas: '#0A0C10',
-  surface: '#12151C',
-  elevated: '#171B24',
-  border: '#232936',
-  'border-strong': '#576787', // (calibrated) was #313A4C
-  'text-primary': '#E8ECF4',
-  'text-secondary': '#A3ADC2',
-  'text-muted': '#79839A',
-  'text-on-focus': '#FFFFFF',
-  accent: '#4179FF',
-  'accent-hover': '#4E82FF',
-  'accent-soft': '#0E1930',
-  // Fill for accent surfaces that carry white text (primary buttons, count
-  // badges). Same hue as `accent`, one step deeper: white on #4179FF is 3.89:1
-  // and fails AA, on this 4.64:1. `accent` itself stays #4179FF for accent
-  // text, borders, tints and focus, where darkening it would fail on dark
-  // surfaces. Hover deepens further (5.04:1) instead of lightening.
-  'accent-strong': '#2A68FF',
-  'accent-strong-hover': '#1D60FF',
-  focus: '#2F6BFF',
-  'focus-bg': '#101B31',
-  success: '#3FA46A',
-  'flag-orphan': '#E0A03A',
-  'flag-seq': '#E5566D',
-  'flag-effort': '#34B6A8',
-  'orphan-bg': '#2A2113',
-  'seq-bg': '#2E1620',
-  'effort-bg': '#0F2A28',
-  warn: 'oklch(78% 0.13 70)',
-  'warn-bg': 'color-mix(in oklch, oklch(78% 0.13 70) 16%, var(--pm-surface))',
-  bar: '#2F6BFF',
-  'bar-2': '#4C5E81', // (calibrated) was #3D4B67
-  grid: '#1B2130',
+  canvas: 'oklch(17% 0.012 265)', // paper
+  surface: 'oklch(20.5% 0.013 265)', // panel
+  elevated: 'oklch(24% 0.014 265)', // sunk
+  border: 'oklch(30% 0.014 265)', // rule
+  'border-strong': 'oklch(54% 0.02 265)', // rule-strong; control outlines, 3:1
+  'text-primary': 'oklch(94% 0.006 265)', // ink
+  'text-secondary': 'oklch(80% 0.012 265)', // ink-2
+  'text-muted': 'oklch(72% 0.014 265)', // ink-3
+  'text-on-focus': 'oklch(100% 0 0)', // text on the dark focus tint
+  // Accent: a lighter Vantage blue on dark. Fills carry dark ink (`on-accent`).
+  accent: 'oklch(70% 0.15 262)',
+  'accent-hover': 'oklch(76% 0.12 262)',
+  'accent-ink': 'oklch(80% 0.1 262)', // accent as text and links
+  'accent-soft': 'oklch(29% 0.06 262)', // tint: active nav, selection
+  'accent-strong': 'oklch(70% 0.15 262)', // primary button fill
+  'accent-strong-hover': 'oklch(76% 0.12 262)',
+  'on-accent': 'oklch(17% 0.02 265)', // text on accent fills
+  focus: 'oklch(70% 0.15 262)',
+  'focus-bg': 'oklch(27% 0.05 262)',
+  'selection-bg': 'oklch(29% 0.06 262)',
+  'selection-ink': 'oklch(94% 0.006 265)',
+  success: 'oklch(74% 0.14 150)',
+  // Coherence flags. Orphan and effort are not warnings: they read as quiet
+  // neutral text with their glyph. Sequencing conflicts are blocked work and
+  // share the amber ramp.
+  'flag-orphan': 'oklch(80% 0.012 265)',
+  'flag-seq': 'oklch(82% 0.14 75)',
+  'flag-effort': 'oklch(80% 0.012 265)',
+  'orphan-bg': 'oklch(26% 0.014 265)',
+  'seq-bg': 'oklch(29% 0.05 70)',
+  'effort-bg': 'oklch(26% 0.014 265)',
+  warn: 'oklch(82% 0.14 75)',
+  'warn-bg': 'color-mix(in oklch, oklch(82% 0.14 75) 14%, var(--pm-surface))',
+  // Status ramp, light to dark: blocked 82, delivered 74, in progress 62, not started 42.
+  'status-delivered': 'oklch(74% 0.14 150)',
+  'status-progress': 'oklch(62% 0.16 262)',
+  'status-idle': 'oklch(42% 0.012 265)',
+  'status-blocked': 'oklch(82% 0.14 75)',
+  'status-blocked-bg': 'oklch(29% 0.05 70)',
+  danger: 'oklch(70% 0.17 22)',
+  'danger-bg': 'oklch(28% 0.06 22)',
+  bar: 'oklch(66% 0.16 262)',
+  'bar-2': 'oklch(52% 0.03 265)',
+  grid: 'oklch(23% 0.013 265)',
   // ── Gantt workstream ramp ────────────────────────────────────────────────
-  // Six categorical hues, assigned to workstreams (nearest Theme ancestor) in
-  // document order and wrapped after six. Slot 1 is the accent so a
-  // single-workstream plan is unchanged. Each hue clears 3:1 on `canvas`
-  // (contrast.spec.ts). Slot 6 sits near `flag-orphan` amber but is redder and
-  // only reached by a 6th+ workstream — swap it here if that ever collides.
-  'workstream-1': '#4179FF',
-  'workstream-2': '#2CA8E0',
-  'workstream-3': '#4FC06A',
-  'workstream-4': '#A98BFF',
-  'workstream-5': '#F2739E',
-  'workstream-6': '#F0863F',
-  // Near-black label ink for the bright dark-mode fills (slots 2–6). Slot 1
-  // keeps white ink for parity with the existing accent bar. Theme-independent:
-  // no light peer, so light mode inherits it (unused there — light peers are
-  // deep and take white ink via a CSS override).
-  'workstream-ink': '#0B0E14',
+  // The timeline is the one rich visual, so it keeps six categorical hues,
+  // assigned to workstreams (nearest Theme ancestor) in document order and
+  // wrapped after six. All sit at a similar lightness so none leads; each
+  // clears 3:1 on `canvas` and takes `workstream-ink` labels at 4.5:1.
+  'workstream-1': 'oklch(70% 0.15 262)',
+  'workstream-2': 'oklch(72% 0.12 230)',
+  'workstream-3': 'oklch(74% 0.14 150)',
+  'workstream-4': 'oklch(72% 0.14 295)',
+  'workstream-5': 'oklch(72% 0.14 355)',
+  'workstream-6': 'oklch(74% 0.13 55)',
+  // Near-black label ink for the dark-mode workstream fills. No light peer:
+  // light fills are deep and take white ink via a CSS override.
+  'workstream-ink': 'oklch(17% 0.02 265)',
   // Vantage mark facets (brand/vantage-mark.ts), darkest to lightest. The
   // mark is the same in both themes, so these have no light peers. Also
-  // baked into the generated app, favicon and PWA icons.
+  // baked into the generated app, favicon and PWA icons, so they stay hex.
   'brand-facet-deep': '#0E2A9C',
   'brand-facet-strong': '#1C47E6',
   'brand-facet-mid': '#3569FF',
@@ -82,69 +96,76 @@ const darkColors = Object.freeze({
 // ── Light-mode peers ──────────────────────────────────────────────────────
 
 const lightColors = Object.freeze({
-  'canvas-light': '#F5F6F9',
-  'surface-light': '#FFFFFF',
-  'elevated-light': '#EDEFF4',
-  'border-light': '#D7DBE4',
-  'border-strong-light': '#7D8AA4', // (calibrated) was #B9C0CE
-  'text-primary-light': '#10131A',
-  'text-secondary-light': '#4A5365',
-  'text-muted-light': '#676D7A', // (calibrated) was #6E7583
-  'text-on-focus-light': '#FFFFFF',
-  'accent-light': '#1F52D6',
-  'accent-hover-light': '#1743B4',
-  'accent-soft-light': '#E3EAFD',
-  // Light mode already clears AA with white ink (6.49:1 / 8.41:1): unchanged.
-  'accent-strong-light': '#1F52D6',
-  'accent-strong-hover-light': '#1743B4',
-  'focus-light': '#1F52D6',
-  'focus-bg-light': '#EDF2FE',
-  'success-light': '#1D7A48',
-  'flag-orphan-light': '#986310', // (calibrated) was #9A6510
-  'flag-seq-light': '#B3243D',
-  'flag-effort-light': '#10695F',
-  'orphan-bg-light': '#FBF1DE',
-  'seq-bg-light': '#FBE7EB',
-  'effort-bg-light': '#DFF1EE',
-  // Light peers for the consolidated warn pair. Bound to the already-calibrated
-  // orphan values so the amber keeps its AA floor on the light canvas
-  // (4.54:1 on warn-bg-light, 5.09:1 on surface-light).
-  'warn-light': '#986310',
-  'warn-bg-light': '#FBF1DE',
-  'bar-light': '#1F52D6',
-  'bar-2-light': '#838FA7', // (calibrated) was #9BA5B8
-  'grid-light': '#E4E7ED',
-  // Gantt workstream ramp — light peers. Deep/saturated so each clears 3:1 on
-  // `canvas-light` (the floor `bar-light` already meets); all take white label
-  // ink in light mode. Slot 1 is `accent-light` for parity.
-  'workstream-1-light': '#1F52D6',
-  'workstream-2-light': '#1C6E8C',
-  'workstream-3-light': '#237A43',
-  'workstream-4-light': '#6B3FD1',
-  'workstream-5-light': '#B23A6B',
-  'workstream-6-light': '#A85A1C',
+  'canvas-light': 'oklch(98.6% 0.003 260)',
+  'surface-light': 'oklch(100% 0 0)',
+  'elevated-light': 'oklch(96.4% 0.005 260)',
+  'border-light': 'oklch(91% 0.006 265)',
+  'border-strong-light': 'oklch(62% 0.015 265)',
+  'text-primary-light': 'oklch(22% 0.02 265)',
+  'text-secondary-light': 'oklch(42% 0.02 265)',
+  'text-muted-light': 'oklch(50% 0.018 265)',
+  'text-on-focus-light': 'oklch(22% 0.02 265)', // text on the pale focus tint
+  // Accent: the Vantage blue #1F52D6, with #1A44B3 for text and hover.
+  'accent-light': 'oklch(49.4% 0.21 264)',
+  'accent-hover-light': 'oklch(43.5% 0.182 264)',
+  'accent-ink-light': 'oklch(43.5% 0.182 264)',
+  'accent-soft-light': 'oklch(95.5% 0.025 265)',
+  'accent-strong-light': 'oklch(49.4% 0.21 264)',
+  'accent-strong-hover-light': 'oklch(43.5% 0.182 264)',
+  'on-accent-light': 'oklch(100% 0 0)',
+  'focus-light': 'oklch(49.4% 0.21 264)',
+  'focus-bg-light': 'oklch(95.5% 0.025 265)',
+  'selection-bg-light': 'oklch(92% 0.045 265)',
+  'selection-ink-light': 'oklch(22% 0.02 265)',
+  'success-light': 'oklch(48% 0.11 150)',
+  'flag-orphan-light': 'oklch(42% 0.02 265)',
+  'flag-seq-light': 'oklch(47% 0.12 60)',
+  'flag-effort-light': 'oklch(42% 0.02 265)',
+  'orphan-bg-light': 'oklch(96.4% 0.005 260)',
+  'seq-bg-light': 'oklch(96% 0.035 75)',
+  'effort-bg-light': 'oklch(96.4% 0.005 260)',
+  'warn-light': 'oklch(47% 0.12 60)',
+  'warn-bg-light': 'oklch(96% 0.035 75)',
+  // Status ramp, dark to light: delivered 40, in progress 56, blocked 66, not started 86.
+  'status-delivered-light': 'oklch(40% 0.1 150)',
+  'status-progress-light': 'oklch(56% 0.18 262)',
+  'status-idle-light': 'oklch(86% 0.008 265)',
+  'status-blocked-light': 'oklch(66% 0.15 65)',
+  'status-blocked-bg-light': 'oklch(96% 0.035 75)',
+  'danger-light': 'oklch(50% 0.18 25)',
+  'danger-bg-light': 'oklch(96% 0.025 25)',
+  'bar-light': 'oklch(49.4% 0.21 264)',
+  'bar-2-light': 'oklch(62% 0.02 265)',
+  'grid-light': 'oklch(92% 0.006 265)',
+  // Gantt workstream ramp — light peers. Deep, at a similar lightness, each
+  // clearing 3:1 on `canvas-light` and taking white label ink at 4.5:1.
+  'workstream-1-light': 'oklch(49.4% 0.21 264)',
+  'workstream-2-light': 'oklch(50% 0.09 228)',
+  'workstream-3-light': 'oklch(51% 0.12 152)',
+  'workstream-4-light': 'oklch(50% 0.2 291)',
+  'workstream-5-light': 'oklch(52% 0.16 359)',
+  'workstream-6-light': 'oklch(53% 0.12 54)',
 } as const);
 
 // ── Derived tokens (dark-only — no light peers) ───────────────────────────
 //
-// DESIGN.md → Open Gaps 1 / EXPERIENCE.md → Open Items 13:
-// Light-mode peers for these are NOT YET SPECIFIED. The ramp and connector
-// tints were derived against the dark canvas only. Do not invent light peers.
+// The phase ramp, connector tints, tag-dim and node-editing ground are
+// derived against the dark canvas only. A guard (check-design-tokens.mjs)
+// fails the build if a light-mode rule references one of them.
 
 const derivedDark = Object.freeze({
-  'phase-1': '#4179FF',
-  'phase-2': '#4874DB', // (calibrated) was #3A63B8
-  'phase-3': '#4D6FBD', // (calibrated) was #38507C
-  'phase-4': '#526BA1', // (calibrated) was #334156
-  'connector-rail': '#536285', // (calibrated) was #2B3345
-  'connector-drop': '#627599', // (calibrated) was #3B465C
-  'tag-dim': '#7A8399', // (calibrated) was #5D6579
-  'node-editing-bg': '#0E1421',
+  'phase-1': 'oklch(70% 0.15 262)',
+  'phase-2': 'oklch(64% 0.12 262)',
+  'phase-3': 'oklch(58% 0.09 262)',
+  'phase-4': 'oklch(54% 0.06 262)',
+  'connector-rail': 'oklch(50% 0.03 265)',
+  'connector-drop': 'oklch(54% 0.04 265)',
+  'tag-dim': 'oklch(72% 0.014 265)',
+  'node-editing-bg': 'oklch(22% 0.03 262)',
 } as const);
 
 /**
  * Tokens that have NO light-mode peer.
- * DESIGN.md → Open Gaps 1 / EXPERIENCE.md → Open Items 13.
  * A guard (scripts/check-design-tokens.mjs) fails the build if any
  * light-mode CSS rule references one of these.
  */
@@ -152,21 +173,13 @@ export const DARK_ONLY_DERIVED: Readonly<Set<string>> = Object.freeze(
   new Set(Object.keys(derivedDark)),
 );
 
-// ── warning / danger bound by reference ───────────────────────────────────
-// DESIGN.md: "bound by reference so the two can never drift"
+// ── warning, bound by reference ───────────────────────────────────────────
+// `--pm-warning` is the legacy name for the single amber. It is bound to
+// `warn` so the two can never drift. `danger` is its own red, for
+// destructive actions only.
 
-const warning = darkColors['flag-orphan'];
-const danger = darkColors['flag-seq'];
-const warningLight = lightColors['flag-orphan-light'];
-const dangerLight = lightColors['flag-seq-light'];
-
-// `danger-bg` is the tinted ground that pairs with `danger`, bound to the
-// same flag family by the same rule. It was referenced by
-// node-inspector-drawer.css before it existed, which left that component
-// rendering from a hardcoded `rgba(239, 68, 68, 0.1)` fallback — an off-brand
-// red that tracked nothing and failed the design-token gate.
-const dangerBg = darkColors['seq-bg'];
-const dangerBgLight = lightColors['seq-bg-light'];
+const warning = darkColors['warn'];
+const warningLight = lightColors['warn-light'];
 
 // ── Full colour maps ──────────────────────────────────────────────────────
 
@@ -175,19 +188,20 @@ export const colors: Readonly<Record<string, string>> = Object.freeze({
   ...lightColors,
   ...derivedDark,
   warning,
-  danger,
-  'danger-bg': dangerBg,
   'warning-light': warningLight,
-  'danger-light': dangerLight,
-  'danger-bg-light': dangerBgLight,
 });
 
 // ── Typography ────────────────────────────────────────────────────────────
+//
+// IBM Plex Sans for the interface, IBM Plex Mono for figures (counts, points,
+// dates, percentages) with tabular numbers. Functional text never goes below
+// 12px; body is 13px. No role carries uppercase tracking: every
+// letter-spacing is 0.
 
 const sansFamily =
-  '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 const monoFamily =
-  'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+  '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 
 export interface TypographyRole {
   readonly fontFamily: string;
@@ -203,19 +217,19 @@ export const typography: Readonly<Record<string, Readonly<TypographyRole>>> =
       fontFamily: sansFamily,
       fontSize: '0.8125rem', // 13px
       fontWeight: '400',
-      lineHeight: '1.55',
+      lineHeight: '1.5',
     }),
     'node-title': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.9375rem', // 15px — UAT: 14px was too small for authored content
+      fontSize: '0.9375rem', // 15px — authored content
       fontWeight: '400',
       lineHeight: '1.4',
     }),
     'node-title-structural': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.78125rem', // 12.5px
+      fontSize: '0.8125rem', // 13px
       fontWeight: '600',
-      letterSpacing: '-0.01em',
+      letterSpacing: '0em',
     }),
     'node-title-trunk': Object.freeze({
       fontFamily: sansFamily,
@@ -229,88 +243,97 @@ export const typography: Readonly<Record<string, Readonly<TypographyRole>>> =
     }),
     'panel-title': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '1.0625rem', // 17px
+      fontSize: '1rem', // 16px
       fontWeight: '600',
-      letterSpacing: '-0.01em',
+      letterSpacing: '0em',
     }),
     'card-title': Object.freeze({
       fontFamily: sansFamily,
       fontSize: '1rem', // 16px
       fontWeight: '600',
-      letterSpacing: '-0.01em',
+      letterSpacing: '0em',
     }),
     'stat-value': Object.freeze({
-      fontFamily: sansFamily,
-      fontSize: '1.5625rem', // 25px
-      fontWeight: '600',
+      fontFamily: monoFamily,
+      fontSize: '1.25rem', // 20px
+      fontWeight: '500',
       lineHeight: '1.25',
     }),
     control: Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.71875rem', // 11.5px
+      fontSize: '0.8125rem', // 13px
       fontWeight: '400',
     }),
     chip: Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.6875rem', // 11px
+      fontSize: '0.75rem', // 12px
       fontWeight: '400',
     }),
     'mono-meta': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.65625rem', // 10.5px
-      fontWeight: '500',
+      fontSize: '0.75rem', // 12px
+      fontWeight: '400',
     }),
     'mono-meta-sm': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.59375rem', // 9.5px
-      fontWeight: '500',
+      fontSize: '0.75rem', // 12px — the functional floor
+      fontWeight: '400',
     }),
     'mono-pill': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.6875rem', // 11px
+      fontSize: '0.75rem', // 12px
       fontWeight: '500',
     }),
     'mono-status': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.71875rem', // 11.5px
+      fontSize: '0.75rem', // 12px
       fontWeight: '500',
     }),
     'type-tag': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.625rem', // 10px
-      fontWeight: '600',
-      letterSpacing: '0.06em',
+      fontSize: '0.75rem', // 12px
+      fontWeight: '500',
+      letterSpacing: '0em',
     }),
     'type-tag-svg': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.59375rem', // 9.5px
-      fontWeight: '600',
-      letterSpacing: '0.06em',
+      fontSize: '0.75rem', // 12px
+      fontWeight: '500',
+      letterSpacing: '0em',
     }),
     'column-header': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.625rem', // 10px
-      fontWeight: '600',
-      letterSpacing: '0.08em',
+      fontSize: '0.75rem', // 12px
+      fontWeight: '500',
+      letterSpacing: '0em',
     }),
     'stat-label': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.625rem', // 10px
-      fontWeight: '600',
-      letterSpacing: '0.08em',
+      fontSize: '0.75rem', // 12px
+      fontWeight: '500',
+      letterSpacing: '0em',
     }),
     'section-label': Object.freeze({
       fontFamily: sansFamily,
-      fontSize: '0.6875rem', // 11px
+      fontSize: '0.75rem', // 12px
       fontWeight: '500',
-      letterSpacing: '0.06em',
+      letterSpacing: '0em',
+    }),
+    figure: Object.freeze({
+      fontFamily: monoFamily,
+      fontSize: '0.8125rem', // 13px
+      fontWeight: '400',
+    }),
+    'figure-sm': Object.freeze({
+      fontFamily: monoFamily,
+      fontSize: '0.75rem', // 12px
+      fontWeight: '400',
     }),
   });
 
 /**
- * Roles that were historically monospace (computed-value metadata).
- * The UI polish pass moved them to the sans family — monospace is
- * reserved for nothing in the UI. The set name is retained for
+ * Roles that were historically monospace metadata. They are labels, not
+ * figures, so they stay in the sans family. The set name is retained for
  * compatibility with the codegen and spec guards.
  */
 export const MONO_ROLES: Readonly<Set<string>> = Object.freeze(
@@ -327,46 +350,65 @@ export const MONO_ROLES: Readonly<Set<string>> = Object.freeze(
   ]),
 );
 
+/** Figure roles: numbers set in IBM Plex Mono with tabular figures. */
+export const FIGURE_ROLES: Readonly<Set<string>> = Object.freeze(
+  new Set(['stat-value', 'figure', 'figure-sm']),
+);
+
 // ── Rounded corners ───────────────────────────────────────────────────────
+// Chips 4, controls 6, cards and panels 8.
 
 export const rounded: Readonly<Record<string, string>> = Object.freeze({
   xs: '2px',
-  sm: '3px',
+  sm: '4px',
   DEFAULT: '4px',
-  md: '5px',
+  md: '6px',
   lg: '6px',
-  xl: '7px',
+  xl: '8px',
   '2xl': '8px',
   full: '99px',
 });
 
 // ── Spacing scale ─────────────────────────────────────────────────────────
+// A 4px grid. `base` (2px) is for nudges inside small controls only.
 
 export const spacing: Readonly<Record<string, string>> = Object.freeze({
   base: '2px',
   '1': '4px',
-  '2': '6px',
+  '2': '8px',
   '3': '8px',
-  '4': '10px',
+  '4': '12px',
   '5': '12px',
-  '6': '14px',
-  '7': '18px',
-  '8': '22px',
-  '9': '26px',
-  row: '42px',
-  'row-overview': '30px',
+  '6': '16px',
+  '7': '20px',
+  '8': '24px',
+  '9': '28px',
+  row: '40px',
+  'row-overview': '32px',
   'table-header': '36px',
   toolbar: '40px',
-  themebar: '34px',
+  themebar: '36px',
   statusline: '28px',
-  'flag-gutter': '18px',
+  'flag-gutter': '20px',
   indent: '16px',
-  caret: '11px',
+  caret: '12px',
   'gantt-hierarchy-col': '268px',
   'pane-pad': '20px',
-  'section-gap': '30px',
-  'card-gap': '14px',
-  'tree-canvas-pad': '22px 14px 26px',
+  'section-gap': '32px',
+  'card-gap': '16px',
+  'tree-canvas-pad': '24px 16px 28px',
+});
+
+// ── Motion ────────────────────────────────────────────────────────────────
+// Hover and press feedback only: colour, background, border, opacity and
+// transform, 120–200ms on one ease-out curve. Every duration is 0ms under
+// prefers-reduced-motion (generated CSS and theme/base.css).
+
+export const motion: Readonly<Record<string, string>> = Object.freeze({
+  'ease-out': 'cubic-bezier(0.16, 1, 0.3, 1)',
+  'motion-fast': '120ms',
+  'motion-base': '160ms',
+  'motion-slow': '200ms',
 });
 
 // ── Sanctioned dash patterns ──────────────────────────────────────────────

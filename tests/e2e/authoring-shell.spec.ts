@@ -34,7 +34,7 @@ test.describe('Story 2.1: Authoring Shell', () => {
     const canvasValue = await page.evaluate(() => {
       return getComputedStyle(document.documentElement).getPropertyValue('--pm-canvas').trim();
     });
-    expect(canvasValue).toBe('#0A0C10');
+    expect(canvasValue).toBe('oklch(17% 0.012 265)');
   });
 
   test('light peers apply under colorScheme: light', async ({ page }) => {
@@ -48,7 +48,7 @@ test.describe('Story 2.1: Authoring Shell', () => {
     const canvasValue = await page.evaluate(() => {
       return getComputedStyle(document.documentElement).getPropertyValue('--pm-canvas').trim();
     });
-    expect(canvasValue).toBe('#F5F6F9');
+    expect(canvasValue).toBe('oklch(98.6% 0.003 260)');
   });
 
   test('[data-theme="dark"] wins over light media preference', async ({ page }) => {
@@ -70,7 +70,7 @@ test.describe('Story 2.1: Authoring Shell', () => {
     const canvasValue = await page.evaluate(() => {
       return getComputedStyle(document.documentElement).getPropertyValue('--pm-canvas').trim();
     });
-    expect(canvasValue).toBe('#0A0C10');
+    expect(canvasValue).toBe('oklch(17% 0.012 265)');
   });
 
   test('layout is reserved: outline tree region keeps its geometry as content grows', async ({ page }) => {

@@ -1,0 +1,60 @@
+/*
+ * Base layer for the Impeccable facelift. Theme-aware selection and focus,
+ * figures in Plex Mono with tabular numbers, and horizontal overflow clipped
+ * at the root so wide content scrolls inside its own box.
+ * Every value comes from meridian.generated.css; nothing here is a raw colour.
+ */
+
+html,
+body {
+  overflow-x: clip;
+}
+
+body {
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-body-size);
+  line-height: var(--pm-font-body-line-height);
+}
+
+::selection {
+  background: var(--pm-selection-bg);
+  color: var(--pm-selection-ink);
+}
+
+/* One focus ring for keyboard users. `:where()` keeps it at zero specificity,
+   so a component that draws its own visible focus treatment still wins. */
+:where(:focus-visible) {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: 2px;
+}
+
+/* Date fields put focus on their inner segments, where the host never matches
+   :focus-visible; like text fields, they show the ring whenever they have focus. */
+:where(input[type='date'], input[type='time'], input[type='datetime-local']):focus {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: 2px;
+}
+
+/* The picker button inside a date field is its own Tab stop. */
+input::-webkit-calendar-picker-indicator:focus-visible {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: 1px;
+  border-radius: var(--pm-radius-sm);
+}
+
+/* Figures: counts, points, dates and percentages. */
+.pm-fig {
+  font-family: var(--pm-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}

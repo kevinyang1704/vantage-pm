@@ -82,10 +82,8 @@
 
 .pm-forecast__completion-label {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
   color: var(--pm-text-secondary);
 }
 
@@ -98,7 +96,7 @@
 
 .pm-forecast__completion-date {
   font-family: var(--pm-font-mono);
-  font-size: 10.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-text-secondary);
 }
@@ -109,7 +107,8 @@
 }
 
 .pm-forecast__completion-note--warning {
-  color: var(--pm-warning);
+  color: var(--pm-text-primary);
+  font-weight: 600;
 }
 
 .pm-forecast__completion-note--error {
@@ -171,7 +170,7 @@
 .pm-forecast__disclosure-summary {
   margin-left: auto;
   font-family: var(--pm-font-mono);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-text-muted);
 }
@@ -201,10 +200,8 @@
 
 .pm-forecast__section-title {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
   color: var(--pm-text-muted);
 }
 
@@ -219,7 +216,7 @@
   flex-direction: column;
   gap: var(--pm-space-2);
   font-family: var(--pm-font-mono);
-  font-size: 10.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-text-secondary);
 }
@@ -238,12 +235,12 @@
 /* ── Issues / coverage ───────────────────────────────────────────── */
 
 .pm-forecast__issue {
-  border-left: 2px solid var(--pm-warning);
+  border: 1px solid var(--pm-border);
   padding: var(--pm-space-2) var(--pm-space-3);
   font-size: 12px;
   color: var(--pm-text-secondary);
   background-color: var(--pm-elevated);
-  border-radius: 0 var(--pm-radius-xs) var(--pm-radius-xs) 0;
+  border-radius: var(--pm-radius-xs);
 }
 
 .pm-forecast__issue--error {
@@ -279,10 +276,8 @@
 
 .pm-forecast__config-label {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
   color: var(--pm-text-muted);
 }
 
@@ -335,7 +330,7 @@
 .pm-forecast__button--primary {
   background-color: var(--pm-accent-strong);
   border-color: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-forecast__button--primary:hover {
@@ -376,10 +371,8 @@
   padding: 0 var(--pm-space-3) var(--pm-space-2);
   align-items: end;
   font-family: var(--pm-font-mono);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--pm-text-muted);
   border-bottom: 1px solid var(--pm-border);
   margin-bottom: var(--pm-space-1);
@@ -435,8 +428,8 @@
 
 .pm-forecast__axis-asof {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
-  color: var(--pm-warning);
+  font-size: var(--pm-font-section-label-size);
+  color: var(--pm-accent-ink);
   white-space: nowrap;
 }
 
@@ -445,7 +438,7 @@
   top: 0;
   width: 2px;
   height: 14px;
-  background-color: var(--pm-warning);
+  background-color: var(--pm-accent);
 }
 
 .pm-forecast__axis-forecast {
@@ -497,7 +490,7 @@
   position: absolute;
   left: 4px;
   top: 2px;
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
@@ -516,9 +509,9 @@
 }
 
 .pm-forecast__row-timeline-duration {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
   white-space: nowrap;
 }
 
@@ -528,12 +521,12 @@
 
 @media (prefers-color-scheme: light) {
   .pm-forecast__row--member .pm-forecast__row-timeline-duration {
-    color: var(--pm-text-on-focus);
+    color: var(--pm-on-accent);
   }
 }
 
 :root[data-theme="light"] .pm-forecast__row--member .pm-forecast__row-timeline-duration {
-  color: var(--pm-text-on-focus);
+  color: var(--pm-on-accent);
 }
 
 .pm-forecast__row-timeline-marker {
@@ -565,13 +558,13 @@
 }
 
 .pm-forecast__row-timeline-note {
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
 .pm-forecast__row-pace {
   font-family: var(--pm-font-mono);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
   white-space: nowrap;
 }
@@ -605,7 +598,7 @@
 .pm-forecast__summary-label--workdone {
   position: absolute;
   top: 20px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-primary);
   white-space: nowrap;
   transform: translateX(-100%);
@@ -620,7 +613,7 @@
 .pm-forecast__summary-label--forecast {
   position: absolute;
   top: 36px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
   color: var(--pm-bar);
   white-space: nowrap;
@@ -630,14 +623,14 @@
 
 .pm-forecast__summary-tick--today {
   height: 12px;
-  background-color: var(--pm-warning);
+  background-color: var(--pm-accent);
 }
 
 .pm-forecast__summary-label--today {
   position: absolute;
   top: 14px;
-  font-size: 10px;
-  color: var(--pm-warning);
+  font-size: var(--pm-font-section-label-size);
+  color: var(--pm-accent-ink);
   white-space: nowrap;
   padding-left: 6px;
 }
@@ -680,7 +673,7 @@
 }
 
 .pm-forecast__lanes-page-label {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
 }
 
@@ -735,14 +728,18 @@
   border: 0;
 }
 
+.pm-forecast__lane-segment--busy .pm-forecast__lane-segment-label {
+  color: var(--pm-on-accent);
+}
+
 .pm-forecast__lane-segment--idle {
   background-color: transparent;
   border: 1px dashed var(--pm-border-strong);
 }
 
 .pm-forecast__lane-segment-label {
-  font-size: 9px;
-  color: var(--pm-text-on-focus);
+  font-size: 12px;
+  color: var(--pm-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -773,10 +770,8 @@
 
 .pm-forecast__preview-label {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
   color: var(--pm-text-secondary);
 }
 
@@ -788,18 +783,19 @@
 
 .pm-forecast__preview-date {
   font-family: var(--pm-font-mono);
-  font-size: 10.5px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
 }
 
 .pm-forecast__preview-delta {
   font-family: var(--pm-font-mono);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
 }
 
 .pm-forecast__preview-delta--later {
-  color: var(--pm-warning);
+  color: var(--pm-text-primary);
+  font-weight: 600;
 }
 
 .pm-forecast__levers-group {
@@ -842,7 +838,7 @@
 }
 
 .pm-forecast__pacing-hint {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
 }
 
@@ -937,7 +933,7 @@
 .pm-forecast__slip-badge {
   display: inline-block;
   font-family: var(--pm-font-mono);
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   padding: 1px 5px;
   border-radius: var(--pm-radius-xs);
   border: 1px solid var(--pm-border-strong);
@@ -987,9 +983,7 @@
 
 .pm-forecast__row-done-label {
   font-family: var(--pm-font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
@@ -1011,19 +1005,18 @@
 }
 
 .pm-forecast__row-done-hint {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
   flex-shrink: 0;
 }
 
 .pm-forecast__row:focus-within {
   background-color: var(--pm-accent-soft);
-  box-shadow: inset 2px 0 0 var(--pm-focus);
 }
 
 /* Visible remove control on Priority rows and bucket members (UX-DR9) */
 .pm-forecast__row-remove {
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   line-height: 1;
   width: 16px;
   height: 16px;
@@ -1065,7 +1058,7 @@
 
 .pm-forecast__row-points {
   font-family: var(--pm-font-mono);
-  font-size: 10.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-text-secondary);
   width: 48px;
@@ -1093,13 +1086,13 @@
 
 .pm-forecast__row-window {
   font-family: var(--pm-font-mono);
-  font-size: 9.5px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   white-space: nowrap;
 }
 
 .pm-forecast__row-invalid {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-danger);
 }
 
@@ -1114,7 +1107,7 @@
 }
 
 .pm-forecast__row--member {
-  border-left: 3px solid var(--pm-flag-effort);
+  border-left: 1px solid var(--pm-border-strong);
 }
 
 /* Keyboard grab-and-drop (Story 21.4, AC 21.4-1): a grabbed row shows a
@@ -1192,7 +1185,7 @@
 }
 
 .pm-forecast__row-btn {
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   line-height: 1;
   padding: 4px 6px;
   background-color: var(--pm-elevated);
@@ -1221,7 +1214,7 @@
 }
 
 .pm-forecast__row-flag {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
@@ -1243,7 +1236,7 @@
 .pm-forecast__cause {
   font-size: 12px;
   color: var(--pm-text-secondary);
-  border-left: 2px solid var(--pm-border-strong);
+  border-left: 1px solid var(--pm-border-strong);
   padding-left: var(--pm-space-3);
 }
 
@@ -1258,7 +1251,7 @@
 .pm-forecast__scenario-timing {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   margin-top: var(--pm-space-2);
 }
 
@@ -1271,7 +1264,7 @@
 }
 
 .pm-forecast__row-expand {
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   padding: 3px 6px;
   background: transparent;
   border: 1px solid var(--pm-border);
@@ -1314,15 +1307,13 @@
 
 .pm-forecast__group-badge {
   font-family: var(--pm-font-mono);
-  font-size: 9.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--pm-flag-effort);
 }
 
 .pm-forecast__group-explanation {
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
   line-height: 1.4;
 }
@@ -1343,7 +1334,7 @@
 
 .pm-forecast__selection-hint {
   color: var(--pm-text-muted);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-forecast__selection-mode {
@@ -1366,7 +1357,7 @@
   flex-direction: column;
   gap: 2px;
   color: var(--pm-text-secondary);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-forecast__selection-mode-title {
@@ -1384,7 +1375,7 @@
 
 .pm-forecast__selection-count {
   color: var(--pm-text-secondary);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1395,7 +1386,7 @@
 
 .pm-forecast__button--small {
   padding: 3px 8px;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 /* ── Timeline details drawer (Story 19.4, AC 19.4-5) ─────────────────── */
@@ -1424,16 +1415,14 @@
 
 .pm-forecast__timeline-label {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--pm-text-muted);
 }
 
 .pm-forecast__timeline-value {
   font-family: var(--pm-font-mono);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-text-primary);
 }
@@ -1447,7 +1436,7 @@
 }
 
 .pm-forecast__timeline-note {
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
   font-style: italic;
   margin: 0;
@@ -1474,7 +1463,7 @@
 }
 
 .pm-forecast__rejection-dismiss {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
   color: var(--pm-danger);
   background: transparent;
@@ -1487,9 +1476,7 @@
 /* Historical level badge on saved scenarios (Story 21.9, AC 21.9-6). */
 .pm-forecast__scenario-level-badge {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   border: 1px solid var(--pm-border);
   border-radius: var(--pm-radius-xs);
@@ -1677,7 +1664,7 @@
   width: 1px;
   background: var(--pm-border-strong);
   opacity: 0;
-  transition: opacity 110ms ease-out;
+  transition: opacity var(--pm-motion-fast) var(--pm-ease-out);
 }
 
 .pm-forecast__resizer:hover::before,
@@ -1693,7 +1680,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pm-forecast__resizer::before {
-    transition: opacity 0ms;
+    transition: none;
   }
 }
 
@@ -1717,10 +1704,8 @@
   align-items: center;
   gap: var(--pm-space-2);
   font-family: var(--pm-font-mono);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--pm-text-muted);
   margin-bottom: var(--pm-space-3);
 }
@@ -1731,7 +1716,7 @@
 .pm-forecast__backlog-search {
   width: 100%;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-primary);
   background-color: var(--pm-canvas);
   border: 1px solid var(--pm-border);
@@ -1760,9 +1745,23 @@
   left: 0;
   width: 100%;
 }
+.pm-forecast__backlog-dropline {
+  position: absolute;
+  top: 0;
+  left: var(--pm-space-2);
+  right: var(--pm-space-2);
+  height: 2px;
+  background-color: var(--pm-accent);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 2;
+}
+.pm-forecast__backlog-row--dragging {
+  opacity: 0.55;
+}
 .pm-forecast__backlog-empty {
   padding: var(--pm-space-4);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 .pm-forecast__backlog-row {
@@ -1819,8 +1818,14 @@
   border: none;
   background: none;
   color: var(--pm-text-muted);
-  font-size: 8.5px;
+  font-size: var(--pm-font-section-label-size);
   line-height: 1;
+}
+
+.pm-forecast__group-grip {
+  display: inline-block;
+  vertical-align: -1px;
+  margin-right: var(--pm-space-1);
 }
 button.pm-forecast__backlog-caret {
   cursor: pointer;
@@ -1854,7 +1859,7 @@ button.pm-forecast__backlog-caret:hover {
 .pm-forecast__backlog-points {
   width: 44px;
   font-family: var(--pm-font-mono);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   text-align: right;
   color: var(--pm-text-primary);
   background-color: var(--pm-canvas);
@@ -1867,9 +1872,7 @@ button.pm-forecast__backlog-caret:hover {
   grid-column: 4 / span 2;
   justify-self: end;
   font-family: var(--pm-font-mono);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 /* Declared after the base tag so its single-column placement wins: a blocked
@@ -1911,7 +1914,7 @@ button.pm-forecast__backlog-caret:hover {
   gap: var(--pm-space-3);
   padding: var(--pm-space-2) var(--pm-space-3);
   margin-bottom: var(--pm-space-3);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
   background-color: var(--pm-elevated);
   border: 1px solid var(--pm-border);
@@ -1924,7 +1927,7 @@ button.pm-forecast__backlog-caret:hover {
 }
 .pm-forecast__level-chip-change {
   font: inherit;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   /* The resting --pm-accent measures 4.43:1 on the elevated chip in dark
      mode — under the 4.5:1 AA floor (surfaced by the first Forecast axe
      scan, Story 21.13 D2). Mix toward the theme's text color so contrast
@@ -1962,7 +1965,7 @@ button.pm-forecast__backlog-caret:hover {
 .pm-forecast__drawer-toggle {
   display: none;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-accent);
   background-color: var(--pm-surface);
   border: 1px solid var(--pm-border-strong);
@@ -1993,7 +1996,7 @@ button.pm-forecast__backlog-caret:hover {
 .pm-forecast__backlog-close {
   display: none;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   line-height: 1;
   margin-left: var(--pm-space-2);
   color: var(--pm-text-muted);
@@ -2014,7 +2017,7 @@ button.pm-forecast__backlog-caret:hover {
 .pm-forecast__rail-close {
   display: none;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   line-height: 1;
   color: var(--pm-text-muted);
   background: none;
@@ -2070,9 +2073,20 @@ button.pm-forecast__backlog-caret:hover {
   border-color: color-mix(in srgb, var(--pm-accent) 55%, transparent);
   background-color: var(--pm-accent-soft);
 }
+/* Dimmed by colour, not opacity: an opacity stack drops the label under 4.5:1. */
 .pm-forecast__level-option--disabled {
-  opacity: 0.55;
+  border-style: dashed;
   cursor: not-allowed;
+}
+.pm-forecast__level-option--disabled .pm-forecast__level-option-head {
+  color: var(--pm-text-secondary);
+}
+/* The chosen option keeps full ink on its tint, even when it has nothing to pick. */
+.pm-forecast__level-option--on.pm-forecast__level-option--disabled .pm-forecast__level-option-head {
+  color: var(--pm-text-primary);
+}
+.pm-forecast__level-option--disabled input {
+  opacity: 0.6;
 }
 .pm-forecast__level-option-body {
   display: flex;
@@ -2088,14 +2102,12 @@ button.pm-forecast__backlog-caret:hover {
 }
 .pm-forecast__level-option-count {
   font-family: var(--pm-font-mono);
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 .pm-forecast__level-option-soon {
   font-family: var(--pm-font-mono);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-flag-effort);
 }
 .pm-forecast__level-option-blurb {
@@ -2109,7 +2121,7 @@ button.pm-forecast__backlog-caret:hover {
   margin-top: var(--pm-space-6);
 }
 .pm-forecast__level-hint {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
@@ -2207,6 +2219,30 @@ button.pm-forecast__backlog-caret:hover {
   gap: var(--pm-space-5);
 }
 
+/* The item editor's scrim (Story 22.5). The class existed in the markup with
+   no rule at all, so the "modal" dialog rendered inline in the forecast flow
+   with no overlay. Both editors are modal surfaces, so this mirrors
+   `.pm-forecast__modal-backdrop`. */
+.pm-people-editor__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pm-space-4);
+  background-color: color-mix(in srgb, var(--pm-canvas) 65%, transparent);
+}
+
+/* Phone-panel body wrappers (mobile browser release). On desktop they add no
+   box of their own (`display: contents`), so each dialog keeps its original
+   flow and stays its own scroll container; below 768px the phone block at the
+   end of this file turns them into the single scrolling body of the panel. */
+.pm-people-editor__body,
+.pm-item-people-editor__body {
+  display: contents;
+}
+
 .pm-people-editor__header {
   display: flex;
   justify-content: space-between;
@@ -2267,7 +2303,7 @@ button.pm-forecast__backlog-caret:hover {
 }
 
 .pm-people-editor__formula {
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   font-family: var(--pm-font-mono);
   margin-top: var(--pm-space-1);
@@ -2358,7 +2394,7 @@ button.pm-forecast__backlog-caret:hover {
 
 .pm-people-editor__share-rounded {
   font-family: var(--pm-font-mono);
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
 }
 
@@ -2391,7 +2427,7 @@ button.pm-forecast__backlog-caret:hover {
 
 .pm-people-editor__btn-small {
   padding: 3px 8px;
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
 }
 
 .pm-people-editor__input {
@@ -2413,7 +2449,7 @@ button.pm-forecast__backlog-caret:hover {
 
 .pm-people-editor__field-error {
   color: var(--pm-danger);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   margin-top: 3px;
 }
 
@@ -2445,7 +2481,7 @@ button.pm-forecast__backlog-caret:hover {
 }
 
 .pm-people-editor__label {
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 500;
   color: var(--pm-text-secondary);
 }
@@ -2466,8 +2502,6 @@ button.pm-forecast__backlog-caret:hover {
   font-size: 12px;
   font-weight: 600;
   color: var(--pm-text-primary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .pm-people-editor__preview-desc {
@@ -2499,8 +2533,8 @@ button.pm-forecast__backlog-caret:hover {
 
 .pm-people-editor__tag {
   background-color: var(--pm-accent-strong);
-  color: var(--pm-text-on-focus);
-  font-size: 10px;
+  color: var(--pm-on-accent);
+  font-size: var(--pm-font-section-label-size);
   padding: 1px 4px;
   border-radius: 3px;
   margin-left: 4px;
@@ -2516,7 +2550,7 @@ button.pm-forecast__backlog-caret:hover {
 }
 
 .pm-people-editor__preview-footer {
-  font-size: 11.5px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-accent);
   font-weight: 500;
 }
@@ -2544,7 +2578,7 @@ button.pm-forecast__backlog-caret:hover {
   align-items: center;
   gap: var(--pm-space-2);
   padding: var(--pm-space-2) var(--pm-space-3);
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
   background-color: var(--pm-elevated);
   border: 1px solid var(--pm-border);
@@ -2557,7 +2591,7 @@ button.pm-forecast__backlog-caret:hover {
 }
 .pm-forecast__mode-select {
   font: inherit;
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   font-weight: 600;
   color: var(--pm-text-primary);
   background: transparent;
@@ -2618,23 +2652,21 @@ button.pm-forecast__backlog-caret:hover {
   color: var(--pm-text-primary);
 }
 .pm-forecast__row-assign--missing {
-  color: var(--pm-warn);
+  color: var(--pm-text-primary);
   font-weight: 600;
 }
 .pm-forecast__row-assign--unassigned {
   color: var(--pm-text-secondary);
 }
 .pm-forecast__row-milestone-tag {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-muted);
   font-style: italic;
 }
 .pm-forecast__row-bottleneck-tag {
-  font-size: 10px;
+  font-size: var(--pm-font-section-label-size);
   font-family: var(--pm-font-mono);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   padding: 1px 4px;
   border-radius: var(--pm-radius-xs);
   background-color: var(--pm-accent-soft);
@@ -2655,6 +2687,10 @@ button.pm-forecast__backlog-caret:hover {
 
 /* ── Staffing Scenario Draft & Preview (Story 23.4, SF-UX8, SF-UX9) ── */
 .pm-forecast__scenario-draft-context {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--pm-space-5);
+  row-gap: var(--pm-space-1);
   font-size: 12px;
   color: var(--pm-text-secondary);
   margin-bottom: var(--pm-space-2);
@@ -2775,9 +2811,9 @@ button.pm-forecast__backlog-caret:hover {
   gap: var(--pm-space-2);
   padding: var(--pm-space-3);
   margin-bottom: var(--pm-space-2);
-  border: 1px solid var(--pm-warn);
+  border: 1px solid var(--pm-border-strong);
   border-radius: var(--pm-radius-sm);
-  background-color: var(--pm-warn-bg);
+  background-color: var(--pm-elevated);
 }
 .pm-forecast__scenario-discard p {
   margin: 0;
@@ -2869,7 +2905,7 @@ button.pm-forecast__backlog-caret:hover {
   color: var(--pm-text-primary);
 }
 .pm-item-people-editor__item-weight {
-  font-size: 11px;
+  font-size: var(--pm-font-section-label-size);
   color: var(--pm-text-secondary);
 }
 .pm-item-people-editor__footer {
@@ -2886,3 +2922,278 @@ button.pm-forecast__backlog-caret:hover {
 }
 
 
+
+/* ── Phone layout (mobile browser release) ──────────────────────────────
+   Below 768px the planning list stops being a five-column table: the header
+   keeps only the sprint axis, each planning row stacks into rank + title +
+   points, then the assignment, then the timeline track across the full
+   width, and the People editor's roster wraps its actions and scrolls inside
+   its own wrapper.
+
+   The 767 literal mirrors `PHONE_BREAKPOINT_PX = 768` in
+   `src/adapters/ui/shell/responsive.ts` (a media query cannot read a custom
+   property). This is the only phone breakpoint in this file and it leaves
+   the 1279/1099/899 blocks above untouched. Meridian tokens only: no colour
+   literals, no shadows, no transitions. */
+
+@media (max-width: 767px) {
+  .pm-forecast__table-header {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--pm-space-1);
+  }
+
+  /* The column labels are decorative (`aria-hidden`); every control in the
+     row carries its own label, so the phone header keeps only the axis. */
+  .pm-forecast__table-header .pm-forecast__th {
+    display: none;
+  }
+
+  .pm-forecast__row {
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    grid-template-areas:
+      'priority title points'
+      'assign assign assign'
+      'timeline timeline timeline';
+    align-items: start;
+    row-gap: var(--pm-space-2);
+  }
+
+  .pm-forecast__row-priority {
+    grid-area: priority;
+    width: auto;
+    align-items: flex-start;
+  }
+
+  .pm-forecast__row-feature-col {
+    grid-area: title;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--pm-space-1);
+    overflow: visible;
+  }
+
+  .pm-forecast__row-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  .pm-forecast__row-actions {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .pm-forecast__row-assignment-cell {
+    grid-area: assign;
+    width: auto;
+    overflow: visible;
+  }
+
+  .pm-forecast__row-assign {
+    max-width: 100%;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .pm-forecast__row-points-col {
+    grid-area: points;
+    justify-content: flex-start;
+  }
+
+  .pm-forecast__row-timeline {
+    grid-area: timeline;
+  }
+
+  .pm-forecast__group-header {
+    flex-wrap: wrap;
+    row-gap: var(--pm-space-2);
+  }
+
+  /* Long names, reasons and review copy wrap rather than widen the page. */
+  .pm-forecast__group-explanation,
+  .pm-forecast__empty-copy,
+  .pm-forecast__completion-note,
+  .pm-forecast__completion-value,
+  .pm-forecast__completion-date,
+  .pm-forecast__rejection-text,
+  .pm-forecast__selection-mode-copy,
+  .pm-forecast__timeline-value,
+  .pm-forecast__scenario-unavailable-note,
+  .pm-forecast__whatif-summary {
+    overflow-wrap: anywhere;
+  }
+
+  /* Thumb-sized authoring controls in a row. */
+  .pm-forecast__row-expand,
+  .pm-forecast__row-btn {
+    min-height: 44px;
+  }
+
+  /* ── People editors: full-width phone panels ────────────────────────
+     Both editors opt into the shared contract in ../phone-panel.css: the
+     dialog becomes a full-width panel whose header pins, whose body is the
+     only scrolling region and whose commit/cancel row stays above the
+     on-screen keyboard. Declarations the contract also makes are repeated
+     with the panel's own specificity so the layout does not depend on
+     stylesheet order. */
+
+  /* Inside the fixed scrim the panel needs no stacking level of its own:
+     keeping the contract's 1000 here would paint the editor over the
+     discard / removal confirmations that are its siblings in the scrim. */
+  .pm-people-editor.pm-phone-panel {
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    z-index: auto;
+  }
+
+  .pm-item-people-editor.pm-phone-panel {
+    max-width: 100%;
+  }
+
+  .pm-phone-panel .pm-people-editor__header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--pm-space-3);
+    padding: var(--pm-space-3) max(var(--pm-space-4), env(safe-area-inset-right, 0px))
+      var(--pm-space-3) max(var(--pm-space-4), env(safe-area-inset-left, 0px));
+    background-color: var(--pm-surface);
+    border-bottom: 1px solid var(--pm-border);
+  }
+
+  .pm-people-editor__close-button,
+  .pm-phone-panel .pm-people-editor__close {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .pm-phone-panel .pm-people-editor__close {
+    padding: 0;
+    background-color: transparent;
+    border: 0;
+    color: var(--pm-text-secondary);
+    font-size: 16px;
+    cursor: pointer;
+  }
+
+  .pm-people-editor.pm-phone-panel .pm-people-editor__body,
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pm-space-4);
+    padding: var(--pm-space-3) max(var(--pm-space-4), env(safe-area-inset-right, 0px))
+      var(--pm-space-6) max(var(--pm-space-4), env(safe-area-inset-left, 0px));
+  }
+
+  .pm-people-editor.pm-phone-panel .pm-people-editor__footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--pm-space-3);
+    padding: var(--pm-space-3) max(var(--pm-space-4), env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--pm-space-3) + env(safe-area-inset-bottom, 0px));
+    background-color: var(--pm-surface);
+    border-top: 1px solid var(--pm-border);
+  }
+
+  /* Touch floor for every control inside the two editors. */
+  .pm-people-editor.pm-phone-panel .pm-people-editor__input,
+  .pm-people-editor.pm-phone-panel .pm-people-editor__action-link,
+  .pm-people-editor.pm-phone-panel .pm-people-editor__btn-small,
+  .pm-people-editor.pm-phone-panel .pm-forecast__button,
+  .pm-item-people-editor.pm-phone-panel .pm-forecast__button,
+  .pm-item-people-editor.pm-phone-panel .pm-people-editor__actions,
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__search {
+    min-height: 44px;
+  }
+
+  /* 16px inputs: iOS Safari zooms the page when a smaller field takes focus. */
+  .pm-people-editor.pm-phone-panel .pm-people-editor__input,
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__search {
+    font-size: 1rem;
+  }
+
+  /* The roster keeps its table semantics and scrolls inside this wrapper
+     instead of clipping the Actions column. */
+  .pm-people-editor__table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+
+  .pm-people-editor__table th,
+  .pm-people-editor__table td {
+    padding: var(--pm-space-1) var(--pm-space-2);
+  }
+
+  .pm-people-editor__actions-group {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .pm-people-editor__form-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pm-people-editor__form-field--weight {
+    flex: 1 1 auto;
+  }
+
+  .pm-people-editor__notice-copy,
+  .pm-people-editor__formula,
+  .pm-people-editor__preview-desc,
+  .pm-people-editor__empty-text {
+    overflow-wrap: anywhere;
+  }
+
+  /* ── Item people editor: search and roster in the one panel body ──── */
+
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__search-box,
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__list {
+    padding: 0;
+  }
+
+  /* One scroll region only: the panel body scrolls, not the nested roster. */
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__list {
+    max-height: none;
+    overflow-y: visible;
+    overscroll-behavior: auto;
+  }
+
+  /* A roster entry is a selection row, not a text-entry row: the contract
+     stacks `label` content for fields, so keep the checkbox and the person
+     side by side here. */
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__item {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--pm-space-3);
+    min-height: 44px;
+    padding: var(--pm-space-2) var(--pm-space-3);
+  }
+
+  .pm-item-people-editor.pm-phone-panel .pm-item-people-editor__footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pm-space-3);
+    margin-top: 0;
+    padding: var(--pm-space-3) max(var(--pm-space-4), env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--pm-space-3) + env(safe-area-inset-bottom, 0px));
+    background-color: var(--pm-surface);
+    border-top: 1px solid var(--pm-border);
+  }
+
+  .pm-item-people-editor.pm-phone-panel .pm-people-editor__actions {
+    display: flex;
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    gap: var(--pm-space-2);
+  }
+}

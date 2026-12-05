@@ -8,12 +8,13 @@
 import React, { forwardRef, useRef, useEffect, useState } from 'react';
 import type { VisibleOutlineRow } from '../../../application/outline/outline-visible.projection';
 import type { DeliveryStatus, NodeType } from '../../../domain/tree/node.entity';
+import type { StructuralGesture } from '../../../domain/tree/move-node.policy';
 import { NODE_TYPE_OPTIONS, matchNodeTypeFuzzy, formatNodeTypeLabel } from '../../../domain/tree/node-type.policy';
+import { OutlineIcon } from './outline-icons';
 import { DELIVERY_STATUS_OPTIONS, deliveryStatusLabel, deliveryStatusModifier, findingSeverityLabel } from '../vocabulary';
 import { MarkdownViewer } from '../markdown/markdown-viewer';
 import { MarkdownEditor } from '../markdown/markdown-editor';
 import { NODE_BRIEF_TEMPLATES, templateForNodeType } from '../../../domain/templates/node-brief-templates';
-import { OutlineIcon } from './outline-icons';
 import './outline-row.css';
 
 export interface OutlineRowProps {
@@ -45,6 +46,18 @@ export interface OutlineRowProps {
   onOpenEffortModal?: (nodeId: string) => void;
   onOpenInspector?: (nodeId: string, tab?: 'brief' | 'questions' | 'acceptance' | 'unlocks') => void;
   onToggleBodyEdit?: (nodeId: string) => void;
+  /**
+   * Append a child of this row (phone authoring affordance). Undefined in
+   * read-only surfaces so the control is never rendered there.
+   */
+  onAddChild?: (nodeId: string) => void;
+  /**
+   * Structural move from the phone row menu (Indent / Outdent / MoveUp /
+   * MoveDown). Phones have no keyboard and drag-reparenting is impractical on
+   * a short list, so the same domain gestures the structural keys use are
+   * offered as menu items. Undefined in read-only surfaces.
+   */
+  onStructuralAction?: (nodeId: string, gesture: StructuralGesture) => void;
   coherenceFinding?: import('../../../contracts/analysis-protocol').CoherenceFinding | null;
   onDismissFinding?: (finding: import('../../../contracts/analysis-protocol').CoherenceFinding) => void;
   onDragStartInit?: (e: React.PointerEvent, nodeId: string) => void;
@@ -76,6 +89,8 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
     onOpenEffortModal,
     onOpenInspector,
     onToggleBodyEdit,
+    onAddChild,
+    onStructuralAction,
     coherenceFinding = null,
     onDismissFinding,
     onDragStartInit,
@@ -85,9 +100,11 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
   const inputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const statusContainerRef = useRef<HTMLDivElement>(null);
+  const actionsContainerRef = useRef<HTMLSpanElement>(null);
   const [isTypeDropdownOpen, setIsTypeDropdownOpen] = useState(false);
   const [typeSearch, setTypeSearch] = useState('');
   const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false);
+  const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
 
   useEffect(() => {
     if (!isFocused || !inputRef.current || isEditingBody) return;
@@ -129,15 +146,87 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
     };
   }, [isStatusMenuOpen]);
 
+  // Close the phone row-actions menu on an outside tap or Escape. Escape
+  // returns focus to the trigger instead of dropping the keyboard user on the
+  // document body.
+  useEffect(() => {
+    if (!isActionsMenuOpen) return;
+    const onPointerDown = (e: PointerEvent): void => {
+      if (!actionsContainerRef.current?.contains(e.target as Node)) {
+        setIsActionsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      setIsActionsMenuOpen(false);
+      actionsContainerRef.current
+        ?.querySelector<HTMLButtonElement>('.pm-outline-row__touch-btn')
+        ?.focus();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [isActionsMenuOpen]);
+
   const indentGuides = Array.from({ length: row.depth }, (_, i) => (
     <span key={i} className="pm-outline-row__indent-guide" aria-hidden="true" />
   ));
 
+  // Accessible-name suffix for the row's controls: every control names the
+  // item it acts on so a screen reader can tell twenty "Add child" buttons
+  // apart inside one tree.
+  const displayTitle = row.title || 'untitled item';
+
   const handleCaretClick = (e: React.MouseEvent): void => {
-    if (row.hasChildren && onToggleExpand) {
-      e.stopPropagation();
-      onToggleExpand(row.nodeId);
+    // The caret only renders as a button on rows that have children, so this
+    // is always an expand/collapse gesture — never a row focus.
+    e.stopPropagation();
+    onToggleExpand?.(row.nodeId);
+  };
+
+  // Explicit inspect action for touch. Same path as the brief metadata button so
+  // there is one inspector entry point, not two behaviours.
+  const openInspector = (): void => {
+    if (onOpenInspector) {
+      onOpenInspector(row.nodeId, 'brief');
+    } else if (onToggleBodyEdit) {
+      onToggleBodyEdit(row.nodeId);
     }
+  };
+
+  // Rename = focus + select the one title input, so the whole title is
+  // replaced by the first keystroke instead of edited character by character.
+  const startRename = (): void => {
+    onFocus?.();
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.select();
+  };
+
+  /**
+   * Runs a row action from the phone row-actions menu: returns focus to the
+   * disclosure (a panel opened from an item captures that as its trigger and
+   * restores it on close), closes the menu, then performs the action. The
+   * row's own onClick focuses the row and force-focuses the title input, so
+   * every item stops propagation exactly like the controls it replaced.
+   */
+  const runRowAction = (action: () => void) => (e: React.MouseEvent): void => {
+    e.stopPropagation();
+    actionsContainerRef.current?.querySelector<HTMLButtonElement>('.pm-outline-row__touch-btn')?.focus();
+    setIsActionsMenuOpen(false);
+    action();
+  };
+
+  // Keyboard activation of a row control must not fall through to the row's
+  // Enter binding, which creates a sibling: keep the keydown on the control so
+  // its own default activation (Enter / Space -> click) still fires. Same
+  // guard the sibling cue already uses.
+  const keepActivationKeyOnControl = (e: React.KeyboardEvent): void => {
+    if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
@@ -269,15 +358,38 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
         ⋮⋮
       </button>
 
-      {/* 3. Caret (11px) */}
-      <span
-        className={`pm-outline-row__caret ${!row.hasChildren ? 'pm-outline-row__caret--leaf' : ''}`}
-        onClick={handleCaretClick}
-        role="presentation"
-        aria-hidden="true"
-      >
-        {row.hasChildren ? (row.isExpanded ? '▼' : '▶') : '•'}
-      </span>
+      {/* 3. Caret (11px desktop track, 44px touch target on phones).
+          A real disclosure button when the node has children: it is the only
+          expand/collapse affordance a touch user can reach (no hover). Leaves
+          keep the non-interactive glyph. */}
+      {row.hasChildren ? (
+        <button
+          type="button"
+          className="pm-outline-row__caret"
+          aria-label={`${row.isExpanded ? 'Collapse' : 'Expand'} ${displayTitle}`}
+          aria-expanded={row.isExpanded}
+          onKeyDown={keepActivationKeyOnControl}
+          onClick={handleCaretClick}
+        >
+          <svg
+            className="pm-outline-row__caret-icon"
+            width="10"
+            height="10"
+            viewBox="0 0 10 10"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path d="M3.5 2 6.5 5 3.5 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      ) : (
+        <span
+          className="pm-outline-row__caret pm-outline-row__caret--leaf"
+          aria-hidden="true"
+        >
+          •
+        </span>
+      )}
 
       {/* Acceptance Criteria Checkbox (Story 3.5) */}
       {row.nodeType === 'AcceptanceCriterion' && (
@@ -303,7 +415,7 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
           }}
           title="Click or press ':' to change type"
         >
-          {row.typeTag ? row.typeTag.toUpperCase() : 'NO TYPE'}
+          {row.nodeType ? formatNodeTypeLabel(row.nodeType) : (row.typeTag ?? 'No type')}
         </button>
 
         {isTypeDropdownOpen && (
@@ -610,6 +722,148 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
 
       </div>
 
+      {/* Phone-only band break. Below the 768px breakpoint the row's single
+          line becomes two stacked bands (hierarchy + title, then metadata). A
+          wrapping flex row can only be broken at a deterministic point by a
+          zero-height full-width spacer, and a `display: none` child is not a
+          grid item, so the desktop 7-track grid is unaffected. Orders live in
+          the phone block of outline-row.css. */}
+      <span
+        className="pm-outline-row__band-break pm-outline-row__band-break--meta"
+        aria-hidden="true"
+      />
+
+      {/* Phone row-actions menu. Below the breakpoint the authoring actions
+          collapse into one disclosure instead of a third band: a phone row
+          stays close to a desktop row's height, and every action (including
+          the structural moves that need a keyboard on desktop) stays one tap
+          away. Hidden above the breakpoint so the desktop row keeps its 7
+          tracks and its always-visible controls. */}
+      <span className="pm-outline-row__touch-actions" ref={actionsContainerRef}>
+        <button
+          type="button"
+          className="pm-outline-row__touch-btn pm-outline-row__touch-btn--menu"
+          aria-label={`Actions for ${displayTitle}`}
+          aria-haspopup="menu"
+          aria-expanded={isActionsMenuOpen}
+          title="Actions"
+          onKeyDown={keepActivationKeyOnControl}
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsActionsMenuOpen((open) => !open);
+          }}
+        >
+          ⋯
+        </button>
+        {isActionsMenuOpen && (
+          <div
+            className="pm-outline-row__actions-menu"
+            role="menu"
+            aria-label={`Actions for ${displayTitle}`}
+          >
+            {onAddChild && (
+              <button
+                type="button"
+                role="menuitem"
+                className="pm-outline-row__actions-item"
+                data-authoring="true"
+                onKeyDown={keepActivationKeyOnControl}
+                onClick={runRowAction(() => onAddChild(row.nodeId))}
+              >
+                Add child
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="pm-outline-row__actions-item"
+              onKeyDown={keepActivationKeyOnControl}
+              onClick={runRowAction(openInspector)}
+            >
+              Inspect
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="pm-outline-row__actions-item"
+              data-authoring="true"
+              onKeyDown={keepActivationKeyOnControl}
+              onClick={runRowAction(startRename)}
+            >
+              Rename
+            </button>
+            {onStructuralAction && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pm-outline-row__actions-item"
+                  data-authoring="true"
+                  onKeyDown={keepActivationKeyOnControl}
+                  onClick={runRowAction(() => onStructuralAction(row.nodeId, 'MoveUp'))}
+                >
+                  Move up
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pm-outline-row__actions-item"
+                  data-authoring="true"
+                  onKeyDown={keepActivationKeyOnControl}
+                  onClick={runRowAction(() => onStructuralAction(row.nodeId, 'MoveDown'))}
+                >
+                  Move down
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pm-outline-row__actions-item"
+                  data-authoring="true"
+                  onKeyDown={keepActivationKeyOnControl}
+                  onClick={runRowAction(() => onStructuralAction(row.nodeId, 'Indent'))}
+                >
+                  Indent
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pm-outline-row__actions-item"
+                  data-authoring="true"
+                  onKeyDown={keepActivationKeyOnControl}
+                  onClick={runRowAction(() => onStructuralAction(row.nodeId, 'Outdent'))}
+                >
+                  Outdent
+                </button>
+              </>
+            )}
+            {onOpenScheduleEditor && (
+              <button
+                type="button"
+                role="menuitem"
+                className="pm-outline-row__actions-item"
+                data-authoring="true"
+                onKeyDown={keepActivationKeyOnControl}
+                onClick={runRowAction(() => onOpenScheduleEditor(row.nodeId))}
+              >
+                Schedule…
+              </button>
+            )}
+            {onOpenEdgeInspector && (
+              <button
+                type="button"
+                role="menuitem"
+                className="pm-outline-row__actions-item"
+                data-authoring="true"
+                onKeyDown={keepActivationKeyOnControl}
+                onClick={runRowAction(() => onOpenEdgeInspector(row.nodeId))}
+              >
+                Unlock relationships
+              </button>
+            )}
+          </div>
+        )}
+      </span>
+
       {/* Inline Body Text Session (Story 2.3 AC3, Story 16.2) */}
       {isEditingBody ? (
         <div className="pm-outline-row__body-container">
@@ -653,7 +907,7 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
       {isFocused && coherenceFinding && !isEditingBody && (
         <div className="pm-outline-row__advisory-banner">
           <span className="pm-outline-row__advisory-text">
-            ⚠️ <strong>{coherenceFinding.title}:</strong> {coherenceFinding.narrative}
+            <strong>{coherenceFinding.title}:</strong> {coherenceFinding.narrative}
           </span>
           {onDismissFinding && (
             <button

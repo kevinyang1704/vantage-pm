@@ -424,7 +424,7 @@ describe('ForecastWorkspace — Story 22.5 Staffed Forecasting Experience', () =
       expect(html).toContain('20 pts equivalent');
 
       // Bucket header and details
-      expect(html).toContain('FIXED ASSIGNMENTS');
+      expect(html).toContain('Fixed assignments');
       expect(html).toContain('Feature Beta is the bottleneck');
       expect(html).toContain("Ada's two-sprint idle period");
 
@@ -460,9 +460,9 @@ describe('ForecastWorkspace — Story 22.5 Staffed Forecasting Experience', () =
         .replace(/&#x27;/g, "'");
 
       // Shared bucket badges and premise
-      expect(html).toContain('EQUAL CAPACITY SHARE');
+      expect(html).toContain('Equal capacity share');
       expect(html).toContain("each receiving 1/2 of the team's capacity per sprint");
-      expect(html).not.toContain('FIXED ASSIGNMENTS');
+      expect(html).not.toContain('Fixed assignments');
 
       // Shared rail arithmetic
       expect(html).toContain('Exact ratio');

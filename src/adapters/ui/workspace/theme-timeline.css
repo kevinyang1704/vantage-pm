@@ -9,7 +9,6 @@
   /* Two rows: month/year ticks on top, the Today label beneath them, so the
      label never collides with a month name near a month boundary. */
   height: 36px;
-  border-bottom: 1px solid var(--pm-border);
 }
 
 .pm-theme-timeline-axis__tick {
@@ -17,8 +16,9 @@
   top: 0;
   transform: translateX(-50%);
   white-space: nowrap;
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 400;
   color: var(--pm-text-muted);
 }
 
@@ -29,12 +29,12 @@
 
 .pm-theme-timeline-axis__today-label {
   position: absolute;
-  bottom: 3px;
+  bottom: 2px;
   transform: translateX(-50%);
   white-space: nowrap;
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
-  color: var(--pm-accent);
+  font-family: var(--pm-font-mono);
+  font-size: var(--pm-font-figure-sm-size);
+  color: var(--pm-accent-ink);
 }
 
 .pm-theme-timeline-axis__today-label--start {
@@ -65,16 +65,16 @@
 
 .pm-theme-timeline-lane__chart {
   position: relative;
-  height: 22px;
-  background-color: var(--pm-grid);
+  height: 16px;
+  background-color: var(--pm-elevated);
   border-radius: var(--pm-radius-sm);
   overflow: hidden;
 }
 
 .pm-theme-timeline-lane__bar {
   position: absolute;
-  top: 5px;
-  height: 12px;
+  top: 4px;
+  height: 8px;
   border-radius: var(--pm-radius-sm);
   background-color: var(--pm-bar);
   min-width: 2px;
@@ -90,38 +90,68 @@
 }
 
 .pm-theme-timeline-lane__dates {
-  font-family: var(--pm-font-mono-meta-sm-family);
-  font-size: var(--pm-font-mono-meta-sm-size);
+  font-family: var(--pm-font-mono);
+  font-size: var(--pm-font-figure-sm-size);
+  font-variant-numeric: tabular-nums;
   color: var(--pm-text-muted);
 }
 
+/* A quiet text link: the row already says which theme it is. */
 .pm-theme-timeline-open {
-  margin-top: 3px;
-  padding: 2px 7px;
+  margin-top: 2px;
+  padding: 0;
   align-self: flex-start;
-  background-color: transparent;
-  color: var(--pm-text-secondary);
-  border: 1px solid var(--pm-border);
-  border-radius: var(--pm-radius-DEFAULT);
-  font-family: var(--pm-font-control-family);
-  font-size: var(--pm-font-control-size);
+  background: none;
+  border: 0;
+  color: var(--pm-accent-ink);
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-section-label-size);
   cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+  transition: color var(--pm-motion-fast) var(--pm-ease-out);
 }
 
 .pm-theme-timeline-open:hover {
-  color: var(--pm-text-primary);
-  border-color: var(--pm-border-strong);
-}
-
-.pm-theme-timeline-open:focus-visible {
-  outline: none;
-  color: var(--pm-text-on-focus);
-  background-color: var(--pm-focus-bg);
-  box-shadow: inset 0 0 0 1px var(--pm-focus);
+  text-decoration-color: currentColor;
 }
 
 .pm-theme-col__timeline-empty {
   font-family: var(--pm-font-mono-meta-sm-family);
   font-size: var(--pm-font-mono-meta-sm-size);
   color: var(--pm-text-muted);
+}
+
+/* ── Phone layout (mobile browser release) ──────────────────────────────
+   Mirrors `PHONE_BREAKPOINT_PX` (768) in ../shell/responsive.ts. On a phone
+   the theme row stacks (see workspace-overview.css), so the lane and its dates
+   take the full row width and this file only has to keep the axis labels
+   inside the track and give the one action a touch-sized box. Desktop keeps
+   every rule above untouched. */
+@media (max-width: 767px) {
+  /* The first and last projected ticks sit at or near the track's edges, where
+     a centred label would spill over the row. Anchoring them is a phone-only
+     refinement: the classes are inert above the breakpoint, so desktop keeps
+     its centred labels and identical geometry. */
+  .pm-theme-timeline-axis__tick--start {
+    transform: none;
+  }
+
+  .pm-theme-timeline-axis__tick--end {
+    transform: translateX(-100%);
+  }
+
+  /* Planned dates under their bar, wrapping rather than widening the card. */
+  .pm-theme-timeline-lane__dates {
+    overflow-wrap: anywhere;
+  }
+
+  /* Open Gantt sorts with the row's other bands as well as gaining the touch
+     floor; the order value lives in workspace-overview.css next to the row
+     layout it belongs to. */
+  .pm-theme-timeline-open {
+    min-height: 44px;
+    margin-top: 0;
+  }
 }

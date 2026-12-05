@@ -7,6 +7,9 @@
  * everything it depends on is done or finishes in an earlier sprint. Cards
  * not placed by hand are placed by the forecast in rank order, in whatever
  * room is left. Each sprint's capacity can be changed on its own.
+ *
+ * Below the shell's phone breakpoint the Delivery Board shows the phone
+ * Forecast (`phone-forecast.tsx`) instead of this board.
  */
 
 import { useMemo, useRef, useState } from 'react';
@@ -20,9 +23,11 @@ import {
   type SprintBoardColumn,
   type SprintBoardProjection,
 } from '../../../application/forecast/sprint-board-projection';
-import { evaluateSprintPlanChange, type SprintPlanVerdict } from '../../../domain/forecast/sprint-placement.policy';
+import { type SprintPlanVerdict } from '../../../domain/forecast/sprint-placement.policy';
+import { useSprintPlanActions } from './use-sprint-plan-actions';
 
 const SPRINTS_PER_PAGE = 4;
+
 
 export interface SprintBoardProps {
   readonly board: SprintBoardProjection;
@@ -95,7 +100,6 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
   const [query, setQuery] = useState('');
   const [effortDrafts, setEffortDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const [capacityEdit, setCapacityEdit] = useState<{ sprint: number; value: string } | null>(null);
-  const [busy, setBusy] = useState(false);
   const [showDelivered, setShowDelivered] = useState(true);
   /** The refused sprint the pointer was last over: the browser fires no drop there. */
   const refusedTargetRef = useRef<string | null>(null);
@@ -106,22 +110,14 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
   const safePage = Math.min(page, pageCount - 1);
   const visible = board.columns.slice(safePage * SPRINTS_PER_PAGE, safePage * SPRINTS_PER_PAGE + SPRINTS_PER_PAGE);
 
-  const titleOf = (id: string): string =>
-    board.cards.get(id)?.title ?? backlogItems.find((item) => item.id === id)?.title ?? 'Untitled work';
-
-  const dropItem = (id: string) => {
-    const card = board.cards.get(id);
-    if (card) {
-      return {
-        id,
-        points: card.remainingPoints,
-        delivered: card.deliveryStatus === 'delivered',
-        blocked: card.blocked,
-      };
-    }
-    const item = backlogItems.find((candidate) => candidate.id === id);
-    return { id, points: item?.points ?? null, delivered: deliveredIds.has(id), blocked: false };
-  };
+  const { busy, titleOf, dropItem, refusal, save, placeInto, unplace } = useSprintPlanActions({
+    board,
+    backlogItems,
+    deliveredIds,
+    onSetSprintPlan,
+    onAnnounce,
+    onError,
+  });
 
   /** Verdict for dropping the dragged card into each visible sprint. */
   const verdicts = useMemo(() => {
@@ -130,63 +126,6 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
     for (const column of visible) map.set(column.sprint, evaluateSprintDrop(board, dropItem(draggingId), column.sprint));
     return map;
   }, [draggingId, board, visible]);
-
-  const refusal = (verdict: Extract<SprintPlanVerdict, { ok: false }>, subject: string, sprint: number | null): string => {
-    const reason = describeHold(verdict.reason, titleOf);
-    if (verdict.displaced.length > 0) {
-      const names = verdict.displaced.map(titleOf).join(', ');
-      const where = `${names} would no longer fit where ${verdict.displaced.length === 1 ? 'it is' : 'they are'}.`;
-      return sprint !== null ? `${subject} can't go in Sprint ${sprint}: ${where}` : where;
-    }
-    return sprint !== null ? `${subject} can't go in Sprint ${sprint}. ${reason}` : reason;
-  };
-
-  const save = async (sprintPlan: ForecastSprintPlan, success: string, addFeatureId?: string): Promise<void> => {
-    if (!onSetSprintPlan) return;
-    setBusy(true);
-    try {
-      const ok = await onSetSprintPlan(sprintPlan, addFeatureId);
-      if (ok) {
-        onError(null);
-        onAnnounce(success);
-      } else {
-        onError('The sprint plan could not be saved. Nothing was changed.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const placeInto = (id: string, sprint: number): void => {
-    const title = titleOf(id);
-    const verdict = evaluateSprintDrop(board, dropItem(id), sprint);
-    if (!verdict.ok) {
-      onError(refusal(verdict, title, sprint));
-      onAnnounce(refusal(verdict, title, sprint));
-      return;
-    }
-    const kept = verdict.addedPlacements.map(titleOf);
-    const note = kept.length > 0 ? ` ${kept.join(', ')} ${kept.length === 1 ? 'stays' : 'stay'} where ${kept.length === 1 ? 'it is' : 'they are'}, since ${title} depends on ${kept.length === 1 ? 'it' : 'them'}.` : '';
-    const inPlan = board.cards.has(id);
-    void save(
-      { placements: verdict.placements, capacities: board.input.capacities },
-      `Put ${title} in Sprint ${sprint}.${note}`,
-      inPlan ? undefined : id,
-    );
-  };
-
-  const unplace = (id: string): void => {
-    const title = titleOf(id);
-    const placements = board.input.placements.filter((placement) => placement.itemId !== id);
-    if (placements.length === board.input.placements.length) return;
-    // Nothing that depends on it may lose its sprint.
-    const verdict = evaluateSprintPlanChange(board.input, { placements, capacities: board.input.capacities });
-    if (!verdict.ok) {
-      onError(`${title} has to stay in its sprint. ${refusal(verdict, title, null)}`);
-      return;
-    }
-    void save({ placements, capacities: board.input.capacities }, `${title} is back in the Backlog.`);
-  };
 
   const saveCapacity = (sprint: number, raw: string): void => {
     setCapacityEdit(null);
@@ -543,12 +482,10 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
   ];
   const delivered = deliveredAll.filter((item) => matches(item.title));
 
-  return (
-    <>
-      <div
-        className="pm-delivery__grid"
-        style={{ gridTemplateColumns: `220px repeat(${Math.max(visible.length, 1)}, minmax(196px, 1fr))` }}
-      >
+  /**
+   * The Backlog, placed first in the sprint row.
+   */
+  const backlogSection = (
         <section
           className={`pm-delivery__backlog${overSprint === 'backlog' ? ' is-drop-target' : ''}`}
           aria-label="Backlog"
@@ -734,6 +671,15 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
             )}
           </div>
         </section>
+  );
+
+  return (
+    <>
+      <div
+        className="pm-delivery__grid pm-delivery__grid--sprint"
+        data-grid-columns={String(Math.max(visible.length, 1))}
+      >
+        {backlogSection}
         {visible.map((column) => renderColumn(column))}
       </div>
       {pageCount > 1 && (
@@ -755,7 +701,7 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
             disabled={safePage >= pageCount - 1}
             onClick={() => onPageChange(Math.min(pageCount - 1, safePage + 1))}
           >
-            Later sprints &rarr;
+            Later sprints <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 6h7M6.5 3l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>
         </div>
       )}

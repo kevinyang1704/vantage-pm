@@ -72,6 +72,7 @@ test.describe('Story 1.4 Gate B deterministic logical cell matrix', () => {
   test.fixme(
     'VM power-off and physical power-interruption cells require real VM/physical infrastructure this environment does not have',
     async () => {
+      // See the Gate B physical and VM runbook for the
       // exact procedure once real infrastructure is available. Left as fixme (not skip) so it
       // stays visible in every test run as explicitly pending work, never silently green.
     },

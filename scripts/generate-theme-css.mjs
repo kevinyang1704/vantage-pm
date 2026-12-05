@@ -5,7 +5,8 @@
  * Dark is primary: bare :root carries dark values. Light peers are declared under
  * @media (prefers-color-scheme: light) and [data-theme="light"].
  *
- * The five DARK_ONLY_DERIVED tokens are emitted only in the dark block.
+ * The DARK_ONLY_DERIVED tokens are emitted only in the dark block. Each block
+ * sets color-scheme, and motion durations drop to 0ms under reduced motion.
  *
  * Usage:
  *   node scripts/generate-theme-css.mjs          # write the CSS file
@@ -192,17 +193,13 @@ function extractFontFamilies(source) {
 /**
  * Generate the CSS content from extracted token data.
  */
-function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, rounded, fontFamilies) {
+function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, rounded, fontFamilies, motion) {
   const colors = {
     ...darkColors,
     ...lightColors,
     ...derivedDark,
-    warning: darkColors['flag-orphan'],
-    danger: darkColors['flag-seq'],
-    'danger-bg': darkColors['seq-bg'],
-    'warning-light': lightColors['flag-orphan-light'],
-    'danger-light': lightColors['flag-seq-light'],
-    'danger-bg-light': lightColors['seq-bg-light'],
+    warning: darkColors['warn'],
+    'warning-light': lightColors['warn-light'],
   };
 
   const darkKeys = Object.keys(darkColors);
@@ -217,6 +214,7 @@ function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, 
     '',
     '/* ── Dark mode (primary — bare :root) ───────────────────────────── */',
     ':root {',
+    '  color-scheme: dark;',
   ];
 
   for (const key of darkKeys) {
@@ -230,8 +228,6 @@ function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, 
     }
   }
   lines.push(`  --pm-warning: ${colors['warning']};`);
-  lines.push(`  --pm-danger: ${colors['danger']};`);
-  lines.push(`  --pm-danger-bg: ${colors['danger-bg']};`);
 
   lines.push('');
   lines.push('  /* Typography */');
@@ -257,6 +253,22 @@ function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, 
     lines.push(`  --pm-radius-${key}: ${value};`);
   }
 
+  lines.push('');
+  lines.push('  /* Motion */');
+  for (const [key, value] of Object.entries(motion)) {
+    lines.push(`  --pm-${key}: ${value};`);
+  }
+
+  lines.push('}');
+  lines.push('');
+
+  lines.push('/* ── Reduced motion: every duration is 0ms ─────────────────────── */');
+  lines.push('@media (prefers-reduced-motion: reduce) {');
+  lines.push('  :root {');
+  for (const key of Object.keys(motion)) {
+    if (key.startsWith('motion-')) lines.push(`    --pm-${key}: 0ms;`);
+  }
+  lines.push('  }');
   lines.push('}');
   lines.push('');
 
@@ -264,6 +276,7 @@ function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, 
   lines.push('/* ── Light mode ──────────────────────────────────────────────── */');
   lines.push('@media (prefers-color-scheme: light) {');
   lines.push('  :root:not([data-theme="dark"]) {');
+  lines.push('    color-scheme: light;');
 
   for (const key of lightKeys) {
     if (colors[key] !== undefined) {
@@ -271,26 +284,24 @@ function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, 
     }
   }
   lines.push(`    --pm-warning: ${colors['warning-light']};`);
-  lines.push(`    --pm-danger: ${colors['danger-light']};`);
-  lines.push(`    --pm-danger-bg: ${colors['danger-bg-light']};`);
 
   lines.push('  }');
   lines.push('}');
   lines.push('');
 
   lines.push(':root[data-theme="light"] {');
+  lines.push('  color-scheme: light;');
   for (const key of lightKeys) {
     if (colors[key] !== undefined) {
       lines.push(`  --pm-${key.replace('-light', '')}: ${colors[key]};`);
     }
   }
   lines.push(`  --pm-warning: ${colors['warning-light']};`);
-  lines.push(`  --pm-danger: ${colors['danger-light']};`);
-  lines.push(`  --pm-danger-bg: ${colors['danger-bg-light']};`);
   lines.push('}');
   lines.push('');
 
   lines.push(':root[data-theme="dark"] {');
+  lines.push('  color-scheme: dark;');
   for (const key of darkKeys) {
     if (colors[key] !== undefined) {
       lines.push(`  --pm-${key}: ${colors[key]};`);
@@ -302,8 +313,6 @@ function generateCSS(darkColors, lightColors, derivedDark, typography, spacing, 
     }
   }
   lines.push(`  --pm-warning: ${colors['warning']};`);
-  lines.push(`  --pm-danger: ${colors['danger']};`);
-  lines.push(`  --pm-danger-bg: ${colors['danger-bg']};`);
   lines.push('}');
   lines.push('');
 
@@ -321,8 +330,9 @@ const fontFamilies = extractFontFamilies(source);
 const typography = extractTypography(source, fontFamilies);
 const spacing = extractFrozenObject(source, 'spacing') ?? {};
 const rounded = extractFrozenObject(source, 'rounded') ?? {};
+const motion = extractFrozenObject(source, 'motion') ?? {};
 
-const generated = generateCSS(darkColors, lightColors, derivedDark, typography, spacing, rounded, fontFamilies);
+const generated = generateCSS(darkColors, lightColors, derivedDark, typography, spacing, rounded, fontFamilies, motion);
 
 const checkMode = process.argv.includes('--check');
 

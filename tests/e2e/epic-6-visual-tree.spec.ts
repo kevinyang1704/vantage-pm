@@ -28,7 +28,7 @@ async function openVisualWithTheme(page: Page): Promise<void> {
   const dropdown = page.locator('.pm-outline-row__type-dropdown');
   await expect(dropdown).toBeVisible();
   await dropdown.locator('button:has-text("Theme")').click();
-  await expect(typeBtn).toHaveText('THEME');
+  await expect(typeBtn).toHaveText('Theme');
 
   await page.getByRole('button', { name: 'Visual Tree', exact: true }).click();
   await expect(page.locator('.pm-visual-tree-view')).toBeVisible({ timeout: 15_000 });

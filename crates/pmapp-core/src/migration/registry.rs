@@ -167,14 +167,18 @@ pub const MIGRATION_STEPS: [MigrationStep; 17] = [
     // v18 sidecars are separate from authored project schema enumeration.
     MigrationStep { version: 18, sql: crate::db::collaboration::JOURNAL_DDL },
     MigrationStep { version: 19, sql: crate::db::recovery_journal::MIGRATION_DDL },
-    MigrationStep { version: 20, sql: crate::db::local_file::DDL },
-    // v21 (Delivery Board): the forecast plan's sprint plan (hand placements
+    // v20 (Delivery Board): the forecast plan's sprint plan (hand placements
     // and per-sprint capacities). Bare TEXT with a constant `'{}'` default so
-    // a migrated schema and a fresh v21 baseline stay identical.
+    // a migrated schema and a fresh v20 baseline stay identical.
     MigrationStep {
-        version: 21,
+        version: 20,
         sql: "ALTER TABLE forecast_plans ADD COLUMN sprint_plan TEXT NOT NULL DEFAULT '{}';",
     },
+    // v21 (local-file collaboration): file-exchange state, merge recovery and
+    // apply receipts. `IF NOT EXISTS` so a database created by the public
+    // vantage-pm build (which numbered this step v20 and the Delivery Board
+    // v21) opens at v21 with nothing left to run.
+    MigrationStep { version: 21, sql: crate::db::local_file::DDL },
 ];
 
 pub struct MigrationStep {

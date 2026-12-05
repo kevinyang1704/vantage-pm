@@ -277,7 +277,7 @@ test.describe('Epic 11: Contextual Outline Insertion (Story 11.1)', () => {
     // Wait for the type change to actually settle before measuring geometry —
     // reading the row's x-position while the type-tag/dropdown transition is
     // still in flight produces an inflated, unstable value.
-    await expect(rootRow.locator('.pm-outline-row__type-tag')).toHaveText('NO TYPE');
+    await expect(rootRow.locator('.pm-outline-row__type-tag')).toHaveText('No type');
     await rootRow.click();
     const cue = page.locator('.pm-outline-cue');
     const rootX = await cue.evaluate((element) => element.getBoundingClientRect().x);
@@ -303,11 +303,17 @@ test.describe('Epic 11: Contextual Outline Insertion (Story 11.1)', () => {
       }, { timeout: 5_000 })
       .toBeCloseTo(indent, 0);
 
-    // 300px for the outline region itself, plus the persistent side
-    // navigation's expanded width (Epic 15) — the nav sits beside the
-    // outline, not inside it, so the outline's own available width must
-    // stay the same narrow-stress value this test was designed around.
-    await page.setViewportSize({ width: 300 + 236, height: 720 });
+    // The outline region itself must be the 300px narrow-stress width this
+    // test was designed around. Below 768px the shell switches to the phone
+    // layout, which has no insertion cue (the phone Outline adds from its
+    // detail sheet), so stay at the narrowest desktop viewport and narrow the
+    // outline region directly instead of shrinking the window.
+    await page.setViewportSize({ width: 768, height: 720 });
+    await page.locator('.pm-outline-view').evaluate((element) => {
+      (element as HTMLElement).style.setProperty('width', '300px');
+      (element as HTMLElement).style.setProperty('max-width', '300px');
+      (element as HTMLElement).style.setProperty('flex', '0 0 300px');
+    });
     await page.locator('.pm-outline-view__item').filter({ has: cue }).evaluate((element) => {
       (element as HTMLElement).style.setProperty('--pm-outline-cue-depth', '6');
     });

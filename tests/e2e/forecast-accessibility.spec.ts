@@ -41,6 +41,8 @@ async function setupForecastWithRows(page: import('@playwright/test').Page): Pro
   await page.goto(PRODUCT_APP_URL);
   await expect(page.getByText('Storage Available')).toBeVisible({ timeout: 30_000 });
   await page.locator('nav.pm-side-nav').getByRole('button', { name: 'New project', exact: true }).click();
+  // The new project becomes current asynchronously; wait for it before opening a view.
+  await expect(page.locator('.pm-side-nav__current-title')).toHaveText('New Project', { timeout: 30_000 });
   await page.locator('.pm-side-nav__item[aria-label="Outline"]').waitFor({ state: 'visible', timeout: 30_000 });
   await page.getByLabel('Outline').click();
   await expect(page.locator('[role="tree"]')).toBeVisible();
@@ -52,8 +54,8 @@ async function setupForecastWithRows(page: import('@playwright/test').Page): Pro
   const firstInput = page.locator('input.pm-outline-row__title-input').first();
   await firstInput.fill('Theme One');
   await waitForProjectRevisionAdvance(page, () => firstInput.blur());
-  await page.getByRole('button', { name: 'NO TYPE' }).first().click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Theme', exact: true }).click());
+  await page.getByRole('button', { name: 'No type' }).first().click();
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Theme', exact: true }).click());
 
   // Theme Two (row 2)
   await firstInput.focus();
@@ -63,7 +65,7 @@ async function setupForecastWithRows(page: import('@playwright/test').Page): Pro
   await row2Input.fill('Theme Two');
   await waitForProjectRevisionAdvance(page, () => row2Input.blur());
   await row2.locator('.pm-outline-row__type-tag').click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Theme', exact: true }).click());
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Theme', exact: true }).click());
 
   // Feature One (row 3)
   await row2Input.focus();
@@ -73,7 +75,7 @@ async function setupForecastWithRows(page: import('@playwright/test').Page): Pro
   await row3Input.fill('Feature One');
   await waitForProjectRevisionAdvance(page, () => row3Input.blur());
   await row3.locator('.pm-outline-row__type-tag').click();
-  await waitForProjectRevisionAdvance(page, () => page.getByRole('button', { name: 'Feature', exact: true }).click());
+  await waitForProjectRevisionAdvance(page, () => page.locator('.pm-outline-row__type-dropdown').getByRole('button', { name: 'Feature', exact: true }).click());
 
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
 }
