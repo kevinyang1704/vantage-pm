@@ -42,8 +42,12 @@ export function buildGanttPptxFilename(projectName: string): string {
 export async function exportGanttPptx(
   input: ExportGanttPptxUseCaseInput,
 ): Promise<AppResult<{ bytes: ArrayBuffer; filename: string; mimeType: string }>> {
+  // An ExportWorkerClient constructed here is owned here: it eagerly spawns a
+  // dedicated Web Worker, so it must be terminated once this export is finished.
+  // A caller-supplied `input.client` stays owned by the caller and is left alone.
+  let ownedClient: ExportWorkerClient | null = null;
   try {
-    const client = input.client ?? new ExportWorkerClient();
+    const client = input.client ?? (ownedClient = new ExportWorkerClient());
     const requestId = createUuidV7();
     const response = await client.request({
       type: 'ExportGanttPptx',
@@ -79,5 +83,8 @@ export async function exportGanttPptx(
       ok: false as const,
       error: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    // Safe no-op when no client was constructed (early throw / injected client).
+    ownedClient?.terminate();
   }
 }

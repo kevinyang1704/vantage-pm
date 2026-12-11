@@ -63,6 +63,10 @@ export function buildDocumentDocxFilename(projectName: string): string {
 export async function exportDocumentDocx(
   input: ExportDocumentDocxUseCaseInput,
 ): Promise<AppResult<{ bytes: ArrayBuffer; filename: string; mimeType: string }>> {
+  // An ExportWorkerClient constructed here is owned here: it eagerly spawns a
+  // dedicated Web Worker, so it must be terminated once this export is finished.
+  // A caller-supplied `input.client` stays owned by the caller and is left alone.
+  let ownedClient: ExportWorkerClient | null = null;
   try {
     const projection = projectDocument({
       projectId: input.projectId,
@@ -75,7 +79,7 @@ export async function exportDocumentDocx(
       locale: input.locale,
     });
 
-    const client = input.client ?? new ExportWorkerClient();
+    const client = input.client ?? (ownedClient = new ExportWorkerClient());
     const requestId = createUuidV7();
     const response = await client.request({
       type: 'ExportDocx',
@@ -104,6 +108,9 @@ export async function exportDocumentDocx(
       ok: false as const,
       error: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    // Safe no-op when no client was constructed (early throw / injected client).
+    ownedClient?.terminate();
   }
 }
 
@@ -114,6 +121,10 @@ export async function exportDocumentDocx(
 export async function exportFeatureOnePagerDocx(
   input: ExportFeatureOnePagerUseCaseInput,
 ): Promise<AppResult<{ bytes: ArrayBuffer; filename: string; mimeType: string }>> {
+  // Same worker-ownership rule as `exportDocumentDocx`. The projection guard
+  // below runs before client construction, so a missing feature returns without
+  // ever spawning (or terminating) a worker.
+  let ownedClient: ExportWorkerClient | null = null;
   try {
     const built = projectFeatureOnePager({
       projectId: input.projectId,
@@ -131,7 +142,7 @@ export async function exportFeatureOnePagerDocx(
       return Object.freeze({ ok: false as const, error: built.error });
     }
 
-    const client = input.client ?? new ExportWorkerClient();
+    const client = input.client ?? (ownedClient = new ExportWorkerClient());
     const requestId = createUuidV7();
     const filename = buildFeatureOnePagerFilename(built.featureTitle);
     const response = await client.request({
@@ -161,5 +172,8 @@ export async function exportFeatureOnePagerDocx(
       ok: false as const,
       error: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    // Safe no-op when no client was constructed (missing feature / injected client).
+    ownedClient?.terminate();
   }
 }
