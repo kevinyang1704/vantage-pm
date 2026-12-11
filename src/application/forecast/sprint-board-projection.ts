@@ -182,8 +182,14 @@ export function buildSprintBoard(input: SprintBoardInput): SprintBoardProjection
   for (const row of rows) {
     if (!inScope.has(row.id)) outsideItems.set(row.id, { delivered: row.deliveryStatus === 'delivered' });
   }
+  // Keep edges targeting unplanned rows too so evaluateSprintDrop enforces
+  // their prerequisites when they are dragged into a sprint.
   const dependencies: SprintDependency[] = unlockEdges
-    .filter((edge) => rowById.has(edge.sourceNodeId) && inScope.has(edge.targetNodeId))
+    .filter(
+      (edge) =>
+        rowById.has(edge.sourceNodeId) &&
+        (inScope.has(edge.targetNodeId) || outsideItems.has(edge.targetNodeId)),
+    )
     .map((edge) => ({ sourceId: edge.sourceNodeId, targetId: edge.targetNodeId }));
 
   const placementInput: SprintPlacementInput = {

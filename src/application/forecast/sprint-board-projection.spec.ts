@@ -7,6 +7,7 @@ const A = '019ffe00-0000-7000-8000-0000000000a1';
 const B = '019ffe00-0000-7000-8000-0000000000b1';
 const C = '019ffe00-0000-7000-8000-0000000000c1';
 const X = '019ffe00-0000-7000-8000-0000000000d1';
+const Y = '019ffe00-0000-7000-8000-0000000000e1';
 
 const plan = createForecastPlan({
   projectId: P,
@@ -60,5 +61,93 @@ describe('buildSprintBoard', () => {
     expect(evaluateSprintCapacity(board, 1, 5).ok).toBe(false);
     expect(evaluateSprintCapacity(board, 1, 12).ok).toBe(true);
     expect(evaluateSprintCapacity(board, 2, 0).ok).toBe(true);
+  });
+
+  it('refuses dropping an unplanned item before or in the same sprint as its planned prerequisite, and allows dropping it after', () => {
+    const placed = createForecastPlan({ ...plan, sprintPlan: { placements: [{ itemId: A, sprint: 3 }], capacities: {} } });
+    const board = buildSprintBoard({
+      plan: placed,
+      rows,
+      unlockEdges: [{ sourceNodeId: A, targetNodeId: X }],
+      asOfDate: '2026-11-05',
+    })!;
+    const unplannedX = { id: X, points: 3, delivered: false, blocked: false };
+
+    expect(evaluateSprintDrop(board, unplannedX, 1)).toEqual({
+      ok: false,
+      itemId: X,
+      reason: { kind: 'waiting', on: [A] },
+      displaced: [],
+    });
+    expect(evaluateSprintDrop(board, unplannedX, 3)).toEqual({
+      ok: false,
+      itemId: X,
+      reason: { kind: 'waiting', on: [A] },
+      displaced: [],
+    });
+    expect(evaluateSprintDrop(board, unplannedX, 4)).toMatchObject({ ok: true });
+    // Projecting the board must not pull the unplanned item into a column.
+    expect(board.cards.has(X)).toBe(false);
+    expect(board.cards.get(A)?.dependsOn).toEqual([]);
+  });
+
+  it('refuses dropping an unplanned item whose prerequisite is blocked, unscheduled, or outside the plan, unless delivered', () => {
+    const asOfDate = '2026-11-05';
+    const unplannedX = { id: X, points: 3, delivered: false, blocked: false };
+    const dropAt2 = (board: Parameters<typeof evaluateSprintDrop>[0]) =>
+      evaluateSprintDrop(board, unplannedX, 2);
+
+    const blocked = createForecastPlan({ ...plan, blockedFeatureIds: [A] });
+    const blockedBoard = buildSprintBoard({
+      plan: blocked,
+      rows,
+      unlockEdges: [{ sourceNodeId: A, targetNodeId: X }],
+      asOfDate,
+    })!;
+    expect(dropAt2(blockedBoard)).toEqual({
+      ok: false,
+      itemId: X,
+      reason: { kind: 'waiting', on: [A] },
+      displaced: [],
+    });
+
+    const unscheduledBoard = buildSprintBoard({
+      plan,
+      rows,
+      unlockEdges: [{ sourceNodeId: A, targetNodeId: X }],
+      asOfDate,
+    })!;
+    expect(dropAt2(unscheduledBoard)).toEqual({
+      ok: false,
+      itemId: X,
+      reason: { kind: 'waiting', on: [A] },
+      displaced: [],
+    });
+
+    const rowsWithUnplannedY = [...rows, { id: Y, title: 'Delta', effortPoints: 5, included: false }];
+    const outsideBoard = buildSprintBoard({
+      plan,
+      rows: rowsWithUnplannedY,
+      unlockEdges: [{ sourceNodeId: Y, targetNodeId: X }],
+      asOfDate,
+    })!;
+    expect(dropAt2(outsideBoard)).toEqual({
+      ok: false,
+      itemId: X,
+      reason: { kind: 'outside', on: [Y] },
+      displaced: [],
+    });
+
+    const rowsWithDeliveredY = [
+      ...rows,
+      { id: Y, title: 'Delta', effortPoints: 5, included: false, deliveryStatus: 'delivered' as const },
+    ];
+    const deliveredBoard = buildSprintBoard({
+      plan,
+      rows: rowsWithDeliveredY,
+      unlockEdges: [{ sourceNodeId: Y, targetNodeId: X }],
+      asOfDate,
+    })!;
+    expect(evaluateSprintDrop(deliveredBoard, unplannedX, 1)).toMatchObject({ ok: true });
   });
 });
