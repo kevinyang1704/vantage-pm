@@ -353,6 +353,10 @@ test('a schedule move names the affected sprints and the launch move, and jumps 
   await expect(page.locator('.pm-phone-forecast__affected')).toHaveCount(0);
 
   await page.setViewportSize({ width: 1280, height: 720 });
+  // Wait for the desktop board to replace the phone Forecast: the count below
+  // is also 0 while the phone layout is still showing.
+  await expect(page.locator('.pm-phone-forecast')).toHaveCount(0);
+  await expect(page.locator('section.pm-delivery__column').first()).toBeVisible();
   await expect(page.locator('section.pm-delivery__column.is-affected')).toHaveCount(0);
 
   // Back at phone width the handled jump is not replayed: the Forecast opens

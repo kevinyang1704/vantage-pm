@@ -4,7 +4,7 @@
  * Rich read model consumed by `projectVisibleOutline` and UI components.
  */
 
-import type { DeliveryStatus, NodeType, ScheduleSourceMode } from '../../domain/tree/node.entity';
+import type { DeliveryStatus, Node, NodeType, ScheduleSourceMode } from '../../domain/tree/node.entity';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
 import type { Phase } from '../../domain/phase/phase.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
@@ -100,4 +100,39 @@ export function createOutlineReadModel(
     phases: phases ? Object.freeze(phases.map((p) => Object.freeze({ ...p }))) : Object.freeze([]),
     unlockEdges: unlockEdges ? Object.freeze(unlockEdges.map((e) => Object.freeze({ ...e }))) : Object.freeze([]),
   });
+}
+
+/**
+ * Map the outline read model to the domain `Node` shape used by exports,
+ * Gantt projection and downstream-impact checks (AD-1: the UI never holds the
+ * full domain graph, but it does hold every field a `Node` needs).
+ *
+ * `bodyText` (the node's authored brief) is carried through verbatim. It used
+ * to be hard-coded to null, which left every brief out of the Project Word
+ * Document and Feature 1-Pager exports (BF-a6189eaf).
+ */
+export function outlineToDomainNodes(model: OutlineReadModel): readonly Node[] {
+  return Object.freeze(
+    model.nodes.map((n): Node =>
+      Object.freeze({
+        id: n.id,
+        projectId: model.projectId,
+        parentId: n.parentId,
+        title: n.title,
+        bodyText: n.bodyText ?? null,
+        position: n.position,
+        nodeType: n.nodeType,
+        startDate: n.startDate,
+        endDate: n.endDate,
+        durationDays: n.durationDays,
+        scheduleSourceMode: n.scheduleSourceMode,
+        completed: n.completed,
+        effortPoints: n.effortPoints,
+        effortPointsDone: n.effortPointsDone,
+        strategicWeight: n.strategicWeight,
+        phaseId: n.phaseId,
+        deliveryStatus: n.deliveryStatus,
+      }),
+    ),
+  );
 }

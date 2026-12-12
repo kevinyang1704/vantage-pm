@@ -152,7 +152,8 @@ import {
   type ProductCommandApplied,
   type ProductCommandRejected,
 } from '../contracts/repository-commands';
-import type { OutlineReadModel } from '../application/outline/outline-read-model';
+import { outlineToDomainNodes, type OutlineReadModel } from '../application/outline/outline-read-model';
+import { projectPendingSaves, settleBeforeCapture } from '../application/export/export-save-settlement';
 import type { DeliveryStatus, Node, NodeType, ScheduleSourceMode } from '../domain/tree/node.entity';
 import { positionBetween, positionForAppend } from '../domain/tree/sibling-position.policy';
 import { createMovePhaseCommand } from '../domain/phase/phase.commands';
@@ -253,30 +254,8 @@ function createEmptyOverview(): WorkspaceOverviewProjection {
   });
 }
 
-/** Map OutlineNodeReadModel nodes to domain Node shape (AD-1: UI never holds the full domain graph). */
-function toDomainNodes(model: OutlineReadModel): readonly Node[] {
-  return model.nodes.map((n) =>
-    Object.freeze({
-      id: n.id,
-      projectId: model.projectId,
-      parentId: n.parentId,
-      title: n.title,
-      bodyText: null,
-      position: n.position,
-      nodeType: n.nodeType,
-      startDate: n.startDate,
-      endDate: n.endDate,
-      durationDays: n.durationDays,
-      scheduleSourceMode: n.scheduleSourceMode,
-      completed: n.completed,
-      effortPoints: n.effortPoints,
-      effortPointsDone: n.effortPointsDone,
-      strategicWeight: n.strategicWeight,
-      phaseId: n.phaseId,
-      deliveryStatus: n.deliveryStatus,
-    }),
-  );
-}
+/** Map OutlineNodeReadModel nodes to domain Node shape, briefs included (BF-a6189eaf). */
+const toDomainNodes = outlineToDomainNodes;
 
 /** Story 27.2: result of one atomic composite gesture. */
 /**
@@ -285,6 +264,9 @@ function toDomainNodes(model: OutlineReadModel): readonly Node[] {
  * the click whenever local storage was slow to acknowledge an edit.
  */
 const QUEUE_SETTLE_POLLS = 100;
+
+/** BF-a6189eaf: a brief save still running when an export's wait budget ran out. */
+const SAVE_NOT_SETTLED_CAUSE = 'A brief is still saving. Try the export again in a moment.';
 
 type BatchTrackOutcome =
   | { kind: 'applied' }
@@ -3496,106 +3478,164 @@ function PMAppRoot() {
     [selectedProjectId],
   );
 
+  // BF-a6189eaf: drain in-flight brief saves and queued commands, then read
+  // the latest outline model in the same synchronous continuation. A brief
+  // save stays outside the command queue until its refreshed model is applied,
+  // so a settled queue alone can still leave the previous brief in the model.
+  const settleAndCaptureModel = useCallback(
+    (projectId: string) => {
+      const orchestrator = orchestratorRef.current;
+      return settleBeforeCapture({
+        // Only this project's brief saves (keys are `${projectId}:${nodeId}`).
+        pendingSaves: projectPendingSaves(pendingBodySavesRef.current, projectId),
+        isQueueSettled: () => orchestrator?.isQueueSettled(projectId) ?? false,
+        waitPoll: () => new Promise<void>((resolve) => setTimeout(resolve, 50)),
+        maxPolls: QUEUE_SETTLE_POLLS,
+        capture: () => {
+          const model = currentBodyModelRef.current;
+          return model && model.projectId === projectId ? model : null;
+        },
+      });
+    },
+    [],
+  );
+
   // Story 8.1 Task 6/7: resolve and preview exact export scope.
   // check-flush-recheck: gate on a settled queue, flush the view-state coalescer,
-  // re-check after the await yields, then resolve scope for the active view.
+  // read view state, then settle again and capture the latest model with no
+  // await between the final check and the scope resolution.
   const handleExportPreview = useCallback(async () => {
     if (!selectedProjectId || !outlineModel) return;
+    const projectId = selectedProjectId;
     const orchestrator = orchestratorRef.current;
     const coalescer = coalescerRef.current;
     if (!orchestrator || !coalescer) {
       setStatusMessage('Export blocked: repository not initialized.');
       return;
     }
-
-    if (!orchestrator.isQueueSettled(selectedProjectId)) {
-      for (let i = 0; i < QUEUE_SETTLE_POLLS; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        if (orchestrator.isQueueSettled(selectedProjectId)) break;
+    const blockedByQueue = (reason: 'SaveNotSettled' | 'QueueNotSettled') => {
+      if (reason === 'SaveNotSettled') {
+        setStatusMessage(`Export blocked: ${SAVE_NOT_SETTLED_CAUSE}`);
+        return;
       }
-    }
+      const decision = decideExportEligibility({
+        isQueueSettled: false,
+        blockingCause: orchestrator.queueBlockingCause(projectId),
+      });
+      setStatusMessage(`Export blocked: ${decision.kind === 'Blocked' ? decision.cause : 'Command queue is not settled.'}`);
+    };
 
-    const firstDecision = decideExportEligibility({
-      isQueueSettled: orchestrator.isQueueSettled(selectedProjectId),
-      blockingCause: orchestrator.queueBlockingCause(selectedProjectId),
-    });
-    if (firstDecision.kind === 'Blocked') {
-      setStatusMessage(`Export blocked: ${firstDecision.cause}`);
+    const first = await settleAndCaptureModel(projectId);
+    if (!first.ok) {
+      blockedByQueue(first.reason);
       return;
     }
 
     // Acknowledged preferences flush — never through dispatchCommand.
     // The Forecast destination is a planning surface, not a view-state lane
     // (UX-DR1); exports flush the outline lane's presentation instead.
-    await coalescer.flush(selectedProjectId, activeViewId === 'forecast' ? 'outline' : activeViewId);
+    await coalescer.flush(projectId, activeViewId === 'forecast' ? 'outline' : activeViewId);
 
-    // Re-check the queue after the await yielded to the event loop.
-    const secondDecision = decideExportEligibility({
-      isQueueSettled: orchestrator.isQueueSettled(selectedProjectId),
-      blockingCause: orchestrator.queueBlockingCause(selectedProjectId),
-    });
-    if (secondDecision.kind === 'Blocked') {
-      setStatusMessage(`Export blocked: ${secondDecision.cause}`);
+    // View state is read before the final capture, so nothing awaits between
+    // the capture and the scope below.
+    if (activeViewId === 'visual' && !visualThemeId) {
+      setStatusMessage('Export blocked: no focused theme in the visual tree.');
+      return;
+    }
+    const ganttFields = activeViewId === 'gantt' ? (await queryViewState(projectId, 'gantt')).fields : null;
+    const outlineCollapsedIds = activeViewId !== 'gantt' && activeViewId !== 'visual'
+      ? (await queryViewState(projectId, 'outline')).fields.collapsedNodeIds
+      : null;
+
+    // Re-check the queue and brief saves after the awaits yielded.
+    const settled = await settleAndCaptureModel(projectId);
+    if (!settled.ok) {
+      blockedByQueue(settled.reason);
+      return;
+    }
+    const model = settled.value;
+    if (!model) {
+      setStatusMessage('Export blocked: the project changed while preparing the export.');
       return;
     }
 
-    const projectRevision = outlineModel.projectRevision;
-    const nodes = outlineModel.nodes;
+    const projectRevision = model.projectRevision;
+    const latestNodes = toDomainNodes(model);
     let scope: ViewScope;
 
-    if (activeViewId === 'visual') {
-      if (!visualThemeId) {
-        setStatusMessage('Export blocked: no focused theme in the visual tree.');
-        return;
-      }
+    if (activeViewId === 'visual' && visualThemeId) {
       scope = resolveVisualExportScope({
-        projectId: selectedProjectId,
+        projectId,
         projectRevision,
         themeId: visualThemeId,
-        nodes: domainNodes,
-        unlockEdges: outlineModel.unlockEdges ?? [],
+        nodes: latestNodes,
+        unlockEdges: model.unlockEdges ?? [],
       });
-    } else if (activeViewId === 'gantt') {
-      const vs = (await queryViewState(selectedProjectId, 'gantt')).fields;
-      const collapsedNodeIds = vs.collapsedNodeIds;
+    } else if (ganttFields) {
+      const collapsedNodeIds = ganttFields.collapsedNodeIds;
       const projection = projectGantt({
-        projectId: selectedProjectId,
+        projectId,
         projectRevision,
-        nodes: domainNodes,
+        nodes: latestNodes,
         collapsedNodeIds,
       });
-      const windowStart = vs.dateWindowStart ?? projection.minProjectDate ?? '2026-01-01';
-      const windowEnd = vs.dateWindowEnd ?? projection.maxProjectDate ?? '2026-12-31';
-      const granularity = vs.granularity ?? 'month';
+      const windowStart = ganttFields.dateWindowStart ?? projection.minProjectDate ?? '2026-01-01';
+      const windowEnd = ganttFields.dateWindowEnd ?? projection.maxProjectDate ?? '2026-12-31';
+      const granularity = ganttFields.granularity ?? 'month';
       scope = resolveGanttExportScope({
         projection,
         window: { dateWindowStart: windowStart, dateWindowEnd: windowEnd, granularity },
         collapsedNodeIds,
       });
     } else {
-      const collapsedNodeIds = (await queryViewState(selectedProjectId, 'outline')).fields.collapsedNodeIds;
       scope = resolveOutlineExportScope(
-        outlineModel,
+        model,
         zoomRootId,
-        new Set(collapsedNodeIds),
+        new Set(outlineCollapsedIds ?? []),
       );
     }
 
-    const sentence = formatExportScopeSentence(scope, nodes);
+    const sentence = formatExportScopeSentence(scope, model.nodes);
     setExportPreview({ sentence, scope, format: defaultExportFormatForScope(scope) });
-  }, [selectedProjectId, outlineModel, activeViewId, visualThemeId, domainNodes, zoomRootId]);
+  }, [selectedProjectId, outlineModel, activeViewId, visualThemeId, zoomRootId, settleAndCaptureModel]);
 
   // Story 8.5: confirm generation + atomic publish with typed failure states.
   // ScopeStale is re-checked at confirm time; retry republishes the same bytes.
   // UAT #5: the user picks the format in the preview modal; default follows the
   // invoking view (Gantt → PPTX, Outline/Visual → DOCX).
+  // BF-a6189eaf: the snapshot is the latest settled model, briefs included; a
+  // brief saved after the preview moves the revision and reads as ScopeStale.
   const handleExportConfirm = useCallback(async (format: ExportFormat) => {
     if (!selectedProjectId || !outlineModel || !exportPreview) return;
-    const projectRevision = outlineModel.projectRevision;
+    const projectId = selectedProjectId;
+    const preview = exportPreview;
+    const orchestrator = orchestratorRef.current;
+    if (!orchestrator) {
+      setStatusMessage('Export blocked: repository not initialized.');
+      setExportPreview(null);
+      return;
+    }
+
+    const settled = await settleAndCaptureModel(projectId);
+    if (!settled.ok) {
+      setStatusMessage(`Export blocked: ${settled.reason === 'SaveNotSettled'
+        ? SAVE_NOT_SETTLED_CAUSE
+        : orchestrator.queueBlockingCause(projectId) ?? 'Command queue is not settled.'}`);
+      setExportPreview(null);
+      return;
+    }
+    const model = settled.value;
+    if (!model) {
+      setStatusMessage('Export blocked: the project changed while preparing the export.');
+      setExportPreview(null);
+      return;
+    }
+    const projectRevision = model.projectRevision;
+    const latestNodes = toDomainNodes(model);
 
     // AC3: re-check scope freshness at confirm time before invoking the worker.
     const staleCheck = checkExportScopeFresh(
-      exportPreview.scope.projectRevision,
+      preview.scope.projectRevision,
       projectRevision,
     );
     if (staleCheck && !staleCheck.ok) {
@@ -3605,17 +3645,17 @@ function PMAppRoot() {
       return;
     }
 
-    const projectName = projects.find((p) => p.id === selectedProjectId)?.name ?? 'project';
+    const projectName = projects.find((p) => p.id === projectId)?.name ?? 'project';
     const generatedAt = new Date().toISOString();
 
     if (format === 'pptx') {
       // PowerPoint: Gantt slide.
-      const vs = (await queryViewState(selectedProjectId, 'gantt')).fields;
+      const vs = (await queryViewState(projectId, 'gantt')).fields;
       const collapsedNodeIds = vs.collapsedNodeIds;
       const projection = projectGantt({
-        projectId: selectedProjectId,
+        projectId,
         projectRevision,
-        nodes: domainNodes,
+        nodes: latestNodes,
         collapsedNodeIds,
       });
       const windowStart = vs.dateWindowStart ?? projection.minProjectDate ?? '2026-01-01';
@@ -3629,11 +3669,11 @@ function PMAppRoot() {
 
       const gen = await exportGanttPptx({
         scope,
-        phases: outlineModel.phases ?? [],
-        nodes: domainNodes,
-        unlockEdges: outlineModel.unlockEdges ?? [],
+        phases: model.phases ?? [],
+        nodes: latestNodes,
+        unlockEdges: model.unlockEdges ?? [],
         projectName,
-        projectId: selectedProjectId,
+        projectId,
         projectRevision,
         generatedAt,
       });
@@ -3662,11 +3702,11 @@ function PMAppRoot() {
 
     // Word document: narrative document from the resolved scope.
     const docGen = await exportDocumentDocx({
-      scope: exportPreview.scope,
-      phases: outlineModel.phases ?? [],
-      nodes: domainNodes,
+      scope: preview.scope,
+      phases: model.phases ?? [],
+      nodes: latestNodes,
       projectName,
-      projectId: selectedProjectId,
+      projectId,
       projectRevision,
       generatedAt,
       locale: 'en-US',
@@ -3691,41 +3731,45 @@ function PMAppRoot() {
       setStatusMessage(`${fb.cause} ${fb.resultingState}`);
     }
     setExportPreview(null);
-  }, [selectedProjectId, outlineModel, exportPreview, domainNodes, projects]);
+  }, [selectedProjectId, outlineModel, exportPreview, projects, settleAndCaptureModel]);
 
   // Story 16.4 (E16-FR6): export the focused Feature as a standalone 1-Pager.
+  // BF-a6189eaf: exported from the latest settled model, briefs included.
   const handleExportFeatureOnePager = useCallback(
     async (nodeId: string) => {
       if (!selectedProjectId || !outlineModel) return;
+      const projectId = selectedProjectId;
       const orchestrator = orchestratorRef.current;
       if (!orchestrator) {
         setStatusMessage('Export blocked: repository not initialized.');
         return;
       }
-      if (!orchestrator.isQueueSettled(selectedProjectId)) {
-        for (let i = 0; i < QUEUE_SETTLE_POLLS; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          if (orchestrator.isQueueSettled(selectedProjectId)) break;
-        }
+      const settled = await settleAndCaptureModel(projectId);
+      if (!settled.ok) {
+        setStatusMessage(`Export blocked: ${settled.reason === 'SaveNotSettled'
+          ? SAVE_NOT_SETTLED_CAUSE
+          : orchestrator.queueBlockingCause(projectId) ?? 'Pending commands in flight'}`);
+        return;
       }
-      if (!orchestrator.isQueueSettled(selectedProjectId)) {
-        setStatusMessage(`Export blocked: ${orchestrator.queueBlockingCause(selectedProjectId) ?? 'Pending commands in flight'}`);
+      const model = settled.value;
+      if (!model) {
+        setStatusMessage('Export blocked: the project changed while preparing the export.');
         return;
       }
 
-      const projectName = projects.find((p) => p.id === selectedProjectId)?.name ?? 'project';
+      const projectName = projects.find((p) => p.id === projectId)?.name ?? 'project';
       const openQuestionsByNode = new Map(
-        outlineModel.nodes.map((n) => [n.id, n.openQuestions]),
+        model.nodes.map((n) => [n.id, n.openQuestions]),
       );
       const gen = await exportFeatureOnePagerDocx({
         featureNodeId: nodeId,
-        phases: outlineModel.phases ?? [],
-        nodes: domainNodes,
-        unlockEdges: outlineModel.unlockEdges ?? [],
+        phases: model.phases ?? [],
+        nodes: toDomainNodes(model),
+        unlockEdges: model.unlockEdges ?? [],
         openQuestionsByNode,
         projectName,
-        projectId: selectedProjectId,
-        projectRevision: outlineModel.projectRevision,
+        projectId,
+        projectRevision: model.projectRevision,
         generatedAt: new Date().toISOString(),
         locale: 'en-US',
       });
@@ -3738,7 +3782,7 @@ function PMAppRoot() {
         bytes: new Uint8Array(gen.value.bytes),
         filename: gen.value.filename,
         mimeType: EXPORT_MIME_TYPES.docx,
-        sourceProjectRevision: outlineModel.projectRevision,
+        sourceProjectRevision: model.projectRevision,
       };
       const result = await publishExport(pkg);
       if (result.ok) {
@@ -3748,7 +3792,7 @@ function PMAppRoot() {
         setStatusMessage(`${fb.cause} ${fb.resultingState}`);
       }
     },
-    [selectedProjectId, outlineModel, domainNodes, projects],
+    [selectedProjectId, outlineModel, projects, settleAndCaptureModel],
   );
 
   // Epic 13 Task 7: back up the active project from the title bar.
