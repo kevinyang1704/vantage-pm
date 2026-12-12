@@ -13,6 +13,14 @@
 
 import React, { useEffect, useRef } from 'react';
 import type { AffectedReason } from '../../../contracts/analysis-protocol';
+import {
+  affectedWorkSprintNumbers,
+  measuredShiftDays,
+  projectAffectedWork,
+  type AffectedWorkSprint,
+} from '../../../application/forecast/affected-work-sprints';
+import { readableForecastDate } from '../../../application/forecast/forecast-timeline';
+import { describeSpan, describeSprintList } from '../../../application/forecast/sprint-schedule-shift';
 import { focusableWithin, useShellMode } from '../shell/responsive';
 import './affected-work-panel.css';
 
@@ -22,6 +30,34 @@ export interface AffectedWorkPanelProps {
   onClose: () => void;
   onFocusNode: (nodeId: string) => void;
   onAcknowledgeReason: (reasonId: string) => void;
+  /** Where an affected node sits in the sprint plan; null when it is not in the plan. */
+  sprintOf?: (nodeId: string) => AffectedWorkSprint | null;
+}
+
+/** One line on where the affected work sits in the sprint plan, and whether it now runs past it. */
+export function describeAffectedWorkSprint(
+  entry: AffectedWorkSprint,
+  /**
+   * This flag's own measured shift: each upstream move is judged on its own
+   * days. Null when the flag recorded no dates to measure it from: the sprint
+   * is still named, but no projected end or overrun is claimed.
+   */
+  deltaDays: number | null,
+): Readonly<{ text: string; warning: string | null }> {
+  const via = entry.viaAncestor ? ` (via ${entry.itemTitle || 'Untitled work'})` : '';
+  if (!entry.span) {
+    return {
+      text: `In the sprint plan${via}, not in a sprint yet.${entry.heldReason ? ` ${entry.heldReason}` : ''}`,
+      warning: null,
+    };
+  }
+  if (deltaDays === null) return { text: `In ${describeSpan(entry.span)}${via}.`, warning: null };
+  const overrun = projectAffectedWork(entry, deltaDays);
+  const warning =
+    overrun.runsPast && overrun.projectedEndDate && entry.sprintEndDate
+      ? `Would end ${readableForecastDate(overrun.projectedEndDate)}, after Sprint ${entry.span.finishSprint} ends ${readableForecastDate(entry.sprintEndDate)}.`
+      : null;
+  return { text: `In ${describeSpan(entry.span)}${via}.`, warning };
 }
 
 export const AffectedWorkPanel: React.FC<AffectedWorkPanelProps> = ({
@@ -30,6 +66,7 @@ export const AffectedWorkPanel: React.FC<AffectedWorkPanelProps> = ({
   onClose,
   onFocusNode,
   onAcknowledgeReason,
+  sprintOf,
 }) => {
   const panelRef = useRef<HTMLElement | null>(null);
   /** The control that opened the panel; focus returns there on close. */
@@ -91,6 +128,14 @@ export const AffectedWorkPanel: React.FC<AffectedWorkPanelProps> = ({
   if (!isOpen) return null;
 
   const openReasons = reasons.filter((r) => !r.acknowledgedAt);
+  const openSprints = sprintOf
+    ? affectedWorkSprintNumbers(
+        openReasons.flatMap((reason) => {
+          const entry = sprintOf(reason.affectedNodeId);
+          return entry ? [entry] : [];
+        }),
+      )
+    : [];
 
   return (
     <aside
@@ -107,6 +152,11 @@ export const AffectedWorkPanel: React.FC<AffectedWorkPanelProps> = ({
           <span className="pm-affected-panel__badge">
             {openReasons.length} affected {openReasons.length === 1 ? 'item' : 'items'}
           </span>
+          {openSprints.length > 0 && (
+            <span className="pm-affected-panel__badge pm-affected-panel__badge--sprints">
+              {describeSprintList(openSprints)}
+            </span>
+          )}
         </div>
         <button
           type="button"
@@ -148,6 +198,19 @@ export const AffectedWorkPanel: React.FC<AffectedWorkPanelProps> = ({
                   Caused by date change on prerequisite <strong>&ldquo;{reason.causalNodeTitle}&rdquo;</strong>.
                 </p>
                 <p className="pm-affected-panel__summary">{reason.causalDateSummary}</p>
+                {(() => {
+                  const entry = sprintOf?.(reason.affectedNodeId) ?? null;
+                  if (!entry) return null;
+                  const line = describeAffectedWorkSprint(entry, measuredShiftDays(reason.causalDateSummary));
+                  return (
+                    <p className="pm-affected-panel__sprint">
+                      {line.text}
+                      {line.warning && (
+                        <span className="pm-affected-panel__sprint-warning">{` ${line.warning}`}</span>
+                      )}
+                    </p>
+                  );
+                })()}
 
                 <div className="pm-affected-panel__actions">
                   <button

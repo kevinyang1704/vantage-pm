@@ -64,6 +64,12 @@ export interface PhoneForecastProps {
   /** Team, capacity and planning settings, shown in the settings sheet. */
   readonly settings?: React.ReactNode;
   readonly onSwitchView?: () => void;
+  /** Sprints the last schedule move touched; marked until the move is dismissed. */
+  readonly affectedSprints?: ReadonlySet<number>;
+  /** Open a sprint from outside (the Affected sprints strip); a new `seq` opens it again. */
+  readonly openSprintRequest?: Readonly<{ sprint: number; seq: number }> | null;
+  /** Called once a request has opened its sprint, so it is not replayed on a later mount. */
+  readonly onOpenSprintHandled?: () => void;
 }
 
 type View =
@@ -146,7 +152,7 @@ function shortReason(verdict: Extract<SprintPlanVerdict, { ok: false }>): string
 }
 
 export function PhoneForecast(props: PhoneForecastProps): React.ReactElement {
-  const { board: savedBoard, buildBoard, backlogItems, deliveredIds, groupOf, onSetSprintPlan, onAnnounce, settings, onSwitchView, rosterWeightUnits, ancestorsOf } = props;
+  const { board: savedBoard, buildBoard, backlogItems, deliveredIds, groupOf, onSetSprintPlan, onAnnounce, settings, onSwitchView, rosterWeightUnits, ancestorsOf, affectedSprints, openSprintRequest, onOpenSprintHandled } = props;
 
   const [view, setView] = useState<View>({ kind: 'home' });
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -284,6 +290,16 @@ export function PhoneForecast(props: PhoneForecastProps): React.ReactElement {
     setError(null);
     setView(next);
   };
+
+  // The Affected sprints strip asks for a sprint: open it.
+  const openSprintSeq = openSprintRequest?.seq ?? null;
+  useEffect(() => {
+    if (!openSprintRequest) return;
+    setError(null);
+    setView({ kind: 'sprint', sprint: openSprintRequest.sprint, back: 'home' });
+    onOpenSprintHandled?.();
+    // Only a new request opens a sprint; the sprint number rides along with it.
+  }, [openSprintSeq]);
 
   // ── Preview ("What if…") ───────────────────────────────────────────────
   const startTrying = (): void => {
@@ -486,8 +502,8 @@ export function PhoneForecast(props: PhoneForecastProps): React.ReactElement {
                 <button
                   key={column.sprint}
                   type="button"
-                  className={`pm-phone-forecast__cell${has ? ' has-work' : ''}${ship ? ' is-ship' : ''}${column.sprint === currentSprint ? ' is-now' : ''}`}
-                  aria-label={`Open Sprint ${column.sprint}${ship ? `, ${m.name} ships here` : has ? `, has ${m.name} work` : ''}`}
+                  className={`pm-phone-forecast__cell${has ? ' has-work' : ''}${ship ? ' is-ship' : ''}${column.sprint === currentSprint ? ' is-now' : ''}${affectedSprints?.has(column.sprint) ? ' is-affected' : ''}`}
+                  aria-label={`Open Sprint ${column.sprint}${ship ? `, ${m.name} ships here` : has ? `, has ${m.name} work` : ''}${affectedSprints?.has(column.sprint) ? ', changed by the last schedule move' : ''}`}
                   onClick={() => go({ kind: 'sprint', sprint: column.sprint, back: 'home' })}
                 >
                   <span className="pm-phone-forecast__cell-label">S{column.sprint}</span>
@@ -600,6 +616,9 @@ export function PhoneForecast(props: PhoneForecastProps): React.ReactElement {
                   {column.dateRange}
                   {column.sprint === currentSprint ? ' · now' : ''}
                 </span>
+                {affectedSprints?.has(column.sprint) && (
+                  <span className="pm-phone-forecast__affected">Changed by the last schedule move</span>
+                )}
               </span>
               <button
                 type="button"

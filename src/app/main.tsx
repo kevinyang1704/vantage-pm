@@ -172,6 +172,9 @@ import { calculateDownstreamAffectedWork } from '../domain/analysis/affected-rea
 import { projectCoherenceReview } from '../application/review/coherence-review.projection';
 import { CoherenceReviewPanel } from '../adapters/ui/review/coherence-review-panel';
 import { AffectedWorkPanel } from '../adapters/ui/review/affected-work-panel';
+import { sprintsForAffectedWork } from '../application/forecast/affected-work-sprints';
+import { buildSprintBoard } from '../application/forecast/sprint-board-projection';
+import { localTodayIso } from '../adapters/ui/workspace/use-local-today';
 import type { ViewId } from '../contracts/view-state';
 import type { WorkspaceOverviewProjection } from '../contracts/workspace-overview';
 import { WorkspaceOverview } from '../adapters/ui/workspace/workspace-overview';
@@ -2078,7 +2081,10 @@ function PMAppRoot() {
 
     // Story 4.8: If start date shifted, calculate and record downstream affected work
     if (params.startDate && priorStartDate && params.startDate !== priorStartDate) {
-      const deltaDays = 5; // derived shift
+      // The real shift, in days (the downstream work is flagged by it, never moved).
+      const deltaDays = Math.round(
+        (Date.parse(`${params.startDate}T00:00:00Z`) - Date.parse(`${priorStartDate}T00:00:00Z`)) / 86_400_000,
+      );
       const domainNodes = toDomainNodes(outlineModel);
       const domainEdges = outlineModel.unlockEdges ?? [];
       const reasons = calculateDownstreamAffectedWork({
@@ -3283,6 +3289,31 @@ function PMAppRoot() {
 
     return [...selectedRows, ...unselectedRows];
   }, [domainNodes, forecastPlan, forecastChosenLevel]);
+
+  // Where each flagged downstream node sits in the sprint plan, for the
+  // Downstream consequences panel. Built only while the panel is open.
+  const affectedWorkSprints = useMemo(() => {
+    if (!isAffectedPanelOpen || !forecastPlan || affectedReasons.length === 0) return null;
+    const board = buildSprintBoard({
+      plan: forecastPlan,
+      rows: forecastRows,
+      unlockEdges: outlineModel?.unlockEdges ?? [],
+      teamCapacity: forecastResult?.arithmetic?.pointsPerSprint ?? null,
+      // Same as-of date the Delivery Board uses, so both name the same sprints.
+      asOfDate: forecastResult?.arithmetic?.asOfDate ?? localTodayIso(),
+    });
+    if (!board) return null;
+    return sprintsForAffectedWork({
+      plan: forecastPlan,
+      board,
+      nodes: domainNodes,
+      nodeIds: affectedReasons.filter((reason) => !reason.acknowledgedAt).map((reason) => reason.affectedNodeId),
+    });
+  }, [isAffectedPanelOpen, forecastPlan, forecastRows, outlineModel, forecastResult, domainNodes, affectedReasons]);
+  const affectedWorkSprintOf = useCallback(
+    (nodeId: string) => affectedWorkSprints?.get(nodeId) ?? null,
+    [affectedWorkSprints],
+  );
 
   /**
    * Backlog rows in tree order with their nesting among same-level peers, so
@@ -4859,6 +4890,7 @@ function PMAppRoot() {
           createElement(AffectedWorkPanel, {
             isOpen: isAffectedPanelOpen,
             reasons: affectedReasons,
+            sprintOf: affectedWorkSprintOf,
             onClose: () => setIsAffectedPanelOpen(false),
             onFocusNode: (nodeId) => {
               setFocusedNodeId(nodeId);

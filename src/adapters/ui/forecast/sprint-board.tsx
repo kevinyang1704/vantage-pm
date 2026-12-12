@@ -38,6 +38,8 @@ export interface SprintBoardProps {
   readonly isStaffed: boolean;
   readonly roster: readonly ForecastPerson[];
   readonly page: number;
+  /** Sprints the last schedule move touched; marked until the move is dismissed. */
+  readonly affectedSprints?: ReadonlySet<number>;
   readonly onPageChange: (page: number) => void;
   readonly onSetSprintPlan?: (sprintPlan: ForecastSprintPlan, addFeatureId?: string) => Promise<boolean>;
   readonly onAdd: (id: string) => void | Promise<boolean>;
@@ -83,6 +85,7 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
     isStaffed,
     roster,
     page,
+    affectedSprints,
     onPageChange,
     onSetSprintPlan,
     onAdd,
@@ -353,11 +356,12 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
     const placedPct = column.capacity > 0 ? Math.min(100, (column.placedPoints / column.capacity) * 100) : 100;
     const forecastPct = column.capacity > 0 ? Math.min(100 - placedPct, (column.forecastPoints / column.capacity) * 100) : 0;
     const editing = capacityEdit?.sprint === column.sprint;
+    const affected = affectedSprints?.has(column.sprint) ?? false;
     return (
       <section
         key={column.sprint}
-        className={`pm-delivery__column${overSprint === column.sprint ? (blocked ? ' is-drop-blocked' : ' is-drop-target') : ''}`}
-        aria-label={`Sprint ${column.sprint}, ${used} of ${column.capacity} points`}
+        className={`pm-delivery__column${affected ? ' is-affected' : ''}${overSprint === column.sprint ? (blocked ? ' is-drop-blocked' : ' is-drop-target') : ''}`}
+        aria-label={`Sprint ${column.sprint}, ${used} of ${column.capacity} points${affected ? ', affected by the last schedule change' : ''}`}
         onDragOver={(event) => {
           if (!draggingId) return;
           event.preventDefault();
@@ -386,6 +390,11 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
             <span>Sprint {column.sprint}</span>
             <em>{column.dateRange}</em>
           </div>
+          {affected && (
+            <div className="pm-delivery__column-affected" aria-hidden="true">
+              Changed
+            </div>
+          )}
           <div className="pm-delivery__capacity">
             <div
               className="pm-delivery__capacity-bar"

@@ -21,7 +21,14 @@ import { EmptyLanesFigure } from './empty-lanes-figure';
 import { PhoneForecast } from './phone-forecast';
 import { PHONE_MEDIA_QUERY, useMediaQuery } from '../shell/responsive';
 import type { MilestoneGroup } from '../../../application/forecast/forecast-milestones';
-import { buildSprintBoard } from '../../../application/forecast/sprint-board-projection';
+import { buildSprintBoard, type SprintBoardProjection } from '../../../application/forecast/sprint-board-projection';
+import {
+  describeScheduleShift,
+  EMPTY_SHIFT_TRACKER,
+  trackScheduleShift,
+  type ScheduleShiftTracker,
+} from '../../../application/forecast/sprint-schedule-shift';
+import { ScheduleShiftStrip } from './schedule-shift-strip';
 import { localTodayIso } from '../workspace/use-local-today';
 import { moveBlockToIndex, placeFeatureBefore } from './forecast-placement';
 import { explainForecast } from '../../../application/forecast/forecast-explain';
@@ -347,6 +354,76 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
   const announce = useCallback((text: string) => {
     setAnnouncement((current) => ({ seq: current.seq + 1, text }));
   }, []);
+
+  // Affected sprints: when a change moves the sprint schedule, compare the
+  // board the user was looking at with the new one and keep the result until
+  // it is dismissed or the next move replaces it. The baseline and the notice
+  // are both keyed to the project, plan level and day: a different one is a
+  // new board, not a move. A plan that belongs to another project than the
+  // one shown (its forecast has not loaded yet after a switch) does not
+  // count as a board, and while there is no board the baseline and the
+  // notice are both dropped, so nothing stale comes back later.
+  const trackerRef = useRef<ScheduleShiftTracker>(EMPTY_SHIFT_TRACKER);
+  const [shiftNotice, setShiftNotice] = useState<ScheduleShiftTracker['notice']>(null);
+  const boardKey = `${projectId}|${plan?.planningLevel ?? ''}|${asOfDate}`;
+  const planProjectId = plan?.projectId ?? null;
+  useEffect(() => {
+    const { tracker, raised } = trackScheduleShift(trackerRef.current, {
+      board: sprintBoard,
+      key: boardKey,
+      projectId,
+      planProjectId,
+    });
+    trackerRef.current = tracker;
+    setShiftNotice(tracker.notice);
+    if (raised) announce(`Schedule moved: ${describeScheduleShift(raised)}.`);
+  }, [sprintBoard, boardKey, projectId, planProjectId, announce]);
+  const dismissShift = useCallback(() => {
+    trackerRef.current = { ...trackerRef.current, notice: null };
+    setShiftNotice(null);
+  }, []);
+  // Never show a notice from another project, level or day, even for the one
+  // render before the effect drops it.
+  const visibleShift =
+    shiftNotice && shiftNotice.key === boardKey && sprintBoard && planProjectId === projectId ? shiftNotice.shift : null;
+  const affectedSprints = useMemo(
+    () => new Set(visibleShift?.sprints.map((sprint) => sprint.sprint) ?? []),
+    [visibleShift],
+  );
+  // The shift remembers the title an item had when it moved, so an item
+  // deleted since still reads by its name.
+  const shiftTitleOf = useCallback(
+    (id: string): string =>
+      visibleShift?.titles.get(id) ??
+      sprintBoard?.cards.get(id)?.title ??
+      eligibleFeatures.find((feature) => feature.id === id)?.title ??
+      'Untitled work',
+    [visibleShift, sprintBoard, eligibleFeatures],
+  );
+  const boardColumnIndex = useCallback(
+    (sprint: number): number => (sprintBoard ? sprintBoard.columns.findIndex((column) => column.sprint === sprint) : -1),
+    [sprintBoard],
+  );
+  const [phoneSprintRequest, setPhoneSprintRequest] = useState<Readonly<{ sprint: number; seq: number }> | null>(null);
+  const jumpToSprint = useCallback(
+    (sprint: number): void => {
+      const index = boardColumnIndex(sprint);
+      if (index < 0) return;
+      // The phone Forecast opens the sprint; the desktop board pages to it.
+      if (phoneLayout) setPhoneSprintRequest({ sprint, seq: Date.now() });
+      else setBoardPage(Math.floor(index / SPRINTS_PER_PAGE));
+    },
+    [boardColumnIndex, phoneLayout],
+  );
+  const shiftStrip = visibleShift ? (
+    <ScheduleShiftStrip
+      shift={visibleShift}
+      titleOf={shiftTitleOf}
+      onJumpToSprint={jumpToSprint}
+      canJumpTo={(sprint) => boardColumnIndex(sprint) >= 0}
+      onDismiss={dismissShift}
+    />
+  ) : null;
 
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   const [effortDrafts, setEffortDrafts] = useState<ReadonlyMap<string, string>>(new Map());
@@ -1161,6 +1238,8 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
       </div>
 
       {phoneLayout && sprintBoard ? (
+        <>
+        {shiftStrip}
         <PhoneForecast
           board={sprintBoard}
           buildBoard={(sprintPlan, teamCapacity) => buildBoardFor(sprintPlan, teamCapacity)}
@@ -1172,6 +1251,9 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
           onSetSprintPlan={onSetSprintPlan}
           onAnnounce={announce}
           onSwitchView={onSwitchView}
+          affectedSprints={affectedSprints}
+          openSprintRequest={phoneSprintRequest}
+          onOpenSprintHandled={() => setPhoneSprintRequest(null)}
           settings={
           <DeliveryTeamPanel
             plan={plan}
@@ -1185,6 +1267,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
           />
           }
         />
+        </>
       ) : (
       <>
       <DeliveryHeader
@@ -1449,9 +1532,12 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
             </div>
           )}
 
+          {sprintBoard && shiftStrip}
+
           {sprintBoard ? (
             <SprintBoard
               board={sprintBoard}
+              affectedSprints={affectedSprints}
               levelLabel={levelLabel(displayLevel)}
               backlogItems={(backlogItems ?? []) as readonly BacklogItem[]}
               deliveredIds={deliveredIds}

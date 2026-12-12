@@ -969,3 +969,20 @@
 .pm-phone-forecast__icon-spacer {
   flex: 0 0 44px;
 }
+
+/* Affected sprints: marks for the sprints the last schedule move touched. */
+.pm-phone-forecast__cell.is-affected .pm-phone-forecast__cell-label {
+  color: var(--pm-warn);
+  font-weight: 600;
+}
+
+.pm-phone-forecast__affected {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 0 6px;
+  border-radius: var(--pm-radius-full);
+  background: var(--pm-warn-bg);
+  color: var(--pm-warn);
+  font-size: 11px;
+  font-weight: 600;
+}

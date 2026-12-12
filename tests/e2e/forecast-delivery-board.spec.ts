@@ -297,3 +297,67 @@ test('drag a Backlog item onto a sprint to add it there, and drag a card by its 
   await expect(page.locator('.pm-delivery__backlog-card.is-ready', { hasText: 'Feature Alpha' })).toBeVisible({ timeout: 15_000 });
   await expect(card('Feature Alpha')).toHaveCount(0);
 });
+
+test('a schedule move names the affected sprints and the launch move, and jumps to a sprint', async ({ page }) => {
+  await setupThreeFeatures(page);
+  await configureBoard(page);
+  await addFeatureFromBoardBacklog(page, 'Feature Alpha', '10');
+  await addFeatureFromBoardBacklog(page, 'Feature Beta', '20');
+  await addFeatureFromBoardBacklog(page, 'Feature Gamma', '30');
+  await scheduleThree(page);
+
+  const strip = page.getByRole('region', { name: 'Affected sprints' });
+  // Gamma dragged into Sprint 15 moved launch out from Sprint 14.
+  await expect(strip).toContainText('Sprints 15–17 affected · Launch Sprint 14 → Sprint 17');
+  await strip.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(strip).toHaveCount(0);
+
+  // Dragging Alpha back to the Backlog leaves launch alone: one card moved
+  // out and nothing else changing raises no notice.
+  const alpha = page.locator('article.pm-delivery__card', { hasText: 'Feature Alpha' });
+  await nativeDrag(page, alpha, page.locator('section.pm-delivery__backlog'));
+  await expect(alpha).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator('.pm-delivery__backlog-card.is-ready', { hasText: 'Feature Alpha' })).toBeVisible();
+  await expect(page.locator('.pm-delivery__launch').getByText('Sprint 17')).toBeVisible();
+  await expect(strip).toHaveCount(0);
+
+  // Gamma's estimate going from 30 to 40 pushes it on into Sprint 18.
+  const sprint15 = sprintColumn(page, 15);
+  const gammaPoints = page
+    .locator('article.pm-delivery__card', { hasText: 'Feature Gamma' })
+    .getByRole('spinbutton', { name: 'Points for Feature Gamma' });
+  await gammaPoints.fill('40');
+  await gammaPoints.blur();
+
+  await expect(strip).toBeVisible({ timeout: 15_000 });
+  await expect(strip).toContainText('Schedule moved');
+  await expect(strip).toContainText('Launch Sprint 17 → Sprint 18');
+  await expect(strip).toContainText('Feature Gamma: Sprints 15–17 → Sprints 15–18');
+  // Gamma's points in Sprints 15-17 did not change: only Sprint 18 is affected.
+  await expect(strip).toContainText('Sprint 18 affected');
+  await expect(sprint15).not.toHaveClass(/is-affected/);
+
+  await strip.getByRole('button', { name: 'Show Sprint 18 on the board' }).click();
+  await expect(sprintColumn(page, 18)).toBeVisible();
+  await expect(sprintColumn(page, 18)).toHaveClass(/is-affected/);
+
+  // At phone width the strip stays, its jump opens the sprint in the phone
+  // Forecast, and the sprint carries the mark until the strip is dismissed.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.pm-phone-forecast')).toBeVisible();
+  await strip.getByRole('button', { name: 'Show Sprint 18 on the board' }).click();
+  await expect(page.locator('.pm-phone-forecast__title', { hasText: 'Sprint 18' })).toBeVisible();
+  await expect(page.locator('.pm-phone-forecast__affected')).toHaveText('Changed by the last schedule move');
+  await strip.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(strip).toHaveCount(0);
+  await expect(page.locator('.pm-phone-forecast__affected')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.locator('section.pm-delivery__column.is-affected')).toHaveCount(0);
+
+  // Back at phone width the handled jump is not replayed: the Forecast opens
+  // at its home view, not on Sprint 18.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.pm-phone-forecast')).toBeVisible();
+  await expect(page.locator('.pm-phone-forecast__title', { hasText: 'Sprint 18' })).toHaveCount(0);
+});

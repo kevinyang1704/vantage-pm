@@ -287,3 +287,22 @@
   }
 }
 
+
+/* Where the affected work sits in the sprint plan. */
+.pm-affected-panel__badge--sprints {
+  color: var(--pm-accent);
+  border-color: var(--pm-accent);
+  background: var(--pm-accent-soft);
+}
+
+.pm-affected-panel__sprint {
+  margin: 4px 0 0;
+  font-size: var(--pm-font-section-label-size);
+  color: var(--pm-text-secondary);
+  font-family: var(--pm-font-sans);
+}
+
+.pm-affected-panel__sprint-warning {
+  color: var(--pm-warn);
+  font-weight: 600;
+}
