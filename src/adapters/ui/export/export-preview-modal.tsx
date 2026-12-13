@@ -8,9 +8,13 @@
  * switch it before confirming.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useReducer, useRef } from 'react';
 import type { ViewScope } from '../../../contracts/view-scope';
 import type { ExportFormat } from '../../../contracts/export-protocol';
+import type { DocxExportOptions, DocxProjectionCounts } from '../../../contracts/document';
+import { resolveDocxExportOptions } from '../../../contracts/document';
+import { applyDocxOptionsToPreview } from '../../../application/export/project-document';
+import { appendDocxPreviewToSentence } from '../../../application/export/format-export-scope-sentence';
 import { focusableWithin, useShellMode } from '../shell/responsive';
 import './export-preview-modal.css';
 
@@ -18,8 +22,62 @@ export interface ExportPreviewModalProps {
   readonly sentence: string;
   readonly scope: ViewScope;
   readonly defaultFormat: ExportFormat;
+  /** Authored Word counts (from summarizeDocxExportCounts) shown when Word is selected. */
+  readonly docxCounts?: DocxProjectionCounts;
+  readonly initialDocxOptions?: Partial<DocxExportOptions>;
   readonly onClose: () => void;
-  readonly onConfirm: (format: ExportFormat) => void;
+  readonly onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) => void;
+}
+
+export interface ExportPreviewDialogState extends DocxExportOptions {
+  readonly format: ExportFormat;
+}
+
+export type ExportPreviewDialogAction =
+  | { readonly type: 'setFormat'; readonly format: ExportFormat }
+  | { readonly type: 'setIncludeBriefs'; readonly value: boolean }
+  | { readonly type: 'setIncludeOpenQuestions'; readonly value: boolean };
+
+export function createExportPreviewDialogState(
+  defaultFormat: ExportFormat,
+  initialDocxOptions?: Partial<DocxExportOptions>,
+): ExportPreviewDialogState {
+  return Object.freeze({ format: defaultFormat, ...resolveDocxExportOptions(initialDocxOptions) });
+}
+
+export function reduceExportPreviewDialogState(
+  state: ExportPreviewDialogState,
+  action: ExportPreviewDialogAction,
+): ExportPreviewDialogState {
+  switch (action.type) {
+    case 'setFormat':
+      return Object.freeze({ ...state, format: action.format });
+    case 'setIncludeBriefs':
+      return Object.freeze({ ...state, includeBriefs: action.value });
+    case 'setIncludeOpenQuestions':
+      return Object.freeze({ ...state, includeOpenQuestions: action.value });
+  }
+}
+
+/** The Word preview line appends brief/criteria/open-question counts; PowerPoint keeps the base sentence. */
+export function resolvePreviewSentence(
+  baseSentence: string,
+  format: ExportFormat,
+  docxCounts?: DocxProjectionCounts,
+  docxOptions?: Partial<DocxExportOptions>,
+): string {
+  if (format !== 'docx' || !docxCounts) return baseSentence;
+  return appendDocxPreviewToSentence(baseSentence, applyDocxOptionsToPreview(docxCounts, docxOptions));
+}
+
+export interface ExportPreviewModalViewProps {
+  readonly state: ExportPreviewDialogState;
+  readonly dispatch: (action: ExportPreviewDialogAction) => void;
+  readonly sentence: string;
+  readonly docxCounts?: DocxProjectionCounts;
+  readonly onClose: () => void;
+  readonly onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) => void;
+  readonly panelRef?: React.Ref<HTMLDivElement>;
 }
 
 export function defaultExportFormatForScope(scope: ViewScope): ExportFormat {
@@ -30,10 +88,16 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   sentence,
   scope,
   defaultFormat,
+  docxCounts,
+  initialDocxOptions,
   onClose,
   onConfirm,
 }) => {
-  const [format, setFormat] = useState<ExportFormat>(defaultFormat);
+  const [state, dispatch] = useReducer(
+    reduceExportPreviewDialogState,
+    { defaultFormat, initialDocxOptions },
+    (init) => createExportPreviewDialogState(init.defaultFormat, init.initialDocxOptions),
+  );
   const panelRef = useRef<HTMLDivElement>(null);
   /** The control that opened the preview; focus returns there on close. */
   const triggerFocusRef = useRef<HTMLElement | null>(null);
@@ -86,6 +150,34 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   }, [isPhonePanel, onClose]);
 
   return (
+    <ExportPreviewModalView
+      state={state}
+      dispatch={dispatch}
+      sentence={sentence}
+      docxCounts={docxCounts}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      panelRef={panelRef}
+    />
+  );
+};
+
+export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
+  state,
+  dispatch,
+  sentence,
+  docxCounts,
+  onClose,
+  onConfirm,
+  panelRef,
+}) => {
+  const { format } = state;
+  const docxOptions: DocxExportOptions = Object.freeze({
+    includeBriefs: state.includeBriefs,
+    includeOpenQuestions: state.includeOpenQuestions,
+  });
+  const authored = docxCounts ? applyDocxOptionsToPreview(docxCounts) : null;
+  return (
     <div className="pm-export-preview__backdrop" role="dialog" aria-modal="true" aria-labelledby="export-preview-title">
       <div ref={panelRef} className="pm-export-preview pm-phone-panel">
         <div className="pm-export-preview__header pm-phone-panel__header">
@@ -103,7 +195,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
         </div>
         <div className="pm-export-preview__body pm-phone-panel__body">
           <p className="pm-export-preview__sentence" data-testid="export-preview-sentence">
-            {sentence}
+            {resolvePreviewSentence(sentence, format, docxCounts, docxOptions)}
           </p>
           <div className="pm-export-preview__format" role="radiogroup" aria-label="Export format">
             <button
@@ -112,7 +204,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
               aria-checked={format === 'pptx'}
               data-testid="export-format-pptx"
               className={`pm-export-preview__format-btn ${format === 'pptx' ? 'pm-export-preview__format-btn--selected' : ''}`}
-              onClick={() => setFormat('pptx')}
+              onClick={() => dispatch({ type: 'setFormat', format: 'pptx' })}
             >
               PowerPoint (.pptx)
             </button>
@@ -122,11 +214,36 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
               aria-checked={format === 'docx'}
               data-testid="export-format-docx"
               className={`pm-export-preview__format-btn ${format === 'docx' ? 'pm-export-preview__format-btn--selected' : ''}`}
-              onClick={() => setFormat('docx')}
+              onClick={() => dispatch({ type: 'setFormat', format: 'docx' })}
             >
               Word (.docx)
             </button>
           </div>
+          {format === 'docx' && (
+            <fieldset className="pm-export-preview__options" data-testid="export-docx-options">
+              <legend className="pm-export-preview__options-legend">Word content</legend>
+              <label className="pm-export-preview__option">
+                <input
+                  type="checkbox"
+                  className="pm-export-preview__option-checkbox"
+                  data-testid="export-option-include-briefs"
+                  checked={state.includeBriefs}
+                  onChange={(event) => dispatch({ type: 'setIncludeBriefs', value: event.target.checked })}
+                />
+                {`Include brief sections${authored ? ` (${authored.authoredBriefItemCount})` : ''}`}
+              </label>
+              <label className="pm-export-preview__option">
+                <input
+                  type="checkbox"
+                  className="pm-export-preview__option-checkbox"
+                  data-testid="export-option-include-open-questions"
+                  checked={state.includeOpenQuestions}
+                  onChange={(event) => dispatch({ type: 'setIncludeOpenQuestions', value: event.target.checked })}
+                />
+                {`Include open questions${authored ? ` (${authored.authoredOpenQuestionCount})` : ''}`}
+              </label>
+            </fieldset>
+          )}
         </div>
         <div className="pm-export-preview__actions pm-phone-panel__footer">
           <button
@@ -140,7 +257,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
             type="button"
             className="pm-export-preview__btn pm-export-preview__btn--primary"
             data-testid="export-confirm"
-            onClick={() => onConfirm(format)}
+            onClick={() => onConfirm(format, docxOptions)}
           >
             Confirm
           </button>

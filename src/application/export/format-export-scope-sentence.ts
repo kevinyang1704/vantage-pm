@@ -13,6 +13,7 @@
 
 import type { ViewScope } from '../../contracts/view-scope';
 import type { NodeType } from '../../domain/tree/node.entity';
+import type { DocxExportPreviewSummary } from '../../contracts/document';
 
 /** Minimal node shape the formatter needs: only id + nodeType for counting. */
 export interface ScopeNodeRef {
@@ -32,7 +33,24 @@ function pluralize(count: number, singular: string): string {
   return `${count} ${singular}${count === 1 ? '' : 's'}`;
 }
 
-export function formatExportScopeSentence(scope: ViewScope, nodes: readonly ScopeNodeRef[]): string {
+/** Word-only preview segments: included briefs, items with criteria, included open questions. */
+export function formatDocxPreviewSegments(summary: DocxExportPreviewSummary): readonly string[] {
+  return [
+    pluralize(summary.includedBriefItemCount, 'brief'),
+    `${pluralize(summary.itemsWithCriteriaCount, 'item')} with acceptance criteria (${summary.acceptanceCriteriaCount})`,
+    pluralize(summary.includedOpenQuestionCount, 'open question'),
+  ];
+}
+
+export function appendDocxPreviewToSentence(baseSentence: string, summary: DocxExportPreviewSummary): string {
+  return [baseSentence, ...formatDocxPreviewSegments(summary)].join(' · ');
+}
+
+export function formatExportScopeSentence(
+  scope: ViewScope,
+  nodes: readonly ScopeNodeRef[],
+  docxSummary?: DocxExportPreviewSummary,
+): string {
   const nodeTypeById = new Map(nodes.map((n) => [n.id, n.nodeType]));
 
   let themeCount = 0;
@@ -57,5 +75,6 @@ export function formatExportScopeSentence(scope: ViewScope, nodes: readonly Scop
   }
   // VisualFocus carries no exclusion segment at all.
 
-  return segments.join(' · ');
+  const base = segments.join(' · ');
+  return docxSummary ? appendDocxPreviewToSentence(base, docxSummary) : base;
 }

@@ -85,3 +85,69 @@ export interface DocumentProjection {
   readonly exclusions: DocumentExclusionSummary;
   readonly style: DocumentStyleTokens;
 }
+
+/** Per-export Word inclusion toggles (export preview dialog). */
+export interface DocxExportOptions {
+  readonly includeBriefs: boolean;
+  readonly includeOpenQuestions: boolean;
+}
+
+export const DEFAULT_DOCX_EXPORT_OPTIONS: DocxExportOptions = Object.freeze({
+  includeBriefs: true,
+  includeOpenQuestions: true,
+});
+
+export function resolveDocxExportOptions(options?: Partial<DocxExportOptions>): DocxExportOptions {
+  return Object.freeze({
+    includeBriefs: options?.includeBriefs ?? DEFAULT_DOCX_EXPORT_OPTIONS.includeBriefs,
+    includeOpenQuestions: options?.includeOpenQuestions ?? DEFAULT_DOCX_EXPORT_OPTIONS.includeOpenQuestions,
+  });
+}
+
+/**
+ * Strips characters forbidden by XML 1.0 (C0 controls other than tab/LF/CR,
+ * U+FFFE, U+FFFF and unpaired UTF-16 surrogates); valid surrogate pairs survive.
+ */
+export function sanitizeDocxXmlText(text: string): string {
+  return text.replace(
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '',
+  );
+}
+
+/** Export-ready brief: XML-safe text, or null when nothing readable remains. */
+export function normalizeDocxBrief(bodyText: string | null | undefined): string | null {
+  if (typeof bodyText !== 'string') return null;
+  const sanitized = sanitizeDocxXmlText(bodyText);
+  return sanitized.trim().length > 0 ? sanitized : null;
+}
+
+/** A brief counts (and renders) only when it has non-whitespace, XML-safe content. */
+export function hasAuthoredBrief(bodyText: string | null | undefined): boolean {
+  return normalizeDocxBrief(bodyText) !== null;
+}
+
+/** Counts derived from a DocumentProjection — the single source of preview truth. */
+export interface DocxProjectionCounts {
+  readonly sectionCount: number;
+  readonly sectionBriefCount: number;
+  readonly criterionBriefCount: number;
+  readonly briefItemCount: number;
+  readonly itemsWithCriteriaCount: number;
+  readonly acceptanceCriteriaCount: number;
+  readonly openQuestionItemCount: number;
+  readonly openQuestionCount: number;
+}
+
+/** Authored counts plus what the chosen options will actually include. */
+export interface DocxExportPreviewSummary {
+  readonly authoredSectionBriefCount: number;
+  readonly authoredCriterionBriefCount: number;
+  readonly authoredBriefItemCount: number;
+  readonly includedBriefItemCount: number;
+  readonly itemsWithCriteriaCount: number;
+  readonly acceptanceCriteriaCount: number;
+  readonly authoredOpenQuestionCount: number;
+  readonly includedOpenQuestionItemCount: number;
+  readonly includedOpenQuestionCount: number;
+}

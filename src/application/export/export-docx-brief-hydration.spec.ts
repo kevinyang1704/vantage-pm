@@ -101,9 +101,61 @@ describe('Word exports include node briefs (BF-a6189eaf)', () => {
     const xml = await documentXml(projectWordProjection(buildModel()));
     expect(xml).toContain(THEME_BRIEF);
     expect(xml).toContain(FEATURE_BRIEF);
-    // The outline export scope omits AcceptanceCriterion rows by design
-    // (Story 16.3), so their briefs belong to the Feature 1-Pager only.
+    // The outline export scope omits AcceptanceCriterion rows (Story 16.3);
+    // projectDocument folds the in-scope Feature's direct criteria back in.
+    expect(xml).toContain(AC_BRIEF);
+  });
+
+  it('includeBriefs: false drops every brief but keeps the criterion title', async () => {
+    const model = buildModel();
+    const xml = await documentXml(projectDocument({
+      projectId: PROJECT_ID,
+      projectRevision: model.projectRevision,
+      projectName: 'Brief Project',
+      nodes: outlineToDomainNodes(model),
+      phases: [],
+      scope: resolveOutlineExportScope(model, null, new Set()),
+      generatedAt: '2026-12-12T00:00:00Z',
+      locale: 'en-US',
+      options: { includeBriefs: false },
+    }));
+    expect(xml).not.toContain(THEME_BRIEF);
+    expect(xml).not.toContain(FEATURE_BRIEF);
     expect(xml).not.toContain(AC_BRIEF);
+    expect(xml).toContain('Context survives reload');
+  });
+
+  it('includeOpenQuestions: false drops the open-questions callout but keeps briefs', async () => {
+    const model = buildModel();
+    const openQuestionsByNode = new Map([[FEATURE_ID, [Object.freeze({
+      id: '019ffe10-0000-7000-8000-000000000020',
+      projectId: PROJECT_ID,
+      nodeId: FEATURE_ID,
+      questionText: 'Which board first?',
+      status: 'OPEN' as const,
+      decisionText: null,
+      position: 0n,
+      resolvedAtISO: null,
+      createdAtISO: '2026-12-12T00:00:00Z',
+    })]]]);
+    const render = (includeOpenQuestions: boolean) => documentXml(projectDocument({
+      projectId: PROJECT_ID,
+      projectRevision: model.projectRevision,
+      projectName: 'Brief Project',
+      nodes: outlineToDomainNodes(model),
+      phases: [],
+      scope: resolveOutlineExportScope(model, null, new Set()),
+      generatedAt: '2026-12-12T00:00:00Z',
+      locale: 'en-US',
+      openQuestionsByNode,
+      options: { includeOpenQuestions },
+    }));
+    expect(await render(true)).toContain('Open Questions &amp; Decisions');
+    const xml = await render(false);
+    expect(xml).not.toContain('Open Questions &amp; Decisions');
+    expect(xml).not.toContain('Which board first?');
+    expect(xml).toContain(THEME_BRIEF);
+    expect(xml).toContain(FEATURE_BRIEF);
   });
 
   it('Feature 1-Pager renders the Feature brief and its acceptance-criterion brief', async () => {

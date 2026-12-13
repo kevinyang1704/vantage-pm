@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import type { ViewScope } from '../../contracts/view-scope';
-import { formatExportScopeSentence } from './format-export-scope-sentence';
+import {
+  appendDocxPreviewToSentence,
+  formatDocxPreviewSegments,
+  formatExportScopeSentence,
+} from './format-export-scope-sentence';
+import { applyDocxOptionsToPreview, type DocxProjectionCounts } from './project-document';
 
 const P = '019ffe00-0000-7000-8000-000000000001';
 
@@ -100,5 +105,65 @@ describe('formatExportScopeSentence (Story 8.1 Task 5)', () => {
       degraded: false,
     };
     expect(formatExportScopeSentence(scope, nodes)).toBe('1 theme · 1 feature');
+  });
+});
+
+describe('Word preview segments (FP-99046823)', () => {
+  function counts(briefs: number, items: number, criteria: number, questions: number): DocxProjectionCounts {
+    return {
+      sectionCount: 5,
+      sectionBriefCount: briefs,
+      criterionBriefCount: 0,
+      briefItemCount: briefs,
+      itemsWithCriteriaCount: items,
+      acceptanceCriteriaCount: criteria,
+      openQuestionItemCount: questions > 0 ? 1 : 0,
+      openQuestionCount: questions,
+    };
+  }
+  const outline: ViewScope = {
+    kind: 'OutlineVisible', projectId: P, projectRevision: 1, zoomRootId: null,
+    orderedNodeIds: [...themeIds, ...featureIds], excluded: [],
+  };
+  const gantt: ViewScope = {
+    kind: 'GanttVisible', projectId: P, projectRevision: 1,
+    window: { dateWindowStart: '2026-01-01', dateWindowEnd: '2026-12-31', granularity: 'month' },
+    orderedNodeIds: [...themeIds, ...featureIds], undatedCount: 0, outOfWindowCount: 0, collapsedCount: 0,
+  };
+  const visual: ViewScope = {
+    kind: 'VisualFocus', projectId: P, projectRevision: 1, themeId: themeIds[0],
+    orderedNodeIds: [themeIds[0], ...featureIds], nodeCount: 4, degraded: false,
+  };
+
+  it('formats zero counts', () => {
+    expect(formatDocxPreviewSegments(applyDocxOptionsToPreview(counts(0, 0, 0, 0)))).toEqual([
+      '0 briefs', '0 items with acceptance criteria (0)', '0 open questions',
+    ]);
+  });
+
+  it('formats singular counts on an Outline scope', () => {
+    expect(formatExportScopeSentence(outline, nodes, applyDocxOptionsToPreview(counts(1, 1, 1, 1)))).toBe(
+      '2 themes · 3 features · 1 brief · 1 item with acceptance criteria (1) · 1 open question',
+    );
+  });
+
+  it('formats plural counts on a Gantt scope', () => {
+    expect(formatExportScopeSentence(gantt, nodes, applyDocxOptionsToPreview(counts(4, 2, 5, 3)))).toBe(
+      '2 themes · 3 features · 1 Jan 2026 – 31 Dec 2026 · 4 briefs · 2 items with acceptance criteria (5) · 3 open questions',
+    );
+  });
+
+  it('reports toggled-off briefs and questions as zero on a Visual scope', () => {
+    const summary = applyDocxOptionsToPreview(counts(4, 2, 5, 3), { includeBriefs: false, includeOpenQuestions: false });
+    expect(formatExportScopeSentence(visual, nodes, summary)).toBe(
+      '1 theme · 3 features · 0 briefs · 2 items with acceptance criteria (5) · 0 open questions',
+    );
+  });
+
+  it('appendDocxPreviewToSentence appends to any base sentence; no summary leaves it unchanged', () => {
+    expect(appendDocxPreviewToSentence('base', applyDocxOptionsToPreview(counts(2, 0, 0, 1)))).toBe(
+      'base · 2 briefs · 0 items with acceptance criteria (0) · 1 open question',
+    );
+    expect(formatExportScopeSentence(outline, nodes)).toBe('2 themes · 3 features');
   });
 });

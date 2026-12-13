@@ -203,6 +203,8 @@ import type { ExportFormat } from '../contracts/export-protocol';
 import { ExportPreviewModal, defaultExportFormatForScope } from '../adapters/ui/export/export-preview-modal';
 import { exportGanttPptx } from '../application/export/export-gantt-pptx.use-case';
 import { exportDocumentDocx, exportFeatureOnePagerDocx } from '../application/export/export-document-docx.use-case';
+import { summarizeDocxExportCounts } from '../application/export/project-document';
+import type { DocxExportOptions, DocxProjectionCounts } from '../contracts/document';
 import { formatExportFailure } from '../adapters/ui/export-feedback';
 import { publishExport, checkExportScopeFresh, type GeneratedPackage } from '../application/export/publish-export';
 import { EXPORT_MIME_TYPES, saveGeneratedFile } from '../adapters/platform/save-generated-file';
@@ -461,7 +463,9 @@ function PMAppRoot() {
   const [visualFocusedThemeId, setVisualFocusedThemeId] = useState<string | null>(null);
   const [activeSurface, setActiveSurface] = useState<ActiveCommandSurface>('none');
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
-  const [exportPreview, setExportPreview] = useState<{ sentence: string; scope: ViewScope; format: ExportFormat } | null>(null);
+  const [exportPreview, setExportPreview] = useState<{
+    sentence: string; scope: ViewScope; format: ExportFormat; docxCounts: DocxProjectionCounts;
+  } | null>(null);
 
   // Story 27.6/27.7/27.8 (AD-20): collaboration surfaces are OFF unless the
   // build flag is on. These hold the live sync/rejection/presence/share state;
@@ -3596,7 +3600,12 @@ function PMAppRoot() {
     }
 
     const sentence = formatExportScopeSentence(scope, model.nodes);
-    setExportPreview({ sentence, scope, format: defaultExportFormatForScope(scope) });
+    // Word preview counts come from projectDocument itself, before any worker runs.
+    const openQuestionsByNode = new Map(model.nodes.map((n) => [n.id, n.openQuestions]));
+    const docxCounts = summarizeDocxExportCounts({
+      scope, nodes: latestNodes, phases: model.phases ?? [], openQuestionsByNode,
+    });
+    setExportPreview({ sentence, scope, format: defaultExportFormatForScope(scope), docxCounts });
   }, [selectedProjectId, outlineModel, activeViewId, visualThemeId, zoomRootId, settleAndCaptureModel]);
 
   // Story 8.5: confirm generation + atomic publish with typed failure states.
@@ -3605,7 +3614,7 @@ function PMAppRoot() {
   // invoking view (Gantt → PPTX, Outline/Visual → DOCX).
   // BF-a6189eaf: the snapshot is the latest settled model, briefs included; a
   // brief saved after the preview moves the revision and reads as ScopeStale.
-  const handleExportConfirm = useCallback(async (format: ExportFormat) => {
+  const handleExportConfirm = useCallback(async (format: ExportFormat, docxOptions: DocxExportOptions) => {
     if (!selectedProjectId || !outlineModel || !exportPreview) return;
     const projectId = selectedProjectId;
     const preview = exportPreview;
@@ -3710,6 +3719,8 @@ function PMAppRoot() {
       projectRevision,
       generatedAt,
       locale: 'en-US',
+      openQuestionsByNode: new Map(model.nodes.map((n) => [n.id, n.openQuestions])),
+      options: docxOptions,
     });
     if (!docGen.ok) {
       setStatusMessage(`Export failed: ${docGen.error}`);
@@ -4980,8 +4991,10 @@ function PMAppRoot() {
               sentence: exportPreview.sentence,
               scope: exportPreview.scope,
               defaultFormat: exportPreview.format,
+              docxCounts: exportPreview.docxCounts,
               onClose: () => setExportPreview(null),
-              onConfirm: (format: ExportFormat) => void handleExportConfirm(format),
+              onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) =>
+                void handleExportConfirm(format, docxOptions),
             }),
         ),
       },

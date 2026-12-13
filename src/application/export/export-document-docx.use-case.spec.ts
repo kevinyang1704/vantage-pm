@@ -310,3 +310,74 @@ describe('exportFeatureOnePagerDocx worker ownership (BF-fef976c1)', () => {
     expect(terminateSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('Word export options forwarding (FP-99046823)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const QUESTION_ID = '019ffe00-0000-7000-8000-000000000020';
+  const question = Object.freeze({
+    id: QUESTION_ID,
+    projectId: PROJECT_ID,
+    nodeId: FEATURE_ID,
+    questionText: 'Which board ships first?',
+    status: 'OPEN' as const,
+    decisionText: null,
+    position: 0n,
+    resolvedAtISO: null,
+    createdAtISO: '2026-08-24T00:00:00Z',
+  });
+  const briefedNodes: readonly Node[] = [
+    theme,
+    createNode({ id: FEATURE_ID, projectId: PROJECT_ID, parentId: THEME_ID, position: 0n, title: 'Feature One', nodeType: 'Feature', bodyText: 'Feature brief' }),
+  ];
+
+  function sentProjection(requestSpy: ReturnType<typeof spyOnRequest>) {
+    const request = requestSpy.mock.calls[0]?.[0];
+    if (!request || request.type !== 'ExportDocx') throw new Error('expected an ExportDocx request');
+    return request.projection;
+  }
+
+  it('exportDocumentDocx forwards openQuestionsByNode into the projection', async () => {
+    const requestSpy = spyOnRequest().mockResolvedValue(docxResult(new ArrayBuffer(4)));
+    spyOnTerminate();
+    await exportDocumentDocx(
+      buildDocumentInput({ nodes: briefedNodes, openQuestionsByNode: new Map([[FEATURE_ID, [question]]]) }),
+    );
+    const feature = sentProjection(requestSpy).sections.find((s) => s.nodeId === FEATURE_ID);
+    expect(feature?.openQuestions.map((q) => q.questionId)).toEqual([QUESTION_ID]);
+    expect(feature?.bodyText).toBe('Feature brief');
+  });
+
+  it('exportDocumentDocx forwards options that drop briefs and open questions', async () => {
+    const requestSpy = spyOnRequest().mockResolvedValue(docxResult(new ArrayBuffer(4)));
+    spyOnTerminate();
+    await exportDocumentDocx(
+      buildDocumentInput({
+        nodes: briefedNodes,
+        openQuestionsByNode: new Map([[FEATURE_ID, [question]]]),
+        options: { includeBriefs: false, includeOpenQuestions: false },
+      }),
+    );
+    const feature = sentProjection(requestSpy).sections.find((s) => s.nodeId === FEATURE_ID);
+    expect(feature?.openQuestions).toEqual([]);
+    expect(feature?.bodyText).toBeNull();
+  });
+
+  it('exportFeatureOnePagerDocx forwards options into the one-pager projection', async () => {
+    const requestSpy = spyOnRequest().mockResolvedValue(docxResult(new ArrayBuffer(4)));
+    spyOnTerminate();
+    await exportFeatureOnePagerDocx(
+      buildOnePagerInput({
+        nodes: briefedNodes,
+        openQuestionsByNode: new Map([[FEATURE_ID, [question]]]),
+        options: { includeBriefs: false, includeOpenQuestions: false },
+      }),
+    );
+    const [section] = sentProjection(requestSpy).sections;
+    expect(section.bodyText).toBeNull();
+    expect(section.openQuestions).toEqual([]);
+  });
+});

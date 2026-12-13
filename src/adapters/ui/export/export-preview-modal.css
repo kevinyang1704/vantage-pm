@@ -128,6 +128,38 @@
   background: var(--pm-accent-strong-hover);
 }
 
+/* ── Word content options (.docx only) ────────────────────────── */
+
+.pm-export-preview__options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 20px;
+  padding: 10px 12px;
+  border: 1px solid var(--pm-border);
+  border-radius: 6px;
+}
+
+.pm-export-preview__options-legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pm-text-muted);
+}
+
+.pm-export-preview__option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pm-text-secondary);
+  cursor: pointer;
+}
+
+.pm-export-preview__option-checkbox {
+  margin: 0;
+  accent-color: var(--pm-accent);
+}
+
 /* ── Phone panel (mobile browser release) ───────────────────────────────
    Mirrors PHONE_BREAKPOINT_PX (768) in ../shell/responsive.ts. The preview
    opts into the shared contract in ../phone-panel.css: full-width panel,
@@ -165,6 +197,16 @@
     flex: 0 0 auto;
     min-height: 44px;
     font-size: 1rem;
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__option {
+    min-height: 44px;
+    font-size: 1rem;
+  }
+
+  .pm-export-preview.pm-phone-panel .pm-export-preview__option-checkbox {
+    min-height: 44px;
+    min-width: 20px;
   }
 
   .pm-export-preview.pm-phone-panel .pm-export-preview__close-btn,

@@ -18,12 +18,30 @@ import type { DeliveryStatus, Node } from '../../domain/tree/node.entity';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
 import type { Phase } from '../../domain/phase/phase.entity';
-import type { DocumentProjection, DocumentSectionNode } from '../../contracts/document';
-import { DEFAULT_DOCUMENT_STYLE } from '../../contracts/document';
+import type {
+  DocumentProjection,
+  DocumentSectionNode,
+  DocxExportOptions,
+  DocxExportPreviewSummary,
+  DocxProjectionCounts,
+} from '../../contracts/document';
+import {
+  DEFAULT_DOCUMENT_STYLE,
+  DEFAULT_DOCX_EXPORT_OPTIONS,
+  hasAuthoredBrief,
+  normalizeDocxBrief,
+  resolveDocxExportOptions,
+  sanitizeDocxXmlText,
+} from '../../contracts/document';
+import type { ViewScope } from '../../contracts/view-scope';
+import { projectDocument } from '../document/document.projection';
 import { deriveNodeSchedule } from '../../domain/tree/schedule.policy';
 import { resolveEffectiveField } from '../../domain/tree/field-inheritance.policy';
 import { formatNodeTypeTag } from '../../domain/tree/node-type.policy';
 import { calculateAcceptanceRatio } from '../../domain/tree/acceptance-criteria.policy';
+
+export { DEFAULT_DOCX_EXPORT_OPTIONS, hasAuthoredBrief, normalizeDocxBrief, resolveDocxExportOptions, sanitizeDocxXmlText };
+export type { DocxExportOptions, DocxExportPreviewSummary, DocxProjectionCounts };
 
 const DELIVERY_STATUS_LABELS: Record<DeliveryStatus, string> = {
   not_started: 'Not started',
@@ -42,6 +60,7 @@ export interface FeatureOnePagerInput {
   readonly openQuestionsByNode?: ReadonlyMap<string, readonly NodeOpenQuestion[]>;
   readonly generatedAt: string;
   readonly locale: string;
+  readonly options?: Partial<DocxExportOptions>;
 }
 
 export interface FeatureOnePagerResult {
@@ -70,6 +89,7 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
     return { ok: false, error: `Node ${input.featureNodeId} is not a Feature.` };
   }
 
+  const { includeBriefs, includeOpenQuestions } = resolveDocxExportOptions(input.options);
   const nodeById = new Map(input.nodes.map((n) => [n.id, n]));
   const childrenByParent = new Map<string | null, Node[]>();
   for (const n of input.nodes) {
@@ -78,7 +98,9 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
     childrenByParent.set(n.parentId, list);
   }
   for (const list of childrenByParent.values()) {
-    list.sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+    list.sort((a, b) =>
+      a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+    );
   }
 
   const phaseNameById = new Map(input.phases.map((p) => [p.id, p.name]));
@@ -104,20 +126,20 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
     .map((c) =>
       Object.freeze({
         nodeId: c.id,
-        title: c.title,
-        bodyText: c.bodyText,
+        title: sanitizeDocxXmlText(c.title),
+        bodyText: includeBriefs ? normalizeDocxBrief(c.bodyText) : null,
         completed: c.completed,
       }),
     );
   const ratio = criteria.length > 0 ? calculateAcceptanceRatio(directChildren) : null;
 
-  const rawQuestions = input.openQuestionsByNode?.get(feature.id) ?? [];
+  const rawQuestions = includeOpenQuestions ? (input.openQuestionsByNode?.get(feature.id) ?? []) : [];
   const openQuestions = rawQuestions.map((q) =>
     Object.freeze({
       questionId: q.id,
-      questionText: q.questionText,
+      questionText: sanitizeDocxXmlText(q.questionText),
       status: q.status,
-      decisionText: q.decisionText,
+      decisionText: q.decisionText === null ? null : sanitizeDocxXmlText(q.decisionText),
       resolvedAtISO: q.resolvedAtISO,
     }),
   );
@@ -128,11 +150,11 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
   const dependencyLines: string[] = [];
   for (const e of inbound) {
     const source = nodeById.get(e.sourceNodeId);
-    dependencyLines.push(`Unlocked by: ${source?.title ?? 'Untitled'}`);
+    dependencyLines.push(sanitizeDocxXmlText(`Unlocked by: ${source?.title ?? 'Untitled'}`));
   }
   for (const e of outbound) {
     const target = nodeById.get(e.targetNodeId);
-    dependencyLines.push(`Unlocks: ${target?.title ?? 'Untitled'}`);
+    dependencyLines.push(sanitizeDocxXmlText(`Unlocks: ${target?.title ?? 'Untitled'}`));
   }
 
   // Executive metadata table rendered as a 2-column block in the docx renderer.
@@ -141,14 +163,15 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
   const theme = (() => {
     let cursor: Node | undefined = feature.parentId ? nodeById.get(feature.parentId) : undefined;
     while (cursor) {
-      if (cursor.nodeType === 'Theme') return cursor.title;
+      if (cursor.nodeType === 'Theme') return sanitizeDocxXmlText(cursor.title);
       cursor = cursor.parentId ? nodeById.get(cursor.parentId) : undefined;
     }
     return null;
   })();
+  const phaseName = effectivePhase.effectiveValue ? sanitizeDocxXmlText(effectivePhase.effectiveValue) : null;
   const metadata = Object.freeze({
     theme,
-    phase: effectivePhase.effectiveValue ?? null,
+    phase: phaseName,
     span: schedule.startDate && schedule.endDate ? `${schedule.startDate} → ${schedule.endDate}` : null,
     effort: feature.effortPoints !== null ? `${feature.effortPoints} pt` : null,
     status: DELIVERY_STATUS_LABELS[feature.deliveryStatus],
@@ -159,14 +182,14 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
     parentId: feature.parentId,
     depth: 0,
     headingLevel: 1,
-    title: feature.title,
+    title: sanitizeDocxXmlText(feature.title),
     typeTag: formatNodeTypeTag(feature.nodeType),
     nodeType: feature.nodeType,
-    bodyText: feature.bodyText,
+    bodyText: includeBriefs ? normalizeDocxBrief(feature.bodyText) : null,
     startDate: schedule.startDate,
     endDate: schedule.endDate,
     durationDays: schedule.durationDays,
-    effectivePhaseName: effectivePhase.effectiveValue ?? null,
+    effectivePhaseName: phaseName,
     effectivePhaseSource: effectivePhase.source,
     completed: feature.completed,
     acceptanceCriteria: Object.freeze(criteria),
@@ -180,7 +203,7 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
   const projection: DocumentProjection = Object.freeze({
     projectId: input.projectId,
     projectRevision: input.projectRevision,
-    projectName: input.projectName,
+    projectName: sanitizeDocxXmlText(input.projectName),
     generatedAt: input.generatedAt,
     locale: input.locale,
     sections: Object.freeze([section]),
@@ -200,4 +223,84 @@ export function projectFeatureOnePager(input: FeatureOnePagerInput): FeatureOneP
     metadata,
     dependencyLines: Object.freeze(dependencyLines),
   });
+}
+
+/** Count briefs, criteria and open questions exactly as the projection will render them. */
+export function summarizeDocumentProjection(projection: DocumentProjection): DocxProjectionCounts {
+  let sectionBriefCount = 0;
+  let criterionBriefCount = 0;
+  let itemsWithCriteriaCount = 0;
+  let acceptanceCriteriaCount = 0;
+  let openQuestionItemCount = 0;
+  let openQuestionCount = 0;
+  for (const section of projection.sections) {
+    if (hasAuthoredBrief(section.bodyText)) sectionBriefCount++;
+    for (const criterion of section.acceptanceCriteria) {
+      if (hasAuthoredBrief(criterion.bodyText)) criterionBriefCount++;
+    }
+    if (section.acceptanceCriteria.length > 0) itemsWithCriteriaCount++;
+    acceptanceCriteriaCount += section.acceptanceCriteria.length;
+    if (section.openQuestions.length > 0) openQuestionItemCount++;
+    openQuestionCount += section.openQuestions.length;
+  }
+  return Object.freeze({
+    sectionCount: projection.sections.length,
+    sectionBriefCount,
+    criterionBriefCount,
+    briefItemCount: sectionBriefCount + criterionBriefCount,
+    itemsWithCriteriaCount,
+    acceptanceCriteriaCount,
+    openQuestionItemCount,
+    openQuestionCount,
+  });
+}
+
+/** Apply inclusion toggles to authored counts (toggled-off content counts as zero). */
+export function applyDocxOptionsToPreview(
+  authored: DocxProjectionCounts,
+  options?: Partial<DocxExportOptions>,
+): DocxExportPreviewSummary {
+  const { includeBriefs, includeOpenQuestions } = resolveDocxExportOptions(options);
+  return Object.freeze({
+    authoredSectionBriefCount: authored.sectionBriefCount,
+    authoredCriterionBriefCount: authored.criterionBriefCount,
+    authoredBriefItemCount: authored.briefItemCount,
+    includedBriefItemCount: includeBriefs ? authored.briefItemCount : 0,
+    itemsWithCriteriaCount: authored.itemsWithCriteriaCount,
+    acceptanceCriteriaCount: authored.acceptanceCriteriaCount,
+    authoredOpenQuestionCount: authored.openQuestionCount,
+    includedOpenQuestionItemCount: includeOpenQuestions ? authored.openQuestionItemCount : 0,
+    includedOpenQuestionCount: includeOpenQuestions ? authored.openQuestionCount : 0,
+  });
+}
+
+export interface SummarizeDocxExportPreviewInput {
+  readonly scope: ViewScope;
+  readonly nodes: readonly Node[];
+  readonly phases?: readonly Phase[];
+  readonly openQuestionsByNode?: ReadonlyMap<string, readonly NodeOpenQuestion[]>;
+  readonly options?: Partial<DocxExportOptions>;
+}
+
+/** Authored Word counts for a scope, derived from `projectDocument` itself (no worker). */
+export function summarizeDocxExportCounts(
+  input: Omit<SummarizeDocxExportPreviewInput, 'options'>,
+): DocxProjectionCounts {
+  const projection = projectDocument({
+    projectId: '',
+    projectRevision: input.scope.projectRevision,
+    projectName: '',
+    nodes: input.nodes,
+    phases: input.phases ?? [],
+    scope: input.scope,
+    generatedAt: '',
+    locale: '',
+    openQuestionsByNode: input.openQuestionsByNode,
+    options: DEFAULT_DOCX_EXPORT_OPTIONS,
+  });
+  return summarizeDocumentProjection(projection);
+}
+
+export function summarizeDocxExportPreview(input: SummarizeDocxExportPreviewInput): DocxExportPreviewSummary {
+  return applyDocxOptionsToPreview(summarizeDocxExportCounts(input), input.options);
 }

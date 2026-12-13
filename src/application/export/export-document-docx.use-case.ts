@@ -18,6 +18,7 @@ import type { Phase } from '../../domain/phase/phase.entity';
 import type { Node } from '../../domain/tree/node.entity';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
+import type { DocxExportOptions } from '../../contracts/document';
 import { projectDocument } from '../document/document.projection';
 import { projectFeatureOnePager } from './project-document';
 import { buildFeatureOnePagerFilename } from './export-filename';
@@ -38,6 +39,8 @@ export interface ExportDocumentDocxUseCaseInput {
   readonly projectRevision: number;
   readonly generatedAt: string; // injected clock, ISO instant
   readonly locale: string;
+  readonly openQuestionsByNode?: ReadonlyMap<string, readonly NodeOpenQuestion[]>;
+  readonly options?: Partial<DocxExportOptions>;
   readonly client?: ExportWorkerClient;
 }
 
@@ -52,6 +55,7 @@ export interface ExportFeatureOnePagerUseCaseInput {
   readonly projectRevision: number;
   readonly generatedAt: string; // injected clock, ISO instant
   readonly locale: string;
+  readonly options?: Partial<DocxExportOptions>;
   readonly client?: ExportWorkerClient;
 }
 
@@ -77,6 +81,8 @@ export async function exportDocumentDocx(
       scope: input.scope,
       generatedAt: input.generatedAt,
       locale: input.locale,
+      openQuestionsByNode: input.openQuestionsByNode,
+      options: input.options,
     });
 
     const client = input.client ?? (ownedClient = new ExportWorkerClient());
@@ -137,6 +143,7 @@ export async function exportFeatureOnePagerDocx(
       openQuestionsByNode: input.openQuestionsByNode,
       generatedAt: input.generatedAt,
       locale: input.locale,
+      options: input.options,
     });
     if (!('projection' in built)) {
       return Object.freeze({ ok: false as const, error: built.error });

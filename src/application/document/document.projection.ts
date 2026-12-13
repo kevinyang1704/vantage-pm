@@ -22,12 +22,18 @@ import type {
   DocumentSectionNode,
   DocumentAcceptanceCriterionRow,
   DocumentOpenQuestionRow,
+  DocxExportOptions,
 } from '../../contracts/document';
 import { deriveNodeSchedule } from '../../domain/tree/schedule.policy';
 import { resolveEffectiveField } from '../../domain/tree/field-inheritance.policy';
 import { formatNodeTypeTag } from '../../domain/tree/node-type.policy';
 import { calculateAcceptanceRatio } from '../../domain/tree/acceptance-criteria.policy';
-import { DEFAULT_DOCUMENT_STYLE } from '../../contracts/document';
+import {
+  DEFAULT_DOCUMENT_STYLE,
+  normalizeDocxBrief,
+  resolveDocxExportOptions,
+  sanitizeDocxXmlText,
+} from '../../contracts/document';
 
 export interface ProjectDocumentInput {
   readonly projectId: string;
@@ -40,6 +46,8 @@ export interface ProjectDocumentInput {
   readonly locale: string;
   /** Open questions per node, pre-sorted by position ascending (Story 16.1 AC4, E16-AR2). */
   readonly openQuestionsByNode?: ReadonlyMap<string, readonly NodeOpenQuestion[]>;
+  /** Word inclusion toggles; defaults include briefs and open questions. */
+  readonly options?: Partial<DocxExportOptions>;
 }
 
 function compareSiblings(a: Node, b: Node): number {
@@ -61,6 +69,10 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
   const { projectId, projectRevision, projectName, nodes, phases, scope, generatedAt, locale, openQuestionsByNode } = input;
 
   const inScopeIds = new Set(scope.orderedNodeIds);
+  const { includeBriefs, includeOpenQuestions } = resolveDocxExportOptions(input.options);
+  // Outline/Visual scopes omit AcceptanceCriterion rows (Story 16.3); recover
+  // direct criteria of in-scope sections. Gantt scope is honored strictly.
+  const recoverOmittedCriteria = scope.kind !== 'GanttVisible';
 
   // 1. Group included nodes by parentId; sort siblings deterministically.
   const nodeById = new Map<string, Node>();
@@ -77,13 +89,23 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
     minimalNodes.set(node.id, { id: node.id, parentId: node.parentId, title: node.title });
   }
 
+  const isSectionParent = (id: string | null): id is string =>
+    id !== null && inScopeIds.has(id) && nodeById.get(id)?.nodeType !== 'AcceptanceCriterion';
+
   for (const node of nodes) {
-    if (!inScopeIds.has(node.id)) continue;
-    // If a node's parent is out of scope (or unknown), treat it as a root —
-    // matching projectVisibleOutline's effective-parent handling so a scoped
-    // document still emits every in-scope node, never silently dropping one.
-    const effectiveParentId =
-      node.parentId && inScopeIds.has(node.parentId) ? node.parentId : null;
+    let effectiveParentId: string | null;
+    if (node.nodeType === 'AcceptanceCriterion') {
+      // Criteria are only ever folded into an in-scope section parent.
+      if (!isSectionParent(node.parentId)) continue;
+      if (!recoverOmittedCriteria && !inScopeIds.has(node.id)) continue;
+      effectiveParentId = node.parentId;
+    } else {
+      if (!inScopeIds.has(node.id)) continue;
+      // If a node's parent is out of scope (or unknown), treat it as a root —
+      // matching projectVisibleOutline's effective-parent handling so a scoped
+      // document still emits every in-scope node, never silently dropping one.
+      effectiveParentId = isSectionParent(node.parentId) ? node.parentId : null;
+    }
     let list = childrenByParent.get(effectiveParentId);
     if (!list) {
       list = [];
@@ -124,8 +146,8 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
         criteria.push(
           Object.freeze({
             nodeId: child.id,
-            title: child.title,
-            bodyText: child.bodyText,
+            title: sanitizeDocxXmlText(child.title),
+            bodyText: includeBriefs ? normalizeDocxBrief(child.bodyText) : null,
             completed: child.completed,
           }),
         );
@@ -137,13 +159,13 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
 
     // Story 16.1/16.4 (E16-AR2): open questions carried through verbatim,
     // pre-sorted by position ascending (the read model already sorts them).
-    const rawQuestions = openQuestionsByNode?.get(node.id) ?? [];
+    const rawQuestions = includeOpenQuestions ? (openQuestionsByNode?.get(node.id) ?? []) : [];
     const openQuestions: DocumentOpenQuestionRow[] = rawQuestions.map((q) =>
       Object.freeze({
         questionId: q.id,
-        questionText: q.questionText,
+        questionText: sanitizeDocxXmlText(q.questionText),
         status: q.status,
-        decisionText: q.decisionText,
+        decisionText: q.decisionText === null ? null : sanitizeDocxXmlText(q.decisionText),
         resolvedAtISO: q.resolvedAtISO,
       }),
     );
@@ -153,14 +175,14 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
       parentId: node.parentId,
       depth,
       headingLevel: Math.min(depth + 1, 6),
-      title: node.title,
+      title: sanitizeDocxXmlText(node.title),
       typeTag: formatNodeTypeTag(node.nodeType),
       nodeType: node.nodeType,
-      bodyText: node.bodyText,
+      bodyText: includeBriefs ? normalizeDocxBrief(node.bodyText) : null,
       startDate: schedule.startDate,
       endDate: schedule.endDate,
       durationDays: schedule.durationDays,
-      effectivePhaseName: effectivePhase.effectiveValue ?? null,
+      effectivePhaseName: effectivePhase.effectiveValue ? sanitizeDocxXmlText(effectivePhase.effectiveValue) : null,
       effectivePhaseSource: effectivePhase.source,
       completed: node.completed,
       acceptanceCriteria: Object.freeze(criteria),
@@ -200,7 +222,7 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
   return Object.freeze({
     projectId,
     projectRevision,
-    projectName,
+    projectName: sanitizeDocxXmlText(projectName),
     generatedAt,
     locale,
     sections: Object.freeze(sections),
