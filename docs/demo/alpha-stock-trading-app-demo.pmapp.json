@@ -1,0 +1,1920 @@
+{
+  "schemaVersion": 10,
+  "exportedAt": "2026-10-31T12:00:00.000Z",
+  "project": {
+    "id": "019f0000-0000-7000-8000-000000000004",
+    "name": "Alpha Stock Trading App - Demo Project"
+  },
+  "phases": [
+    {
+      "id": "019f0000-0000-7000-8000-000000000001",
+      "name": "Foundation",
+      "position": "4294967296"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000002",
+      "name": "Private beta",
+      "position": "8589934592"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000003",
+      "name": "Public launch",
+      "position": "12884901888"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "019f0000-0000-7000-8000-000000000005",
+      "parentId": null,
+      "title": "Help first-time investors make informed decisions with confidence",
+      "bodyText": "> *Fictional planning demo — all personas, cohorts, and target metrics are synthetic.*\n\n## North Star\nEmpower first-time retail investors to move from curiosity to their first confident trade in a cash-only US stock and ETF account—without hidden settlement traps, mystery fees, or undecipherable portfolio math. Success means informed, durable participation over high-frequency speculation.\n\n## Pillars\n- **1. Honest money clarity:** Show settled cash, pending ACH holds, and exact availability dates everywhere buying power appears (enforced across *Account opening* and *Portfolio and money*).\n- **2. Transparent order mechanics:** Replace \"blind confirm\" buttons with live quote-freshness checks, cost breakdowns, and plain-English order state transitions (*Trading experience*).\n- **3. Shared financial truth:** Ground every user screen in one audited double-entry cash/holdings ledger, idempotent order pipeline, and eligibility service (*Shared capabilities*).\n- **4. Accessible trust & recovery:** Meet WCAG AA across core flows and equip human support with the exact chronological ledger/order timeline whenever an investor asks \"where is my money?\" (*Support and learning*).\n\n## Unfair Advantage\nUnlike gamified brokerages that optimize for taps and instant margin, Alpha pairs educational just-in-time context with deterministic ledger transparency—driving synthetic beta targets from **34% → 55% verified-to-funded activation**, **62% → 90% first-order comprehension**, **18 → 7 money-status support tickets per 1,000 funded accounts**, and **28% → 40% week-4 retention**.",
+      "position": "4294967296",
+      "nodeType": "Vision",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000006",
+      "parentId": "019f0000-0000-7000-8000-000000000005",
+      "title": "Start with confidence",
+      "bodyText": "## Strategic Objective\nEliminate the 66% drop-off between verified identity and first funded cash balance by removing password fatigue, demystifying KYC checks, and showing clear ACH availability dates before a bank link is submitted.\n\n## Persona\n**Maya (26), First-Time Saver** — Comfortable with modern banking apps, nervous about entering SSN/bank credentials into a new brokerage, and likely to abandon if a funding hold feels broken or unexplained.\n\n## OKRs\n- **KR1:** Raise verified-to-funded activation from **34% → 55%** across synthetic beta cohorts.\n- **KR2:** Cut KYC document-resubmission rate below **12%** via inline quality feedback (*Guided identity checks*).\n- **KR3:** Achieve **≥ 88%** comprehension of settled vs. pending cash timing during moderated usability tests (*Link a bank and explain funding*).",
+      "position": "4294967296",
+      "nodeType": "Theme",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": 5,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000007",
+      "parentId": "019f0000-0000-7000-8000-000000000006",
+      "title": "Account opening",
+      "bodyText": "## Component Scope\nEnd-to-end onboarding surface from passkey credential creation through KYC eligibility verification, initial ACH funding transfer, and pre-trade orientation.\n\n## Dependencies & Risks\n- Relies on **Identity and account eligibility service** for Foundation compliance gating before KYC can ship in Private Beta.\n- **Schedule tension:** *Link a bank and explain funding* starts `2026-11-09`, overlapping the **Double-entry cash and holdings ledger** finish on `2026-11-20` (surfaced as an active dependency conflict in Schedule / Risk Radar).",
+      "position": "4294967296",
+      "nodeType": "Component",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000008",
+      "parentId": "019f0000-0000-7000-8000-000000000007",
+      "title": "Passkey account access",
+      "bodyText": "## Problem\nPassword + SMS-OTP onboarding creates high drop-off on mobile and exposes new retail investors to phishing during account setup and high-value money movement.\n\n## Solution\nDeliver WebAuthn passkey registration and sign-in as the primary credential across iOS/Android/web, backed by signed recovery codes and device re-binding safeguards.\n\n## Scope / Non-Goals\n- **In scope (Foundation):** Passkey enrollment, biometric sign-in, session refresh, and one-time recovery key export.\n- **Out of scope:** Hardware-only enterprise security keys (FIDO admin policies) and SMS OTP fallback as a primary login factor.",
+      "position": "4294967296",
+      "nodeType": "Feature",
+      "startDate": "2026-10-05",
+      "endDate": "2026-10-16",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": true,
+      "effortPoints": 5,
+      "effortPointsDone": 5,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000001",
+      "deliveryStatus": "delivered"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000009",
+      "parentId": "019f0000-0000-7000-8000-000000000008",
+      "title": "User registers and signs in with a platform passkey without SMS or password fallback",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": true,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "delivered"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000000a",
+      "parentId": "019f0000-0000-7000-8000-000000000008",
+      "title": "Single-use recovery code restores account access and invalidates prior compromised passkeys",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": true,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "delivered"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000000b",
+      "parentId": "019f0000-0000-7000-8000-000000000007",
+      "title": "Guided identity checks",
+      "bodyText": "## Problem\nFirst-time investors frequently abandon KYC when asked for sensitive identity details without context or when blurry ID uploads fail silently days later.\n\n## Solution\nBuild a progressive, plain-language verification flow powered by **Identity and account eligibility service** that explains why SSN/residency checks exist, validates photo legibility on-device before upload, and states clear review SLAs.\n\n## Scope / Non-Goals\n- **In scope (Private beta):** US individual cash-account KYC intake, real-time document glare/crop checks, and explicit `Pending Review / Approved / Action Needed` status states.\n- **Non-goals:** Joint accounts, custodial accounts, or international tax residency workflows (deferred beyond launch).",
+      "position": "8589934592",
+      "nodeType": "Feature",
+      "startDate": "2026-10-19",
+      "endDate": "2026-11-13",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 13,
+      "effortPointsDone": 5,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "in_progress"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000000c",
+      "parentId": "019f0000-0000-7000-8000-00000000000b",
+      "title": "Pre-upload document check flags blurry, cropped, or glared ID images before submission",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000000d",
+      "parentId": "019f0000-0000-7000-8000-00000000000b",
+      "title": "KYC status screen reflects real-time eligibility states (Pending, Approved, Action Needed) with next steps",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000000e",
+      "parentId": "019f0000-0000-7000-8000-000000000007",
+      "title": "Link a bank and explain funding",
+      "bodyText": "## Problem\nUsers who connect a checking account and initiate an ACH deposit often panic when cash shows `$0.00 available to trade`, driving avoidable support contacts or duplicate transfers.\n\n## Solution\nIntegrate instant bank-account linking with an upfront clearing timeline sourced from **Double-entry cash and holdings ledger**, plus step-by-step ACH state tracking (`Initiated → Clearing → Settled`). *Design decision recorded:* launch will **not** grant instant buying power prior to settlement (Open Question resolved).\n\n## Scope / Non-Goals\n- **Dependency risk:** Currently scheduled `2026-11-09 → 2026-11-27`, ahead of **Double-entry cash and holdings ledger** completion on `2026-11-20`—requires either ledger milestone split or 1-sprint shift.\n- **Non-goals:** Wire transfers, debit-card top-ups, and instant provisional credit.",
+      "position": "12884901888",
+      "nodeType": "Feature",
+      "startDate": "2026-11-09",
+      "endDate": "2026-11-27",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 3,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "in_progress"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000000f",
+      "parentId": "019f0000-0000-7000-8000-00000000000e",
+      "title": "Funding confirmation clearly separates pending ACH clearing date from settled buying power",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000010",
+      "parentId": "019f0000-0000-7000-8000-00000000000e",
+      "title": "Rejected or cancelled ACH transfers surface plain-language bank error reasons and safe retry without duplicate debits",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000011",
+      "parentId": "019f0000-0000-7000-8000-000000000007",
+      "title": "First-investment learning path",
+      "bodyText": "## Problem\nNewly funded users pause before placing a first order because terms like market vs. limit orders, ETF expense ratios, and settlement windows feel intimidating.\n\n## Solution\nProvide an optional 3-card interactive checklist inside Account Opening that pairs plain-English definitions with a live read-only preview of how a $50 fractional/whole-share order settles.\n\n## Scope / Non-Goals\n- **In scope (Private beta):** Self-paced micro-lessons covering *Order types*, *Cash settlement*, and *Diversification basics*; skippable at any time without gating trade access.\n- **Non-goals:** Quizzes required to unlock trading, gamified badges, or personalized stock picks.",
+      "position": "17179869184",
+      "nodeType": "Feature",
+      "startDate": "2026-11-16",
+      "endDate": "2026-11-27",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 5,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000012",
+      "parentId": "019f0000-0000-7000-8000-000000000011",
+      "title": "Interactive 3-step primer explains order types and T+1 settlement using live read-only examples",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000013",
+      "parentId": "019f0000-0000-7000-8000-000000000011",
+      "title": "User can skip, pause, or resume the learning checklist at any time without blocking trade entry",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000014",
+      "parentId": "019f0000-0000-7000-8000-000000000005",
+      "title": "Trade with understanding",
+      "bodyText": "## Strategic Objective\nTurn order discovery and execution from an intimidating leap of faith into a transparent, verifiable interaction where users understand exact estimated cost, cash impact, and execution state before confirming.\n\n## Persona\n**Devon (31), Deliberate Beginner** — Follows 4–6 familiar companies and broad-market ETFs, reads carefully before tapping \"Buy\", and backs out immediately if prices or fees look ambiguous.\n\n## OKRs\n- **KR1:** Increase first-order comprehension in moderated tasks from **62% → 90%**.\n- **KR2:** Keep unexpected order-rejection / stale-quote abandonment under **3%** of initiated order previews.\n- **KR3:** Zero silent double-submissions across retry/poor-network rehearsals (*Order lifecycle and idempotency service*).",
+      "position": "8589934592",
+      "nodeType": "Theme",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": 5,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000015",
+      "parentId": "019f0000-0000-7000-8000-000000000014",
+      "title": "Trading experience",
+      "bodyText": "## Component Scope\nDiscovery, quote inspection, pre-trade review, market execution, and limit-order management surfaces.\n\n## Dependencies & Risks\n- Consumes **Market data and quote freshness service** for search/watchlists and stale-quote guardrails, **Double-entry cash and holdings ledger** for settled buying-power checks, and **Order lifecycle and idempotency service** for durable execution.\n- **Schedule tension:** *Order preview with costs and buying power* starts `2026-11-16`, 4 days before **Double-entry cash and holdings ledger** wraps on `2026-11-20`.",
+      "position": "4294967296",
+      "nodeType": "Component",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000016",
+      "parentId": "019f0000-0000-7000-8000-000000000015",
+      "title": "Search stocks and build watchlists",
+      "bodyText": "## Problem\nTicker-only search punishes beginners who know a company or ETF category by name, while cluttered charts obscure whether a displayed quote is live, delayed, or after-hours.\n\n## Solution\nDeliver ticker/company/ETF search with lightweight watchlists wired to **Market data and quote freshness service**, surfacing clear freshness timestamps and market-session badges (`Open`, `Pre-market`, `Closed`).\n\n## Scope / Non-Goals\n- **In scope (Private beta):** Symbol/name search, personal watchlist pinning, basic fundamentals summary, and quote-age indicator.\n- **Non-goals:** Technical indicators (RSI/MACD overlays), social sentiment feeds, or analyst buy/sell ratings.",
+      "position": "4294967296",
+      "nodeType": "Feature",
+      "startDate": "2026-10-26",
+      "endDate": "2026-11-13",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 4,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "in_progress"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000017",
+      "parentId": "019f0000-0000-7000-8000-000000000016",
+      "title": "Search matches US stocks and ETFs by company name or ticker symbol within 250ms under synthetic load",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000018",
+      "parentId": "019f0000-0000-7000-8000-000000000016",
+      "title": "Watchlist rows display quote timestamp, freshness state, and active market-session badge",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000019",
+      "parentId": "019f0000-0000-7000-8000-000000000015",
+      "title": "Order preview with costs and buying power",
+      "bodyText": "## Problem\nStandard trade tickets hide whether pending ACH funds count toward buying power and let stale quotes silently fill far from what the user saw.\n\n## Solution\nPresent an itemized pre-trade receipt showing estimated share quantity, reference quote + timestamp, regulatory/broker fees, and exact remaining settled cash from **Double-entry cash and holdings ledger**. *Design decision recorded:* quotes older than the freshness SLA **block submission** and prompt an explicit re-quote rather than auto-submitting.\n\n## Scope / Non-Goals\n- **Dependency risk:** Starts `2026-11-16`, overlapping the tail of **Double-entry cash and holdings ledger** (`2026-11-20`); contract mock can unblock UI work while ledger reservation APIs finalize.\n- **Non-goals:** Dollar-based fractional sweeps or multi-leg basket previews.",
+      "position": "8589934592",
+      "nodeType": "Feature",
+      "startDate": "2026-11-16",
+      "endDate": "2026-12-04",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 13,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000001a",
+      "parentId": "019f0000-0000-7000-8000-000000000019",
+      "title": "Order preview itemizes share price, estimated total cost, fees, and remaining settled cash before submit",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000001b",
+      "parentId": "019f0000-0000-7000-8000-000000000019",
+      "title": "Quotes older than the freshness threshold block confirmation and prompt one-tap quote refresh (per resolved decision)",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000001c",
+      "parentId": "019f0000-0000-7000-8000-000000000015",
+      "title": "Submit and track market orders",
+      "bodyText": "## Problem\nRetrying a slow mobile request can accidentally submit duplicate orders, and generic \"Pending\" spinners leave new investors unsure whether a trade filled or failed.\n\n## Solution\nSubmit client-generated idempotency keys from the confirmed **Order preview** through **Order lifecycle and idempotency service**, rendering deterministic lifecycle states (`Queued → Working → Filled / Cancelled / Rejected`) with fill price and timestamp. Also unlocks **Accessible order and funding journeys** and **Recurring investment plans**.\n\n## Scope / Non-Goals\n- **In scope (Private beta):** Market orders during regular US market hours, single-tap status detail drawer, and network-retry safety.\n- **Non-goals:** Extended-hours market orders or algorithmic routing choices.",
+      "position": "12884901888",
+      "nodeType": "Feature",
+      "startDate": "2026-12-07",
+      "endDate": "2026-12-18",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 13,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000001d",
+      "parentId": "019f0000-0000-7000-8000-00000000001c",
+      "title": "Repeated taps or network-timeout retries submit only one order per client idempotency key",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000001e",
+      "parentId": "019f0000-0000-7000-8000-00000000001c",
+      "title": "Order status tracker updates deterministically across Queued, Working, Filled, and Rejected with fill timestamp",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000001f",
+      "parentId": "019f0000-0000-7000-8000-000000000015",
+      "title": "Limit orders and cancellation",
+      "bodyText": "## Problem\nOnce comfortable with market orders, cautious investors want price protection so thin liquidity or opening volatility never surprises them with an unexpected fill price.\n\n## Solution\nAdd limit-order entry (extending the **Submit and track market orders** ticket with Good-for-Day vs. GTC expiration) plus one-step open-order cancellation that immediately releases reserved settled cash in the ledger.\n\n## Scope / Non-Goals\n- **In scope (Public launch):** Buy/sell limit orders, Day and GTC durations, open-order list, and cancel-confirm state handling.\n- **Non-goals:** Stop-loss, trailing stop, OCO brackets, or partial-fill edit-in-place.",
+      "position": "17179869184",
+      "nodeType": "Feature",
+      "startDate": "2027-01-04",
+      "endDate": "2027-01-22",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000003",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000020",
+      "parentId": "019f0000-0000-7000-8000-00000000001f",
+      "title": "Limit ticket validates whole-cent tick increments and persists Day vs. GTC expiration correctly",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000021",
+      "parentId": "019f0000-0000-7000-8000-00000000001f",
+      "title": "Cancelling an open limit order transitions state to Cancelled and immediately restores reserved cash",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000022",
+      "parentId": "019f0000-0000-7000-8000-000000000005",
+      "title": "Know where your money stands",
+      "bodyText": "## Strategic Objective\nEnsure every investor can reconcile every dollar—deposited, reserved in an open order, invested, or ready to withdraw—and separate their own cash contributions from true investment performance.\n\n## Persona\n**Priya (38), Goal-Oriented Indexer** — Checks balances every Sunday, exports records at tax time, and cares deeply that \"total return\" does not conflate her paycheck deposits with market gains.\n\n## OKRs\n- **KR1:** Reduce money-status & cash-availability support tickets from **18 → 7 per 1,000 funded accounts**.\n- **KR2:** **100%** ledger-to-UI balance parity during settlement and withdrawal rehearsals (*Double-entry cash and holdings ledger*).\n- **KR3:** Resolve return-calculation methodology (**Open Question** on separating transfers vs. returns) before Public Launch freeze.",
+      "position": "12884901888",
+      "nodeType": "Theme",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": 4,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000023",
+      "parentId": "019f0000-0000-7000-8000-000000000022",
+      "title": "Portfolio and money",
+      "bodyText": "## Component Scope\nBalances, settlement timelines, performance breakdown, ACH cash withdrawals, and downloadable monthly/tax statements.\n\n## Dependencies & Risks\n- Reads directly from **Double-entry cash and holdings ledger**; withdrawals additionally gate on **Reconciliation and operational controls** (`unlocks`) to enforce fraud/hold checks before payout release.\n- **Open decision:** *Explain portfolio returns* carries an active Open Question on isolating net transfers from time-weighted vs. money-weighted return display.",
+      "position": "4294967296",
+      "nodeType": "Component",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000024",
+      "parentId": "019f0000-0000-7000-8000-000000000023",
+      "title": "Cash and settlement timeline",
+      "bodyText": "## Problem\nFirst-time investors get confused when sold stock proceeds or fresh ACH deposits appear in \"Total Cash\" yet cannot immediately be withdrawn (`T+1` / ACH clearing locks).\n\n## Solution\nSplit account cash in **Double-entry cash and holdings ledger** into four clear buckets—*Withdrawable Cash*, *Unsettled Trade Proceeds*, *Pending Bank Deposits*, and *Reserved for Open Orders*—each stamped with its exact clearing date. Unlocks **Withdraw available cash**.\n\n## Scope / Non-Goals\n- **In scope (Private beta):** Real-time bucket breakdown drawer and per-transfer settlement countdown.\n- **Non-goals:** Instant settlement advances or sweep interest accounts.",
+      "position": "4294967296",
+      "nodeType": "Feature",
+      "startDate": "2026-11-23",
+      "endDate": "2026-12-04",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000025",
+      "parentId": "019f0000-0000-7000-8000-000000000024",
+      "title": "Cash drawer breaks total cash into Withdrawable, Unsettled Proceeds, Pending Deposits, and Reserved sums",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000026",
+      "parentId": "019f0000-0000-7000-8000-000000000024",
+      "title": "Every pending deposit or unsettled sale displays an explicit calendar availability date",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000027",
+      "parentId": "019f0000-0000-7000-8000-000000000023",
+      "title": "Explain portfolio returns",
+      "bodyText": "## Problem\nShowing a single green/red \"+$240\" header number tricks new investors into thinking their own monthly deposits are investment profits (or losses).\n\n## Solution\nSeparate net cash contributed from market gain/loss across 1D/1M/1Y/All views using verified cost-basis and cash-flow events from **Double-entry cash and holdings ledger**.\n\n## Scope / Non-Goals\n- **Open Question (ACTIVE):** Decide whether the primary headline percentage uses time-weighted return (TWR) or money-weighted return (MWR), and how inflows appear on the chart.\n- **Non-goals:** Benchmark index overlays or unrealized tax-loss harvesting estimates.",
+      "position": "8589934592",
+      "nodeType": "Feature",
+      "startDate": "2027-01-04",
+      "endDate": "2027-01-22",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 13,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000003",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000028",
+      "parentId": "019f0000-0000-7000-8000-000000000027",
+      "title": "Portfolio summary isolates net user cash transfers from market gains/losses across all timeframe tabs",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000029",
+      "parentId": "019f0000-0000-7000-8000-000000000027",
+      "title": "Cost basis and realized/unrealized breakdown reconciles to the penny with ledger trade history",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000002a",
+      "parentId": "019f0000-0000-7000-8000-000000000023",
+      "title": "Withdraw available cash",
+      "bodyText": "## Problem\nUnclear withdrawal eligibility leads to failed payout requests, compliance holds without explanation, or support escalations wondering when funds reach a bank account.\n\n## Solution\nAllow one-tap ACH withdrawals bounded strictly to settled **Withdrawable Cash** (*Cash and settlement timeline*) and screened asynchronously by **Reconciliation and operational controls**, surfacing bank ETA and hold reasons when blocked.\n\n## Scope / Non-Goals\n- **In scope (Public launch):** Linked-bank ACH withdrawal up to settled available balance, cancellation prior to batch cutoff, and failure remediation prompts.\n- **Non-goals:** External ACATS brokerage transfers out or domestic/international wires.",
+      "position": "12884901888",
+      "nodeType": "Feature",
+      "startDate": "2027-01-25",
+      "endDate": "2027-02-05",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000003",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000002b",
+      "parentId": "019f0000-0000-7000-8000-00000000002a",
+      "title": "Withdrawal form restricts selectable amount to settled Withdrawable Cash and states ACH arrival ETA",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000002c",
+      "parentId": "019f0000-0000-7000-8000-00000000002a",
+      "title": "Operational or fraud holds prevent payout dispatch and show clear resolution instructions",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000002d",
+      "parentId": "019f0000-0000-7000-8000-000000000023",
+      "title": "Download activity statements",
+      "bodyText": "## Problem\nInvestors preparing taxes or applying for loans need clean, trustworthy monthly PDFs and CSV ledgers matching their exact portfolio math, rather than scattered email receipts.\n\n## Solution\nGenerate monthly activity statements and annual CSV trade/cash-flow exports directly from immutable **Double-entry cash and holdings ledger** snapshots with cryptographic checksums.\n\n## Scope / Non-Goals\n- **In scope (Public launch):** Monthly account PDFs, date-range CSV trade/ledger export, and clear labels on fee/dividend lines.\n- **Non-goals:** Automated TurboTax API integration or Schedule D tax-form filing.",
+      "position": "17179869184",
+      "nodeType": "Feature",
+      "startDate": "2027-01-25",
+      "endDate": "2027-02-05",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 5,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000003",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000002e",
+      "parentId": "019f0000-0000-7000-8000-00000000002d",
+      "title": "Monthly PDF statement summarizes starting cash, trades, dividends, fees, and ending holdings cleanly",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000002f",
+      "parentId": "019f0000-0000-7000-8000-00000000002d",
+      "title": "Date-filtered CSV export matches double-entry ledger totals with zero rounding discrepancies",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000030",
+      "parentId": "019f0000-0000-7000-8000-000000000005",
+      "title": "A reusable trusted trading platform",
+      "bodyText": "## Strategic Objective\nDeliver a single-truth backend spine—eligibility, double-entry ledger, fresh quotes, idempotent execution, event notifications, and operational controls—so every customer journey inherits durability instead of re-implementing edge cases.\n\n## Persona\n**Platform Engineering & Risk Ops** — Internal builders and beta operators who need deterministic state machines, zero silent race conditions, and clean exception queues across every release phase.\n\n## OKRs\n- **KR1:** **Zero** unbalanced ledger postings or phantom cash states across fault-injection rehearsals.\n- **KR2:** **99.9%** market-quote freshness SLA compliance during simulated market-open bursts (*Market data and quote freshness service*).\n- **KR3:** Assign explicit operational ownership for unresolved settlement exceptions (**Open Question**) before Private Beta exits.",
+      "position": "17179869184",
+      "nodeType": "Theme",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": 3,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000031",
+      "parentId": "019f0000-0000-7000-8000-000000000030",
+      "title": "Shared capabilities",
+      "bodyText": "## Component Scope\nCore domain services powering account eligibility, financial accounting, quote distribution, order routing, event notifications, and internal reconciliation.\n\n## Dependencies & Risks\n- Anchors almost every customer-facing feature across the graph (13 outbound `unlocks` edges).\n- **Two schedule conflicts live on `Double-entry cash and holdings ledger`:** ending `2026-11-20` while downstream UI features *Link a bank* (`Nov 9`) and *Order preview* (`Nov 16`) begin earlier.",
+      "position": "4294967296",
+      "nodeType": "Component",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000032",
+      "parentId": "019f0000-0000-7000-8000-000000000031",
+      "title": "Identity and account eligibility service",
+      "bodyText": "## Problem\nDuplicating KYC state, sanctions flags, and cash-account entitlement checks across onboarding, trading, and withdrawals creates drift and compliance exposure.\n\n## Solution\nProvide one authoritative eligibility service emitting versioned capability claims (`canFund`, `canTrade`, `canWithdraw`) and audit reasons consumed by **Guided identity checks** and downstream gates.\n\n## Scope / Non-Goals\n- **Delivered (Foundation):** Core eligibility state machine, audit log emission, and synthetic KYC webhook simulator.\n- **Non-goals:** Automated multi-jurisdiction margin suitability scoring.",
+      "position": "4294967296",
+      "nodeType": "Feature",
+      "startDate": "2026-10-05",
+      "endDate": "2026-10-16",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": true,
+      "effortPoints": 13,
+      "effortPointsDone": 13,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000001",
+      "deliveryStatus": "delivered"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000033",
+      "parentId": "019f0000-0000-7000-8000-000000000032",
+      "title": "Eligibility API exposes deterministic capability flags (canFund, canTrade, canWithdraw) with reason codes",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": true,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "delivered"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000034",
+      "parentId": "019f0000-0000-7000-8000-000000000032",
+      "title": "Every eligibility state transition records an immutable audit event with actor and timestamp",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": true,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "delivered"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000035",
+      "parentId": "019f0000-0000-7000-8000-000000000031",
+      "title": "Double-entry cash and holdings ledger",
+      "bodyText": "## Problem\nMutable `balance -= amount` updates corrupt buying power under concurrent deposits, order fills, and cancellations—breaking both trading safety and statement accuracy.\n\n## Solution\nImplement an append-only double-entry ledger separating settled cash, ACH holds, order reservations, and share lots, powering *Link a bank*, *Order preview*, *Settlement timeline*, *Portfolio returns*, and *Activity statements*.\n\n## Scope / Non-Goals\n- **Schedule Risk:** Ends `2026-11-20`, creating intentional overlap with *Link a bank* (`Nov 9`) and *Order preview* (`Nov 16`). Publish frozen reservation/balance read contracts by `2026-11-06` to de-risk parallel UI work.\n- **Non-goals:** Multi-currency FX ledgers or crypto custody accounts.",
+      "position": "8589934592",
+      "nodeType": "Feature",
+      "startDate": "2026-10-19",
+      "endDate": "2026-11-20",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 21,
+      "effortPointsDone": 8,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000001",
+      "deliveryStatus": "in_progress"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000036",
+      "parentId": "019f0000-0000-7000-8000-000000000035",
+      "title": "Every cash movement and order reservation writes balanced debit/credit entries totaling zero across accounts",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000037",
+      "parentId": "019f0000-0000-7000-8000-000000000035",
+      "title": "Concurrent order placement and withdrawal requests cannot spend the same settled dollar twice",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000038",
+      "parentId": "019f0000-0000-7000-8000-000000000031",
+      "title": "Market data and quote freshness service",
+      "bodyText": "## Problem\nPolling uncached vendor feeds hits rate limits under load while failing to flag stale or halted symbols before users view watchlists or preview orders.\n\n## Solution\nNormalize vendor quotes into a freshness-stamped distribution layer (`asOfISO`, `sessionState`, `isHalted`, `staleAfterMs`) consumed by **Search stocks and watchlists**, **Order preview**, and **Price and risk alerts**.\n\n## Scope / Non-Goals\n- **In scope (Foundation):** US equity/ETF L1 quotes, symbol search index, stale threshold metadata, and synthetic market-halt simulation.\n- **Non-goals:** Level 2 order-book depth or historical tick-by-tick backtesting APIs.",
+      "position": "12884901888",
+      "nodeType": "Feature",
+      "startDate": "2026-10-19",
+      "endDate": "2026-11-13",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 13,
+      "effortPointsDone": 5,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000001",
+      "deliveryStatus": "in_progress"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000039",
+      "parentId": "019f0000-0000-7000-8000-000000000038",
+      "title": "Quote payloads include asOfISO, sessionState, and isHalted flags validated by downstream consumers",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000003a",
+      "parentId": "019f0000-0000-7000-8000-000000000038",
+      "title": "Cached fallback prevents vendor throttling while marking degraded quotes stale after SLA expiry",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000003b",
+      "parentId": "019f0000-0000-7000-8000-000000000031",
+      "title": "Order lifecycle and idempotency service",
+      "bodyText": "## Problem\nWithout strict idempotency and monotonic state transitions, network retries create duplicate executions and partial fills race against manual cancellations.\n\n## Solution\nEnforce key-deduplicated order submission, deterministic state persistence (`Accepted → Working → Terminal`), and atomic ledger settlement handoffs used by **Submit and track market orders** and **Reconciliation controls**.\n\n## Scope / Non-Goals\n- **In scope (Private beta):** Client idempotency-key ledger, broker-adapter retry queue, and deterministic fill/reject event emission.\n- **Non-goals:** Smart multi-venue dark-pool routing or fractional share aggregation pools.",
+      "position": "17179869184",
+      "nodeType": "Feature",
+      "startDate": "2026-11-23",
+      "endDate": "2026-12-04",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 21,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000003c",
+      "parentId": "019f0000-0000-7000-8000-00000000003b",
+      "title": "Duplicate order submissions with identical idempotency keys return the original order state safely",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000003d",
+      "parentId": "019f0000-0000-7000-8000-00000000003b",
+      "title": "Illegal lifecycle state regressions (e.g. Filled back to Working) are rejected and logged",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000003e",
+      "parentId": "019f0000-0000-7000-8000-000000000031",
+      "title": "Notification preferences and event delivery",
+      "bodyText": "## Problem\nAd-hoc push/email triggers spam users with redundant alerts or drop critical execution and settlement confirmations when device preferences change.\n\n## Solution\nBuild an event-driven notification router honoring per-category opt-in preferences (fills, deposit cleared, price alerts, support replies), feeding **Human support event history** and **Plain-language price and risk alerts**.\n\n## Scope / Non-Goals\n- **In scope (Private beta):** Channel preference store, deduped delivery outbox, and delivery-status audit trail.\n- **Non-goals:** Marketing drip campaigns or SMS promo blasts.",
+      "position": "21474836480",
+      "nodeType": "Feature",
+      "startDate": "2026-11-16",
+      "endDate": "2026-11-27",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000003f",
+      "parentId": "019f0000-0000-7000-8000-00000000003e",
+      "title": "Category toggles suppress opted-out promotional/price alerts while preserving mandatory trade/cash receipts",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000040",
+      "parentId": "019f0000-0000-7000-8000-00000000003e",
+      "title": "Outbox retries failed push/email deliveries with deduplication so users never receive duplicate alerts",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000041",
+      "parentId": "019f0000-0000-7000-8000-000000000031",
+      "title": "Reconciliation and operational controls",
+      "bodyText": "## Problem\nEven a clean ledger encounters real-world ACH returns, broker breaks, and out-of-order fill reports that freeze user cash unless operations can inspect and resolve them safely.\n\n## Solution\nBuild daily broker/bank reconciliation jobs, discrepancy alerting, and audited manual override workflows downstream of **Order lifecycle and idempotency service**, unlocking safe **Withdraw available cash** payouts.\n\n## Scope / Non-Goals\n- **Open Question (ACTIVE):** Define whether Risk Ops, Engineering On-Call, or Customer Support owns triage SLA for unresolved beta settlement breaks.\n- **Non-goals:** Fully automated self-healing ACH chargeback reversals.",
+      "position": "25769803776",
+      "nodeType": "Feature",
+      "startDate": "2026-12-07",
+      "endDate": "2026-12-18",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 13,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000042",
+      "parentId": "019f0000-0000-7000-8000-000000000041",
+      "title": "Daily reconciliation flags cash, holding, or settlement mismatches between internal ledger and simulated broker",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000043",
+      "parentId": "019f0000-0000-7000-8000-000000000041",
+      "title": "Ops control queue supports audited hold placement and release before withdrawal release",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000044",
+      "parentId": "019f0000-0000-7000-8000-000000000005",
+      "title": "Earn lasting trust",
+      "bodyText": "## Strategic Objective\nBuild durable week-4 retention through inclusive accessibility, transparent risk communication, and support experiences that resolve questions in one touch using real account history.\n\n## Persona\n**Elena (44), Cautious Long-Term Builder** — Uses larger OS text sizes and occasional screen-reader navigation, expects timely plain-language alerts if something changes, and judges a financial app by how clearly support handles her first question.\n\n## OKRs\n- **KR1:** Raise week-4 funded-account retention from **28% → 40%**.\n- **KR2:** Pass **100%** WCAG 2.1 AA keyboard/contrast/screen-reader audit checks across core funding and trading paths (*Accessible order and funding journeys*).\n- **KR3:** Resolve **> 80%** of money-status inquiries on first reply via unified event context (*Human support with account event history*).",
+      "position": "21474836480",
+      "nodeType": "Theme",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": 3,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000045",
+      "parentId": "019f0000-0000-7000-8000-000000000044",
+      "title": "Support and learning",
+      "bodyText": "## Component Scope\nCross-cutting accessibility hardening, contextual human support tooling, non-alarmist risk/price alerts, post-launch recurring investments, and exploratory future bets.\n\n## Dependencies & Risks\n- **Accessible order and funding journeys** depends on both **Link a bank and explain funding** and **Submit and track market orders** so final UI flows are validated end-to-end.\n- **Recurring investment plans** is explicitly **blocked / unscheduled** in forecast until **Submit and track market orders** completes and its Open Question on minimum MVP scope is settled.",
+      "position": "4294967296",
+      "nodeType": "Component",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000046",
+      "parentId": "019f0000-0000-7000-8000-000000000045",
+      "title": "Accessible order and funding journeys",
+      "bodyText": "## Problem\nFinancial apps routinely fail keyboard navigation, drop focus during confirmation modals, or rely on red/green color alone to communicate gains, holds, and destructive actions.\n\n## Solution\nAudit and remediate the finished **Link a bank** and **Submit market orders** journeys for WCAG 2.1 AA compliance—complete ARIA live announcements for order state updates, 4.5:1 contrast, and full keyboard/Dynamic Type support.\n\n## Scope / Non-Goals\n- **In scope (Private beta):** Accessibility acceptance suite covering onboarding funding, order ticket, confirmation receipt, and error recovery.\n- **Non-goals:** Custom high-contrast theme builder beyond system dark/light parity.",
+      "position": "4294967296",
+      "nodeType": "Feature",
+      "startDate": "2026-12-07",
+      "endDate": "2026-12-18",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000002",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000047",
+      "parentId": "019f0000-0000-7000-8000-000000000046",
+      "title": "Keyboard-only navigation completes bank link, order preview, and confirmation without focus traps",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000048",
+      "parentId": "019f0000-0000-7000-8000-000000000046",
+      "title": "Screen-reader live regions announce order status changes and errors with >= 4.5:1 visual contrast",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000049",
+      "parentId": "019f0000-0000-7000-8000-000000000045",
+      "title": "Human support with account event history",
+      "bodyText": "## Problem\nWhen a customer asks \"why is my deposit still pending?\", support agents waste 15 minutes piecing together fragmented logs across bank, ledger, and notification systems.\n\n## Solution\nAssemble a chronological, read-only customer event timeline combining ledger transitions, order lifecycle states, and **Notification preferences and event delivery** receipts inside an in-app support thread view.\n\n## Scope / Non-Goals\n- **In scope (Public launch):** Investor-visible support inbox, automatic sanitized context bundle on ticket open, and agent timeline view.\n- **Non-goals:** Live phone call center routing or AI auto-closing financial disputes.",
+      "position": "8589934592",
+      "nodeType": "Feature",
+      "startDate": "2027-01-04",
+      "endDate": "2027-01-15",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000003",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000004a",
+      "parentId": "019f0000-0000-7000-8000-000000000049",
+      "title": "Support thread automatically attaches sanitized chronological ledger, order, and notification events",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000004b",
+      "parentId": "019f0000-0000-7000-8000-000000000049",
+      "title": "Support agents see exact clearing hold timestamps and status transitions without internal log queries",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000004c",
+      "parentId": "019f0000-0000-7000-8000-000000000045",
+      "title": "Plain-language price and risk alerts",
+      "bodyText": "## Problem\nTraditional brokerage alerts push urgent-sounding percentages (\"TSLA down 4%!\") with zero context, triggering panic-checking instead of thoughtful long-term decisions.\n\n## Solution\nPair **Market data and quote freshness service** triggers with **Notification preferences and event delivery** to let investors set target price thresholds and receive calm, plain-language context (quote age, 52-week context, reminder that alerts do not auto-trade).\n\n## Scope / Non-Goals\n- **In scope (Public launch):** Up to 10 user-defined price alerts per symbol, configurable cooldown, and explicit \"informational only\" copy.\n- **Non-goals:** Volume spike push spam, earnings-surprise bots, or automated conditional trade triggers.",
+      "position": "12884901888",
+      "nodeType": "Feature",
+      "startDate": "2027-01-18",
+      "endDate": "2027-01-29",
+      "durationDays": null,
+      "scheduleSourceMode": "start_end",
+      "completed": false,
+      "effortPoints": 5,
+      "effortPointsDone": 0,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000003",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000004d",
+      "parentId": "019f0000-0000-7000-8000-00000000004c",
+      "title": "Triggered alerts state threshold crossed, quote timestamp, and clear notice that no trade was placed",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000004e",
+      "parentId": "019f0000-0000-7000-8000-00000000004c",
+      "title": "Cooldown window prevents rapid alert flooding when a stock oscillates around a user target price",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000004f",
+      "parentId": "019f0000-0000-7000-8000-000000000045",
+      "title": "Recurring investment plans",
+      "bodyText": "## Problem\nMany first-time investors prefer steady weekly or monthly ETF purchases over timing single trades, yet recurring schedules touch funding failures, holidays, and cash shortfalls.\n\n## Solution\nSchedule automated periodic buy orders building on **Submit and track market orders** once core execution durability is proven and scope boundaries are ratified.\n\n## Scope / Non-Goals\n- **Forecast Status — BLOCKED & UNSCHEDULED:** Deferred in Sprint Forecast pending delivery of **Submit and track market orders** and resolution of **Open Question** (*smallest useful recurring-investment scope: whole shares vs. dollar amounts, auto-funding vs. settled cash only*).",
+      "position": "17179869184",
+      "nodeType": "Feature",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": 8,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": "019f0000-0000-7000-8000-000000000003",
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000050",
+      "parentId": "019f0000-0000-7000-8000-00000000004f",
+      "title": "User defines asset, cadence, and settled-cash funding rule (pending minimum MVP scope decision)",
+      "bodyText": null,
+      "position": "4294967296",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000051",
+      "parentId": "019f0000-0000-7000-8000-00000000004f",
+      "title": "Insufficient settled cash or market holidays skip or defer the scheduled run with advance user notice",
+      "bodyText": null,
+      "position": "8589934592",
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000006c",
+      "parentId": "019f0000-0000-7000-8000-000000000045",
+      "title": "Explore a family-account experience later",
+      "bodyText": "## Unclassified Exploration\nEarly product note captured directly in the outline before assigning a node type, estimate, or phase: explore shared teen/family custodial education views or parent-approved watchlists once core individual cash accounts stabilize post-launch. Intentionally omitted from the active delivery forecast.",
+      "position": "21474836480",
+      "nodeType": null,
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": false,
+      "effortPoints": null,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": "not_started"
+    }
+  ],
+  "nodeCustomFields": [
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000008",
+      "fieldKey": "success_signal",
+      "fieldValue": "Passkey enrollment ≥ 85% of new sign-ups; sign-in drop-off < 2%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000000b",
+      "fieldKey": "success_signal",
+      "fieldValue": "KYC first-pass approval ≥ 88%; photo resubmission rate < 12%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000000e",
+      "fieldKey": "success_signal",
+      "fieldValue": "Verified-to-funded activation 34% → 55%; duplicate ACH errors < 1%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000011",
+      "fieldKey": "success_signal",
+      "fieldValue": "Checklist completers show +18pt higher first-order comprehension score."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000016",
+      "fieldKey": "success_signal",
+      "fieldValue": "Ticker/name search zero-result rate < 3%; watchlist add rate ≥ 60%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000019",
+      "fieldKey": "success_signal",
+      "fieldValue": "First-order comprehension 62% → 90%; stale-quote mishaps < 0.5%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000001c",
+      "fieldKey": "success_signal",
+      "fieldValue": "Zero duplicate orders in retry chaos tests; fill-state clarity ≥ 92%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000001f",
+      "fieldKey": "success_signal",
+      "fieldValue": "Open-order cancel-to-cash-release latency < 500ms; limit usage ≥ 25%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000024",
+      "fieldKey": "success_signal",
+      "fieldValue": "Money-status support contacts cut from 18 → 7 per 1,000 funded accounts."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000027",
+      "fieldKey": "success_signal",
+      "fieldValue": "Users correctly distinguish deposits from market return in 9/10 usability tasks."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000002a",
+      "fieldKey": "success_signal",
+      "fieldValue": "Zero overdraft payouts; withdrawal completion satisfaction ≥ 90%."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000002d",
+      "fieldKey": "success_signal",
+      "fieldValue": "100% monthly PDF/CSV statement reconciliation parity with ledger totals."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000032",
+      "fieldKey": "success_signal",
+      "fieldValue": "Single compliance source of truth across 3 downstream gates with 100% audit coverage."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000035",
+      "fieldKey": "success_signal",
+      "fieldValue": "Zero unbalanced journal entries across 10k synthetic concurrent settlement events."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000038",
+      "fieldKey": "success_signal",
+      "fieldValue": "Quote freshness metadata attached to 100% of responses; 99.9% SLA in bursts."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000003b",
+      "fieldKey": "success_signal",
+      "fieldValue": "100% idempotent replay safety across simulated client & broker timeouts."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000003e",
+      "fieldKey": "success_signal",
+      "fieldValue": "99.5% event receipt delivery within 30s; zero preference-bypass leaks."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000041",
+      "fieldKey": "success_signal",
+      "fieldValue": "Unresolved settlement breaks triaged within target beta SLA (100% traced)."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000046",
+      "fieldKey": "success_signal",
+      "fieldValue": "100% WCAG 2.1 AA pass rate across funding & order execution axe/keyboard audits."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-000000000049",
+      "fieldKey": "success_signal",
+      "fieldValue": "First-contact resolution rate ≥ 80% on funding & order-status support threads."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000004c",
+      "fieldKey": "success_signal",
+      "fieldValue": "Week-4 retention 28% → 40% without spike in un-informed panic trading."
+    },
+    {
+      "nodeId": "019f0000-0000-7000-8000-00000000004f",
+      "fieldKey": "success_signal",
+      "fieldValue": "Target post-launch: ≥ 30% of funded accounts adopt calm recurring ETF plans."
+    }
+  ],
+  "typeTemplateFields": [
+    {
+      "nodeType": "Feature",
+      "fieldKey": "success_signal",
+      "fieldLabel": "Outcome signal (synthetic)",
+      "position": 0
+    }
+  ],
+  "unlockEdges": [
+    {
+      "id": "019f0000-0000-7000-8000-000000000052",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000032",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000000b"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000053",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000000b",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000000e"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000054",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000035",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000000e"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000055",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000038",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000016"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000056",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000038",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000019"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000057",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000035",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000019"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000058",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000019",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000001c"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000059",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000003b",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000001c"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000005a",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000001c",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000001f"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000005b",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000035",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000024"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000005c",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000035",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000027"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000005d",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000024",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000002a"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000005e",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000041",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000002a"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000005f",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000035",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000002d"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000060",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000003e",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000004c"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000061",
+      "sourceNodeId": "019f0000-0000-7000-8000-000000000038",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000004c"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000062",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000003e",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000049"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000063",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000001c",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000046"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000064",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000000e",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000046"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000065",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000003b",
+      "targetNodeId": "019f0000-0000-7000-8000-000000000041"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000066",
+      "sourceNodeId": "019f0000-0000-7000-8000-00000000001c",
+      "targetNodeId": "019f0000-0000-7000-8000-00000000004f"
+    }
+  ],
+  "findingDismissals": [],
+  "affectedReasons": [],
+  "openQuestions": [
+    {
+      "id": "019f0000-0000-7000-8000-000000000067",
+      "nodeId": "019f0000-0000-7000-8000-000000000019",
+      "questionText": "Should stale quotes block order submission?",
+      "status": "DECIDED",
+      "decisionText": "Yes in this demo: refresh the quote and request confirmation again.",
+      "position": "4294967296",
+      "createdAtISO": "2026-10-26T12:00:00.000Z",
+      "resolvedAtISO": "2026-10-28T12:00:00.000Z"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000068",
+      "nodeId": "019f0000-0000-7000-8000-00000000000e",
+      "questionText": "Do we offer buying power before funds settle?",
+      "status": "DECIDED",
+      "decisionText": "No for launch. Show pending funds with an estimated availability date.",
+      "position": "4294967296",
+      "createdAtISO": "2026-10-26T12:00:00.000Z",
+      "resolvedAtISO": "2026-10-28T12:00:00.000Z"
+    },
+    {
+      "id": "019f0000-0000-7000-8000-000000000069",
+      "nodeId": "019f0000-0000-7000-8000-00000000004f",
+      "questionText": "What is the smallest useful recurring-investment scope?",
+      "status": "OPEN",
+      "decisionText": null,
+      "position": "4294967296",
+      "createdAtISO": "2026-10-26T12:00:00.000Z",
+      "resolvedAtISO": null
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000006a",
+      "nodeId": "019f0000-0000-7000-8000-000000000027",
+      "questionText": "How should transfers be separated from investment performance?",
+      "status": "OPEN",
+      "decisionText": null,
+      "position": "4294967296",
+      "createdAtISO": "2026-10-26T12:00:00.000Z",
+      "resolvedAtISO": null
+    },
+    {
+      "id": "019f0000-0000-7000-8000-00000000006b",
+      "nodeId": "019f0000-0000-7000-8000-000000000041",
+      "questionText": "Who owns unresolved settlement exceptions during the beta?",
+      "status": "OPEN",
+      "decisionText": null,
+      "position": "4294967296",
+      "createdAtISO": "2026-10-26T12:00:00.000Z",
+      "resolvedAtISO": null
+    }
+  ],
+  "forecastPlan": {
+    "selectedFeatureIds": [
+      "019f0000-0000-7000-8000-000000000016",
+      "019f0000-0000-7000-8000-00000000000b",
+      "019f0000-0000-7000-8000-00000000000e",
+      "019f0000-0000-7000-8000-000000000011",
+      "019f0000-0000-7000-8000-000000000019",
+      "019f0000-0000-7000-8000-00000000001c",
+      "019f0000-0000-7000-8000-00000000001f",
+      "019f0000-0000-7000-8000-000000000024",
+      "019f0000-0000-7000-8000-000000000027",
+      "019f0000-0000-7000-8000-00000000002a",
+      "019f0000-0000-7000-8000-00000000002d",
+      "019f0000-0000-7000-8000-000000000035",
+      "019f0000-0000-7000-8000-000000000038",
+      "019f0000-0000-7000-8000-00000000003b",
+      "019f0000-0000-7000-8000-00000000003e",
+      "019f0000-0000-7000-8000-000000000041",
+      "019f0000-0000-7000-8000-000000000046",
+      "019f0000-0000-7000-8000-000000000049",
+      "019f0000-0000-7000-8000-00000000004c",
+      "019f0000-0000-7000-8000-00000000004f"
+    ],
+    "parallelGroups": [
+      {
+        "featureIds": [
+          "019f0000-0000-7000-8000-000000000016",
+          "019f0000-0000-7000-8000-00000000000b"
+        ]
+      }
+    ],
+    "blockedFeatureIds": [
+      "019f0000-0000-7000-8000-00000000004f"
+    ],
+    "pointsPerSprint": 24,
+    "sprintLengthDays": 14,
+    "cadence": "fixed-contiguous",
+    "startSprintOrdinal": 1,
+    "startDate": "2026-11-02",
+    "policyVersion": "shared-capacity-v1",
+    "planningLevel": "Feature",
+    "roster": [
+      {
+        "id": "019f0000-0000-7000-8000-00000000006d",
+        "name": "Mira Vale",
+        "weightUnits": 100
+      },
+      {
+        "id": "019f0000-0000-7000-8000-00000000006e",
+        "name": "Owen Reed",
+        "weightUnits": 100
+      },
+      {
+        "id": "019f0000-0000-7000-8000-00000000006f",
+        "name": "Sana Frost",
+        "weightUnits": 100
+      },
+      {
+        "id": "019f0000-0000-7000-8000-000000000070",
+        "name": "Theo Wren",
+        "weightUnits": 50
+      }
+    ],
+    "assignments": {
+      "019f0000-0000-7000-8000-00000000000b": [
+        "019f0000-0000-7000-8000-00000000006d"
+      ],
+      "019f0000-0000-7000-8000-00000000000e": [
+        "019f0000-0000-7000-8000-00000000006e"
+      ],
+      "019f0000-0000-7000-8000-000000000011": [
+        "019f0000-0000-7000-8000-00000000006f"
+      ],
+      "019f0000-0000-7000-8000-000000000016": [
+        "019f0000-0000-7000-8000-000000000070"
+      ],
+      "019f0000-0000-7000-8000-000000000019": [
+        "019f0000-0000-7000-8000-00000000006d"
+      ],
+      "019f0000-0000-7000-8000-00000000001c": [
+        "019f0000-0000-7000-8000-00000000006e"
+      ],
+      "019f0000-0000-7000-8000-00000000001f": [
+        "019f0000-0000-7000-8000-00000000006f"
+      ],
+      "019f0000-0000-7000-8000-000000000024": [
+        "019f0000-0000-7000-8000-000000000070"
+      ],
+      "019f0000-0000-7000-8000-000000000027": [
+        "019f0000-0000-7000-8000-00000000006d"
+      ],
+      "019f0000-0000-7000-8000-00000000002a": [
+        "019f0000-0000-7000-8000-00000000006e"
+      ],
+      "019f0000-0000-7000-8000-00000000002d": [
+        "019f0000-0000-7000-8000-00000000006f"
+      ],
+      "019f0000-0000-7000-8000-000000000035": [
+        "019f0000-0000-7000-8000-000000000070"
+      ],
+      "019f0000-0000-7000-8000-000000000038": [
+        "019f0000-0000-7000-8000-00000000006d"
+      ],
+      "019f0000-0000-7000-8000-00000000003b": [
+        "019f0000-0000-7000-8000-00000000006e"
+      ],
+      "019f0000-0000-7000-8000-00000000003e": [
+        "019f0000-0000-7000-8000-00000000006f"
+      ],
+      "019f0000-0000-7000-8000-000000000041": [
+        "019f0000-0000-7000-8000-000000000070"
+      ],
+      "019f0000-0000-7000-8000-000000000046": [
+        "019f0000-0000-7000-8000-00000000006d"
+      ],
+      "019f0000-0000-7000-8000-000000000049": [
+        "019f0000-0000-7000-8000-00000000006e"
+      ],
+      "019f0000-0000-7000-8000-00000000004c": [
+        "019f0000-0000-7000-8000-00000000006f"
+      ],
+      "019f0000-0000-7000-8000-00000000004f": [
+        "019f0000-0000-7000-8000-000000000070"
+      ]
+    },
+    "sprintPlan": {
+      "placements": [
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000000b",
+          "sprint": 1
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000011",
+          "sprint": 1
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000035",
+          "sprint": 1
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000038",
+          "sprint": 2
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000003b",
+          "sprint": 2
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000016",
+          "sprint": 3
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000000e",
+          "sprint": 3
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000003e",
+          "sprint": 3
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000041",
+          "sprint": 4
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000049",
+          "sprint": 4
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000004c",
+          "sprint": 4
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000019",
+          "sprint": 5
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000024",
+          "sprint": 5
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000027",
+          "sprint": 5
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000001c",
+          "sprint": 6
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000002a",
+          "sprint": 7
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000002d",
+          "sprint": 7
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-000000000046",
+          "sprint": 8
+        },
+        {
+          "itemId": "019f0000-0000-7000-8000-00000000001f",
+          "sprint": 8
+        }
+      ],
+      "capacities": {}
+    }
+  },
+  "forecastScenarios": []
+}

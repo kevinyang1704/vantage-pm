@@ -12,6 +12,8 @@ target/
 *.log
 *.pmapp
 *.pmapp.json
+# The bundled demo project is part of the app (src/app/demo-project.ts).
+!docs/demo/*.pmapp.json
 coverage/
 playwright-report/
 test-results/
