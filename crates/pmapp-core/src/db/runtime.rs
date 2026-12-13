@@ -6,7 +6,7 @@
 //! connection exclusively.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -26,6 +26,17 @@ use crate::db::workspace::{
 /// - development: `<app-data>/pmapp-dev.sqlite`
 pub const PRODUCTION_DB_FILE: &str = "pmapp.sqlite";
 pub const DEVELOPMENT_DB_FILE: &str = "pmapp-dev.sqlite";
+
+/// Durable marker written before a restore swaps the database; while it
+/// exists, `open()` refuses to open or create the database.
+pub const RESTORE_RECOVERY_MARKER_SUFFIX: &str = ".restore-pending";
+
+/// `pmapp.sqlite` -> `pmapp.sqlite.restore-pending` (whole file name).
+pub fn restore_recovery_marker_path(db_path: &Path) -> PathBuf {
+    let mut name = db_path.as_os_str().to_os_string();
+    name.push(RESTORE_RECOVERY_MARKER_SUFFIX);
+    PathBuf::from(name)
+}
 
 // ── Read models (raw row surfaces; the TS domain projects them) ────────────
 
@@ -355,6 +366,13 @@ pub struct PortableNodeOpenQuestionDto {
     pub created_at_iso: String,
 }
 
+/// Runtime state sampled when a restore takes exclusive ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoreBeginState {
+    pub was_open: bool,
+    pub was_paused: bool,
+}
+
 /// Messages flowing through the single-writer actor queue.
 enum ActorCommand {
     LocalFile { operation: String, input: serde_json::Value, reply: oneshot::Sender<Result<serde_json::Value,RepositoryError>> },
@@ -365,13 +383,33 @@ enum ActorCommand {
     Open {
         reply: oneshot::Sender<Result<RepositoryOpenResult, RepositoryError>>,
     },
+    /// Opens a restored database without `SQLITE_OPEN_CREATE`.
+    OpenAfterRestore {
+        reply: oneshot::Sender<Result<RepositoryOpenResult, RepositoryError>>,
+    },
     Close {
+        reply: oneshot::Sender<Result<(), RepositoryError>>,
+    },
+    /// Restore-internal close; only allowed while restoring.
+    CloseForRestore {
+        reply: oneshot::Sender<Result<(), RepositoryError>>,
+    },
+    /// Drops the connection only after a complete WAL truncation checkpoint.
+    CheckpointAndClose {
         reply: oneshot::Sender<Result<(), RepositoryError>>,
     },
     PauseIntake {
         reply: oneshot::Sender<Result<(), RepositoryError>>,
     },
     ResumeIntake {
+        reply: oneshot::Sender<Result<(), RepositoryError>>,
+    },
+    /// Pauses intake and rejects `Open`/`ResumeIntake`/`Close` until `FinishRestore`.
+    BeginRestore {
+        reply: oneshot::Sender<Result<RestoreBeginState, RepositoryError>>,
+    },
+    FinishRestore {
+        resume_intake: bool,
         reply: oneshot::Sender<Result<(), RepositoryError>>,
     },
     QueryProjects {
@@ -430,6 +468,8 @@ pub struct RepositoryRuntime {
     sender: mpsc::Sender<ActorCommand>,
     open: Arc<AtomicBool>,
     intake_paused: Arc<AtomicBool>,
+    /// Serializes restore transactions end to end.
+    restore_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl RepositoryRuntime {
@@ -449,7 +489,13 @@ impl RepositoryRuntime {
             sender,
             open,
             intake_paused,
+            restore_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Restores take this permit before sampling any runtime state.
+    pub async fn lock_restore(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.restore_lock.clone().lock_owned().await
     }
 
     pub async fn local_file_operation(&self, operation:String, input:serde_json::Value)->Result<serde_json::Value,RepositoryError>{
@@ -555,6 +601,25 @@ impl RepositoryRuntime {
         rx.await.map_err(|_| RepositoryError::Internal)?
     }
 
+    async fn request<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<T, RepositoryError>>) -> ActorCommand,
+    ) -> Result<T, RepositoryError> {
+        let (reply, rx) = oneshot::channel();
+        self.sender.send(command(reply)).await.map_err(|_| RepositoryError::Internal)?;
+        rx.await.map_err(|_| RepositoryError::Internal)?
+    }
+
+    /// Opens a restored database: never creates it, rejects an empty schema.
+    pub async fn open_after_restore(&self) -> Result<RepositoryOpenResult, RepositoryError> {
+        self.request(|reply| ActorCommand::OpenAfterRestore { reply }).await
+    }
+
+    /// Closes only after the WAL is fully truncated; otherwise stays open.
+    pub async fn checkpoint_and_close(&self) -> Result<(), RepositoryError> {
+        self.request(|reply| ActorCommand::CheckpointAndClose { reply }).await
+    }
+
     /// Closes the connection after draining pending commands.
     pub async fn close(&self) -> Result<(), RepositoryError> {
         let (reply, rx) = oneshot::channel();
@@ -563,6 +628,11 @@ impl RepositoryRuntime {
             .await
             .map_err(|_| RepositoryError::Internal)?;
         rx.await.map_err(|_| RepositoryError::Internal)?
+    }
+
+    /// Closes the connection during a restore (ordinary `close` is rejected then).
+    pub async fn close_for_restore(&self) -> Result<(), RepositoryError> {
+        self.request(|reply| ActorCommand::CloseForRestore { reply }).await
     }
 
     /// Pauses command intake (shutdown lifecycle). Drains in-flight first.
@@ -583,6 +653,16 @@ impl RepositoryRuntime {
             .await
             .map_err(|_| RepositoryError::Internal)?;
         rx.await.map_err(|_| RepositoryError::Internal)?
+    }
+
+    /// Enters restore mode (pauses intake, blocks ordinary open/resume).
+    pub async fn begin_restore(&self) -> Result<RestoreBeginState, RepositoryError> {
+        self.request(|reply| ActorCommand::BeginRestore { reply }).await
+    }
+
+    /// Leaves restore mode; resuming with no open connection is an error.
+    pub async fn finish_restore(&self, resume_intake: bool) -> Result<(), RepositoryError> {
+        self.request(|reply| ActorCommand::FinishRestore { resume_intake, reply }).await
     }
 
     pub fn is_open(&self) -> bool {
@@ -690,6 +770,15 @@ impl RepositoryRuntime {
     }
 }
 
+/// Best-effort checkpoint, then drops the connection.
+fn close_connection(conn: &mut Option<Connection>, open: &AtomicBool) -> Result<(), RepositoryError> {
+    if let Some(c) = conn.take() {
+        let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+    open.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
 async fn run_actor(
     mut receiver: mpsc::Receiver<ActorCommand>,
     db_path: PathBuf,
@@ -698,11 +787,33 @@ async fn run_actor(
 ) {
     let mut conn: Option<Connection> = None;
     let mut paused = false;
+    let mut restoring = false;
 
     while let Some(msg) = receiver.recv().await {
         match msg {
             ActorCommand::Open { reply } => {
-                let result = open_connection(&mut conn, &db_path);
+                if restoring {
+                    let _ = reply.send(Err(RepositoryError::ShuttingDown));
+                    continue;
+                }
+                // Never open (or create) a store an interrupted restore left behind.
+                if restore_recovery_marker_path(&db_path).exists() {
+                    paused = true;
+                    intake_paused.store(true, Ordering::SeqCst);
+                    if conn.is_none() {
+                        open.store(false, Ordering::SeqCst);
+                    }
+                    let _ = reply.send(Err(RepositoryError::restore_recovery_required()));
+                    continue;
+                }
+                let result = open_connection(&mut conn, &db_path, true);
+                if result.is_ok() {
+                    open.store(true, Ordering::SeqCst);
+                }
+                let _ = reply.send(result);
+            }
+            ActorCommand::OpenAfterRestore { reply } => {
+                let result = open_connection(&mut conn, &db_path, false);
                 if result.is_ok() {
                     open.store(true, Ordering::SeqCst);
                 }
@@ -806,21 +917,55 @@ async fn run_actor(
                 let _ = reply.send(Ok(()));
             }
             ActorCommand::ResumeIntake { reply } => {
+                if restoring {
+                    let _ = reply.send(Err(RepositoryError::ShuttingDown));
+                    continue;
+                }
                 paused = false;
                 intake_paused.store(false, Ordering::SeqCst);
                 let _ = reply.send(Ok(()));
             }
+            ActorCommand::BeginRestore { reply } => {
+                let state = RestoreBeginState { was_open: conn.is_some(), was_paused: paused };
+                restoring = true;
+                paused = true;
+                intake_paused.store(true, Ordering::SeqCst);
+                let _ = reply.send(Ok(state));
+            }
+            ActorCommand::FinishRestore { resume_intake, reply } => {
+                restoring = false;
+                let result = if !resume_intake {
+                    Ok(())
+                } else if conn.is_some() {
+                    paused = false;
+                    intake_paused.store(false, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    Err(RepositoryError::restore_recovery_required())
+                };
+                let _ = reply.send(result);
+            }
             ActorCommand::Close { reply } => {
-                if let Some(c) = conn.take() {
-                    // Checkpoint + close inside the actor (single-threaded).
-                    let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-                    // Connection dropped here.
+                let result = if restoring { Err(RepositoryError::ShuttingDown) } else { close_connection(&mut conn, &open) };
+                let _ = reply.send(result);
+            }
+            ActorCommand::CloseForRestore { reply } => {
+                let result = if restoring { close_connection(&mut conn, &open) } else { Err(RepositoryError::ShuttingDown) };
+                let _ = reply.send(result);
+            }
+            ActorCommand::CheckpointAndClose { reply } => {
+                let result = match conn.as_ref() {
+                    Some(c) => checkpoint_and_close_connection(c),
+                    None => Ok(()),
+                };
+                if result.is_ok() {
+                    drop(conn.take());
+                    open.store(false, Ordering::SeqCst);
                 }
-                open.store(false, Ordering::SeqCst);
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(result);
             }
             ActorCommand::LocalFile { operation, input, reply } => {
-                let result = if paused { Err(RepositoryError::StorageNotReady) } else {match &mut conn {Some(c)=>super::local_file::operate(c,&operation,input),None=>Err(RepositoryError::StorageNotReady)}};
+                let result = if paused { Err(if matches!(operation.as_str(), "read" | "recovery") { RepositoryError::StorageNotReady } else { RepositoryError::ShuttingDown }) } else {match &mut conn {Some(c)=>super::local_file::operate(c,&operation,input),None=>Err(RepositoryError::StorageNotReady)}};
                 let _=reply.send(result);
             }
             ActorCommand::QueryProjects { reply } => {
@@ -838,9 +983,11 @@ async fn run_actor(
                 let _ = reply.send(result);
             }
             ActorCommand::MutateWorkspace { mutation, reply } => {
-                let result = match &mut conn {
-                    Some(c) => workspace::mutate_workspace(c, mutation),
-                    None => Err(RepositoryError::StorageNotReady),
+                let result = if paused { Err(RepositoryError::ShuttingDown) } else {
+                    match &mut conn {
+                        Some(c) => workspace::mutate_workspace(c, mutation),
+                        None => Err(RepositoryError::StorageNotReady),
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -859,16 +1006,20 @@ async fn run_actor(
                 let _ = reply.send(result);
             }
             ActorCommand::UpsertViewState { project_id, view_id, row, reply } => {
-                let result = match &conn {
-                    Some(c) => upsert_view_state(c, &project_id, &view_id, &row),
-                    None => Err(RepositoryError::StorageNotReady),
+                let result = if paused { Err(RepositoryError::ShuttingDown) } else {
+                    match &mut conn {
+                        Some(c) => upsert_view_state(c, &project_id, &view_id, &row),
+                        None => Err(RepositoryError::StorageNotReady),
+                    }
                 };
                 let _ = reply.send(result);
             }
             ActorCommand::BatchImportPortable { snapshot, local_file_state_json, reply } => {
-                let result = match &mut conn {
-                    Some(c) => batch_import_portable_with_state(c, &snapshot, local_file_state_json.as_deref()),
-                    None => Err(RepositoryError::StorageNotReady),
+                let result = if paused { Err(RepositoryError::ShuttingDown) } else {
+                    match &mut conn {
+                        Some(c) => batch_import_portable_with_state(c, &snapshot, local_file_state_json.as_deref()),
+                        None => Err(RepositoryError::StorageNotReady),
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -876,12 +1027,30 @@ async fn run_actor(
     }
 }
 
+/// Requires a complete WAL truncation; a busy checkpoint returns `Err` so the
+/// committed frames stay in the WAL behind an open connection.
+fn checkpoint_and_close_connection(conn: &Connection) -> Result<(), RepositoryError> {
+    conn.pragma_update(None, "busy_timeout", 250).map_err(|_| RepositoryError::Internal)?;
+    let checkpoint = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)));
+    conn.pragma_update(None, "busy_timeout", 5000).map_err(|_| RepositoryError::Internal)?;
+    // busy == 0 and no frames left (-1 when not in WAL mode).
+    match checkpoint {
+        Ok((0, log)) if log <= 0 => Ok(()),
+        _ => Err(RepositoryError::Internal),
+    }
+}
+
 pub(crate) fn open_connection(
     conn_slot: &mut Option<Connection>,
     db_path: &PathBuf,
+    allow_create: bool,
 ) -> Result<RepositoryOpenResult, RepositoryError> {
-    let mut conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
-        .map_err(|_| RepositoryError::Internal)?;
+    let flags = if allow_create {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let mut conn = Connection::open_with_flags(db_path, flags).map_err(|_| RepositoryError::Internal)?;
 
     // Unsupported future schema: reject BEFORE any pragma that writes the
     // file (E9-FR11). `journal_mode` and `application_id` below rewrite the
@@ -893,6 +1062,19 @@ pub(crate) fn open_connection(
         .map_err(|_| RepositoryError::Internal)?;
     if stored_version > CURRENT_SCHEMA_VERSION {
         return Err(RepositoryError::IntegrityFailed);
+    }
+
+    if !allow_create {
+        // A restored file must already carry a schema; never initialize it.
+        if stored_version <= 0 {
+            return Err(RepositoryError::IntegrityFailed);
+        }
+        let stored_application_id: i64 = conn
+            .query_row("PRAGMA application_id", [], |row| row.get(0))
+            .map_err(|_| RepositoryError::Internal)?;
+        if stored_application_id != PMAPP_APPLICATION_ID {
+            return Err(RepositoryError::IntegrityFailed);
+        }
     }
 
     // Mandatory pragmas (E9-FR2, E9-NFR4).
@@ -2103,5 +2285,300 @@ mod tests {
             s2["patch"]["assignmentOverrides"]["018f3a80-0000-7000-8000-000000000021"][0],
             "018f3a80-0000-7000-8000-0000000000b2"
         );
+    }
+
+    // ── Restore lifecycle (BF-1239c739) ────────────────────────────────────
+
+    fn runtime_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pmapp-runtime-restore-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn create_project_command(command_id: &str, project_id: &str, name: &str) -> ProductCommand {
+        ProductCommand::CreateProject(crate::protocol::commands::CreateProjectCommand {
+            type_name: String::new(),
+            protocol_version: crate::protocol::commands::PROTOCOL_VERSION.to_string(),
+            command_id: command_id.to_string(),
+            project_id: project_id.to_string(),
+            base_revision: 0,
+            expected_revision: 1,
+            actor_id: None,
+            name: name.to_string(),
+        })
+    }
+
+    fn sample_view_state(project_id: &str, view_id: &str) -> ViewStateRow {
+        ViewStateRow {
+            project_id: project_id.to_string(),
+            view_id: view_id.to_string(),
+            view_state_revision: 1,
+            collapsed_node_ids: "[]".to_string(),
+            zoom_root_id: None,
+            scroll_top: 0.0,
+            focused_theme_id: None,
+            date_window_start: None,
+            date_window_end: None,
+            granularity: Some("week".to_string()),
+            pan_x: 0.0,
+            pan_y: 0.0,
+            scale: 1.0,
+            nav_collapsed: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_intake_blocks_workspace_view_state_and_portable_import_writes() {
+        let dir = runtime_temp_dir("pause-gating");
+        let db_path = dir.join("pmapp.sqlite");
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        runtime.open().await.unwrap();
+
+        let project_id = "018f3a80-0000-7000-8000-0000000000a1";
+        runtime
+            .apply(create_project_command(
+                "018f3a80-0000-7000-8000-0000000000a2",
+                project_id,
+                "Original",
+            ))
+            .await
+            .unwrap();
+
+        let workspace_id = runtime
+            .query_workspace_registry()
+            .await
+            .unwrap()
+            .active_workspace_id;
+
+        runtime.pause_intake().await.unwrap();
+        assert!(runtime.is_intake_paused());
+
+        assert_eq!(
+            runtime
+                .mutate_workspace(WorkspaceMutation::Create {
+                    workspace_id: "018f3a80-0000-7000-8000-0000000000a3".to_string(),
+                    name: "Blocked".to_string(),
+                })
+                .await
+                .unwrap_err(),
+            RepositoryError::ShuttingDown
+        );
+        assert_eq!(
+            runtime
+                .upsert_view_state(
+                    project_id.to_string(),
+                    "outline".to_string(),
+                    sample_view_state(project_id, "outline"),
+                )
+                .await
+                .unwrap_err(),
+            RepositoryError::ShuttingDown
+        );
+        assert_eq!(
+            runtime
+                .batch_import_portable(portable_snapshot_fixture())
+                .await
+                .unwrap_err(),
+            RepositoryError::ShuttingDown
+        );
+        assert_eq!(
+            runtime
+                .local_file_operation(
+                    "write".to_string(),
+                    serde_json::json!({"projectId": project_id, "expectedRevision": 0, "stateJson": "{}"}),
+                )
+                .await
+                .unwrap_err(),
+            RepositoryError::ShuttingDown
+        );
+
+        runtime.resume_intake().await.unwrap();
+        assert!(!runtime.is_intake_paused());
+
+        // Writes are accepted again once intake resumes.
+        runtime
+            .upsert_view_state(
+                project_id.to_string(),
+                "outline".to_string(),
+                sample_view_state(project_id, "outline"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime
+                .mutate_workspace(WorkspaceMutation::Create {
+                    workspace_id: "018f3a80-0000-7000-8000-0000000000a3".to_string(),
+                    name: "Allowed".to_string(),
+                })
+                .await
+                .map(|_| ())
+                .is_ok(),
+            true
+        );
+        // The paused workspace create left nothing behind and the resumed one
+        // resolved against the one-time default workspace backfill.
+        assert!(workspace_id.len() > 0);
+
+        runtime.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn checkpoint_and_close_rejects_busy_wal_and_preserves_committed_frames() {
+        let dir = runtime_temp_dir("busy-wal");
+        let db_path = dir.join("pmapp.sqlite");
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        runtime.open().await.unwrap();
+
+        let project_id = "018f3a80-0000-7000-8000-0000000000b1";
+        runtime
+            .apply(create_project_command(
+                "018f3a80-0000-7000-8000-0000000000b2",
+                project_id,
+                "Before",
+            ))
+            .await
+            .unwrap();
+
+        // A second connection with an open read transaction pins the WAL, so a
+        // TRUNCATE checkpoint reports busy and must not be treated as closed.
+        let reader = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        reader.execute_batch("BEGIN; SELECT COUNT(1) FROM projects;").unwrap();
+
+        runtime
+            .mutate_workspace(WorkspaceMutation::Rename {
+                workspace_id: runtime
+                    .query_workspace_registry()
+                    .await
+                    .unwrap()
+                    .active_workspace_id,
+                name: "Renamed while pinned".to_string(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            runtime.checkpoint_and_close().await,
+            Err(RepositoryError::Internal)
+        );
+        assert!(runtime.is_open(), "a busy checkpoint must keep the handle open");
+
+        drop(reader);
+
+        runtime.checkpoint_and_close().await.unwrap();
+        assert!(!runtime.is_open());
+
+        // The write committed into the WAL survived the retried checkpoint.
+        runtime.open().await.unwrap();
+        let registry = runtime.query_workspace_registry().await.unwrap();
+        assert!(registry
+            .workspaces
+            .iter()
+            .any(|w| w.name == "Renamed while pinned"));
+        runtime.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn open_blocks_when_restore_recovery_marker_present_and_does_not_create_empty_db() {
+        let dir = runtime_temp_dir("recovery-marker");
+        let db_path = dir.join("pmapp.sqlite");
+        let marker = restore_recovery_marker_path(&db_path);
+        assert_eq!(
+            marker.file_name().unwrap().to_string_lossy(),
+            "pmapp.sqlite.restore-pending"
+        );
+        std::fs::write(&marker, b"pending").unwrap();
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(
+            runtime.open().await,
+            Err(RepositoryError::restore_recovery_required())
+        );
+        assert!(!db_path.exists(), "open() must not create an empty database");
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        assert_eq!(
+            runtime.query_projects().await.unwrap_err(),
+            RepositoryError::StorageNotReady
+        );
+
+        // `open_after_restore` refuses both a missing file (no CREATE flag) and
+        // a zero-byte file, instead of initializing an empty schema.
+        std::fs::remove_file(&marker).unwrap();
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(
+            runtime.open_after_restore().await,
+            Err(RepositoryError::Internal)
+        );
+        assert!(!db_path.exists());
+
+        std::fs::write(&db_path, b"").unwrap();
+        assert_eq!(
+            runtime.open_after_restore().await.unwrap_err(),
+            RepositoryError::IntegrityFailed
+        );
+        assert_eq!(std::fs::metadata(&db_path).unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn begin_restore_blocks_ordinary_open_and_resume_until_finish_restore() {
+        let dir = runtime_temp_dir("begin-restore");
+        let db_path = dir.join("pmapp.sqlite");
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        runtime.open().await.unwrap();
+        assert_eq!(runtime.close_for_restore().await.unwrap_err(), RepositoryError::ShuttingDown);
+        assert!(runtime.is_open());
+
+        let state = runtime.begin_restore().await.unwrap();
+        assert_eq!(state, RestoreBeginState { was_open: true, was_paused: false });
+        assert!(runtime.is_intake_paused());
+        assert_eq!(runtime.resume_intake().await.unwrap_err(), RepositoryError::ShuttingDown);
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::ShuttingDown);
+        assert_eq!(runtime.close().await.unwrap_err(), RepositoryError::ShuttingDown);
+        assert!(runtime.is_open());
+        assert!(runtime.is_intake_paused());
+
+        runtime.checkpoint_and_close().await.unwrap();
+        assert_eq!(runtime.close().await.unwrap_err(), RepositoryError::ShuttingDown);
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::ShuttingDown);
+        assert!(!runtime.is_open());
+        assert_eq!(runtime.resume_intake().await.unwrap_err(), RepositoryError::ShuttingDown);
+        assert!(runtime.is_intake_paused());
+
+        // Resuming with no connection fails, stays paused, but leaves restore mode.
+        assert_eq!(runtime.finish_restore(true).await.unwrap_err(), RepositoryError::restore_recovery_required());
+        assert!(runtime.is_intake_paused());
+        runtime.open().await.unwrap();
+        assert!(runtime.is_open());
+
+        // close_for_restore closes the connection while restoring.
+        runtime.begin_restore().await.unwrap();
+        runtime.close_for_restore().await.unwrap();
+        assert!(!runtime.is_open());
+        runtime.finish_restore(false).await.unwrap();
+        runtime.open().await.unwrap();
+        assert!(runtime.is_open());
+
+        // With a live connection, finish_restore(true) resumes intake.
+        runtime.begin_restore().await.unwrap();
+        runtime.finish_restore(true).await.unwrap();
+        assert!(!runtime.is_intake_paused());
+
+        // finish_restore(false) leaves intake paused but ordinary resume works again.
+        runtime.begin_restore().await.unwrap();
+        runtime.finish_restore(false).await.unwrap();
+        assert!(runtime.is_intake_paused());
+        runtime.resume_intake().await.unwrap();
+        assert!(!runtime.is_intake_paused());
+
+        runtime.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

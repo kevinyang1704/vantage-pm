@@ -186,7 +186,7 @@ fn integrity_ok(conn: &Connection) {
 
 fn open_startup(path: &Path) -> Result<Connection, crate::protocol::errors::RepositoryError> {
     let mut slot = None;
-    let result = open_connection(&mut slot, &path.to_path_buf())?;
+    let result = open_connection(&mut slot, &path.to_path_buf(), true)?;
     assert_eq!(result.user_version, CURRENT_SCHEMA_VERSION);
     Ok(slot.take().unwrap())
 }
@@ -428,7 +428,7 @@ fn newer_schema_is_refused_without_mutation_and_with_guidance() {
     let bytes_before = file_bytes(&path);
 
     let mut slot = None;
-    let result = open_connection(&mut slot, &path.to_path_buf());
+    let result = open_connection(&mut slot, &path.to_path_buf(), true);
     drop(slot);
     assert!(result.is_err(), "a newer schema must be refused");
     assert!(!pre_migration_path(&path, CURRENT_SCHEMA_VERSION + 1).exists(), "no migration attempted");

@@ -7,6 +7,11 @@
 
 use serde::Serialize;
 
+/// Sanitized user-facing message for a restore whose rollback could not
+/// recover the previous database. Contains no paths, SQL, or stack traces.
+pub const RESTORE_RECOVERY_REQUIRED_MESSAGE: &str =
+    "Restore failed and the previous database could not be recovered. Please restore from a backup again or restart the app.";
+
 /// Native repository command surface errors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase")]
@@ -54,6 +59,11 @@ pub enum RepositoryError {
     StorageFull,
     /// Integrity checks failed on open or after mutation.
     IntegrityFailed,
+    /// A restore could not recover the previous database; the repository stays
+    /// closed and paused until the user restores again or restarts the app.
+    RestoreRecoveryRequired {
+        message: &'static str,
+    },
     /// Internal error — generic, no details leaked.
     Internal,
 }
@@ -70,6 +80,14 @@ impl RepositoryError {
     /// Maps internal invariants to the closed `Internal` variant.
     pub fn internal() -> Self {
         RepositoryError::Internal
+    }
+
+    /// The repository could not be returned to a known-good database after a
+    /// failed restore. Emitted with a sanitized, user-actionable message.
+    pub fn restore_recovery_required() -> Self {
+        RepositoryError::RestoreRecoveryRequired {
+            message: RESTORE_RECOVERY_REQUIRED_MESSAGE,
+        }
     }
 }
 
@@ -93,5 +111,39 @@ mod tests {
         assert!(json.get("sql").is_none());
         assert!(json.get("path").is_none());
         assert!(json.get("stack").is_none());
+    }
+
+    #[test]
+    fn restore_recovery_required_serializes_sanitized_message() {
+        let err = RepositoryError::restore_recovery_required();
+        assert_eq!(
+            err,
+            RepositoryError::RestoreRecoveryRequired {
+                message: RESTORE_RECOVERY_REQUIRED_MESSAGE
+            }
+        );
+
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["code"], "RESTORE_RECOVERY_REQUIRED");
+
+        let message = json["message"].as_str().unwrap();
+        assert!(!message.is_empty());
+        assert!(
+            message.to_lowercase().contains("restore"),
+            "message must ask the user to restore again: {message}"
+        );
+        assert!(
+            message.contains("restart the app"),
+            "message must offer restarting the app as an exit path: {message}"
+        );
+
+        // Sanitized: no raw SQL, filesystem paths, or stack fields leak.
+        assert!(json.get("sql").is_none());
+        assert!(json.get("path").is_none());
+        assert!(json.get("stack").is_none());
+        assert!(!message.contains('/'), "message must not leak a path: {message}");
+        assert!(!message.contains('\\'), "message must not leak a path: {message}");
+        assert!(!message.contains("SELECT"), "message must not leak SQL: {message}");
+        assert!(!message.contains(".sqlite"), "message must not leak a filename: {message}");
     }
 }

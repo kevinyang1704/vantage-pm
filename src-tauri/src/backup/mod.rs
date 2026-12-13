@@ -194,28 +194,191 @@ pub fn validate_candidate(package_path: &Path) -> Result<String, RepositoryError
 // ── Restore (E9-FR9) ───────────────────────────────────────────────────────
 
 /// Restores the active working database from a validated candidate.
-/// 1. Validate the candidate (already done via `validate_candidate`).
-/// 2. Quiesce the active repository.
-/// 3. Back up the current database to a safety copy.
-/// 4. Replace the active file with the candidate's snapshot.
-/// 5. Reopen and verify receipts/revisions — revert on failure.
+/// Closes the handle before the swap and reopens afterwards; an unrecoverable
+/// rollback stays closed and paused and returns `restore_recovery_required()`.
 pub async fn restore_from_candidate(
     runtime: &RepositoryRuntime,
     package_path: &Path,
     db_path: &Path,
     backup_dir: &Path,
 ) -> Result<(), RepositoryError> {
-    // Quiesce: halt intake + drain in-flight.
-    runtime.pause_intake().await?;
+    restore_from_candidate_with_hooks(runtime, package_path, db_path, backup_dir, RestoreHooks::default()).await
+}
 
-    // Safety copy of the current database.
-    let safety = backup_dir.join("restore-safety.sqlite");
-    if db_path.exists() {
-        snapshot_to(db_path, &safety)?;
+/// Test observation points in the restore transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreStage {
+    BeforePause,
+    AfterPause,
+    AfterSnapshot,
+    AfterClose,
+    BeforeReopen,
+    BeforeResume,
+}
+
+pub type StageWork = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+type StageHook = Box<dyn Fn(RestoreStage) -> Option<StageWork> + Send + Sync>;
+
+#[derive(Default)]
+pub struct RestoreHooks {
+    on_stage: Option<StageHook>,
+    /// Called with (`prior_path`, `safety_path`) before rollback starts.
+    #[allow(clippy::type_complexity)]
+    before_rollback: Option<Box<dyn FnOnce(&Path, &Path) + Send + Sync>>,
+    /// Fails the directory sync after the marker unlink.
+    fail_marker_remove_sync: bool,
+}
+
+impl RestoreHooks {
+    async fn stage(&self, stage: RestoreStage) {
+        if let Some(hook) = &self.on_stage {
+            if let Some(work) = hook(stage) {
+                work.await;
+            }
+        }
+    }
+}
+
+/// Runs one restore transaction with test hooks installed.
+pub async fn restore_from_candidate_with_hooks(
+    runtime: &RepositoryRuntime,
+    package_path: &Path,
+    db_path: &Path,
+    backup_dir: &Path,
+    hooks: RestoreHooks,
+) -> Result<(), RepositoryError> {
+    let permit = runtime.lock_restore().await;
+    // Detached so a cancelled caller never cancels recovery or resume.
+    let (pkg, db, dir) = (package_path.to_path_buf(), db_path.to_path_buf(), backup_dir.to_path_buf());
+    let handle = tokio::spawn(run_restore_transaction(runtime.clone(), permit, pkg, db, dir, hooks));
+    handle.await.map_err(|_| RepositoryError::restore_recovery_required())?
+}
+
+/// `pmapp.sqlite` + `-wal` -> `pmapp.sqlite-wal` (whole file name).
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Owns the restore permit and mode; `Drop` is the panic fallback and resumes
+/// only while `armed` (never while closed).
+struct IntakePauseGuard {
+    runtime: RepositoryRuntime,
+    permit: Option<tokio::sync::OwnedMutexGuard<()>>,
+    restore_active: bool,
+    armed: bool,
+}
+
+impl IntakePauseGuard {
+    fn new(runtime: RepositoryRuntime, permit: tokio::sync::OwnedMutexGuard<()>) -> Self {
+        Self { runtime, permit: Some(permit), restore_active: false, armed: false }
     }
 
-    // Extract candidate snapshot to a staging file.
-    let staging = backup_dir.join("restore-staging.sqlite");
+    fn activate(&mut self, armed: bool) {
+        self.restore_active = true;
+        self.armed = armed;
+    }
+
+    async fn finish(mut self) -> Result<(), RepositoryError> {
+        let result = self.runtime.finish_restore(self.armed).await;
+        self.restore_active = false;
+        self.armed = false;
+        drop(self.permit.take());
+        result
+    }
+}
+
+impl Drop for IntakePauseGuard {
+    fn drop(&mut self) {
+        if !self.restore_active {
+            return;
+        }
+        let permit = self.permit.take();
+        let runtime = self.runtime.clone();
+        let resume = self.armed;
+        self.restore_active = false;
+        self.armed = false;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _permit = permit;
+                let _ = runtime.finish_restore(resume).await;
+            });
+        }
+    }
+}
+
+/// Removes `-wal`/`-shm`; with `preserve_nonempty_wal`, never deletes a non-empty WAL.
+fn ensure_sidecars_isolated(db_path: &Path, preserve_nonempty_wal: bool) -> Result<(), RepositoryError> {
+    let wal = append_suffix(db_path, "-wal");
+    let shm = append_suffix(db_path, "-shm");
+
+    if preserve_nonempty_wal && wal.exists() && fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(true) {
+        return Err(RepositoryError::Internal);
+    }
+
+    for sidecar in [&wal, &shm] {
+        match fs::remove_file(sidecar) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(RepositoryError::Internal),
+        }
+    }
+
+    if wal.exists() || shm.exists() {
+        return Err(RepositoryError::Internal);
+    }
+    Ok(())
+}
+
+fn write_recovery_marker(marker_path: &Path) -> Result<(), RepositoryError> {
+    write_synced(marker_path, b"restore-pending")
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), RepositoryError> {
+    let mut file = fs::File::create(path).map_err(|_| RepositoryError::Internal)?;
+    file.write_all(bytes).map_err(|_| RepositoryError::Internal)?;
+    file.sync_all().map_err(|_| RepositoryError::Internal)?;
+    drop(file);
+    sync_parent_dir(path)
+}
+
+fn sync_file(path: &Path) -> Result<(), RepositoryError> {
+    let file = fs::OpenOptions::new().read(true).write(true).open(path);
+    file.and_then(|f| f.sync_all()).map_err(|_| RepositoryError::Internal)
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) -> Result<(), RepositoryError> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|_| RepositoryError::Internal)
+}
+
+/// NTFS rejects unprivileged directory flushes; file `sync_all()` suffices.
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) -> Result<(), RepositoryError> {
+    Ok(())
+}
+
+/// An unlink whose directory sync fails puts the marker back.
+fn remove_recovery_marker(marker_path: &Path, fail_sync: bool) -> Result<(), RepositoryError> {
+    match fs::remove_file(marker_path) {
+        Ok(()) if fail_sync || sync_parent_dir(marker_path).is_err() => {
+            let _ = write_recovery_marker(marker_path);
+            Err(RepositoryError::Internal)
+        }
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(RepositoryError::Internal),
+    }
+}
+
+fn remove_file_best_effort(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+fn stage_candidate(package_path: &Path, staging: &Path) -> Result<(), RepositoryError> {
     let file = fs::File::open(package_path).map_err(|_| RepositoryError::InvalidRequest)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| RepositoryError::InvalidRequest)?;
     let mut snapshot_bytes = Vec::new();
@@ -224,39 +387,274 @@ pub async fn restore_from_candidate(
         .map_err(|_| RepositoryError::InvalidRequest)?
         .read_to_end(&mut snapshot_bytes)
         .map_err(|_| RepositoryError::InvalidRequest)?;
-    fs::write(&staging, &snapshot_bytes).map_err(|_| RepositoryError::Internal)?;
+    write_synced(staging, &snapshot_bytes).inspect_err(|_| remove_file_best_effort(staging))
+}
 
-    // Replace the active file.
-    let prior_path = db_path.with_extension("sqlite.prior");
-    let replaced = if db_path.exists() {
-        fs::rename(db_path, &prior_path).map_err(|_| RepositoryError::Internal)?;
-        true
-    } else {
-        false
-    };
-    fs::rename(&staging, db_path).map_err(|_| RepositoryError::Internal)?;
+async fn run_restore_transaction(
+    runtime: RepositoryRuntime,
+    permit: tokio::sync::OwnedMutexGuard<()>,
+    package_path: PathBuf,
+    db_path: PathBuf,
+    backup_dir: PathBuf,
+    mut hooks: RestoreHooks,
+) -> Result<(), RepositoryError> {
+    let mut guard = IntakePauseGuard::new(runtime.clone(), permit);
+    hooks.stage(RestoreStage::BeforePause).await;
+    let begin = runtime.begin_restore().await?;
+    // A closed-and-paused runtime must stay that way on failure.
+    guard.activate(begin.was_open && !begin.was_paused);
+    hooks.stage(RestoreStage::AfterPause).await;
 
-    // Reopen and verify receipts/revisions.
-    match runtime.resume_intake().await {
-        Ok(()) => {
-            let _ = runtime.open().await?;
-            runtime.resume_intake().await?;
-            Ok(())
-        }
-        Err(_) => {
-            // Revert to safety copy.
-            if replaced {
-                let _ = fs::remove_file(db_path);
-                let _ = fs::rename(&prior_path, db_path);
-            }
-            Err(RepositoryError::IntegrityFailed)
+    let marker_path = crate::db::runtime::restore_recovery_marker_path(&db_path);
+    let fail_marker_remove_sync = hooks.fail_marker_remove_sync;
+    let mut ctx = RestoreContext { was_open: begin.was_open, had_marker: marker_path.exists(), marker_path, fail_marker_remove_sync };
+    let restore_result = run_restore_body(&runtime, &package_path, &db_path, &backup_dir, &mut hooks, &mut guard, &mut ctx).await;
+
+    // Success always resumes intake, even from the closed-and-paused state.
+    if restore_result.is_ok() {
+        guard.armed = true;
+    }
+    if guard.armed {
+        hooks.stage(RestoreStage::BeforeResume).await;
+    }
+    let finish_res = guard.finish().await;
+    finish_res.and(restore_result)
+}
+
+struct RestoreContext {
+    was_open: bool,
+    had_marker: bool,
+    marker_path: PathBuf,
+    fail_marker_remove_sync: bool,
+}
+
+const STASHED_SIDECARS: [(&str, &str); 2] = [("-wal", ".retry-wal"), ("-shm", ".retry-shm")];
+
+/// Recovery retry: moves stale sidecars aside so they can be put back.
+fn stash_recovery_sidecars(db_path: &Path) -> Result<[bool; 2], RepositoryError> {
+    let mut moved = [false; 2];
+    let mut ok = true;
+    for (i, (live, stashed)) in STASHED_SIDECARS.iter().enumerate() {
+        let (src, dst) = (append_suffix(db_path, live), append_suffix(db_path, stashed));
+        if ok && src.exists() {
+            remove_file_best_effort(&dst);
+            moved[i] = fs::rename(&src, &dst).is_ok();
+            ok = moved[i] && !src.exists();
         }
     }
+    if ok && sync_parent_dir(db_path).is_ok() {
+        return Ok(moved);
+    }
+    restore_stashed_sidecars(db_path, moved);
+    Err(RepositoryError::Internal)
+}
+
+fn restore_stashed_sidecars(db_path: &Path, moved: [bool; 2]) {
+    for (i, (live, stashed)) in STASHED_SIDECARS.iter().enumerate() {
+        let (live, stashed) = (append_suffix(db_path, live), append_suffix(db_path, stashed));
+        if moved[i] && stashed.exists() && !live.exists() {
+            let _ = fs::rename(&stashed, &live);
+        }
+    }
+    let _ = sync_parent_dir(db_path);
+}
+
+async fn run_restore_body(
+    runtime: &RepositoryRuntime,
+    package_path: &Path,
+    db_path: &Path,
+    backup_dir: &Path,
+    hooks: &mut RestoreHooks,
+    guard: &mut IntakePauseGuard,
+    ctx: &mut RestoreContext,
+) -> Result<(), RepositoryError> {
+    let was_open = ctx.was_open;
+    let marked_retry = !was_open && ctx.had_marker;
+
+    fs::create_dir_all(backup_dir).map_err(|_| RepositoryError::Internal)?;
+    let safety = backup_dir.join("restore-safety.sqlite");
+    if was_open && db_path.exists() {
+        snapshot_to(db_path, &safety)?;
+    } else if !ctx.had_marker && db_path.exists() {
+        // A corrupt leftover must not block the restore.
+        let _ = snapshot_to(db_path, &safety);
+    }
+    // A marked retry keeps the earlier attempt's safety copy.
+
+    hooks.stage(RestoreStage::AfterSnapshot).await;
+
+    let staging = backup_dir.join("restore-staging.sqlite");
+    stage_candidate(package_path, &staging)?;
+
+    if let Err(err) = runtime.checkpoint_and_close().await {
+        remove_file_best_effort(&staging);
+        return Err(err);
+    }
+    guard.armed = false;
+
+    hooks.stage(RestoreStage::AfterClose).await;
+
+    // Any failure before the swap leaves db_path untouched.
+    // A marked retry never displaces onto an earlier attempt's `.prior`.
+    let prior_path = append_suffix(db_path, if marked_retry { ".retry-prior" } else { ".prior" });
+    let had_prior = db_path.exists();
+    let prior_cleared = || match fs::remove_file(&prior_path) {
+        Ok(()) => true,
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut stashed = [false; 2];
+    let isolated = if marked_retry {
+        write_recovery_marker(&ctx.marker_path).is_ok()
+            && stash_recovery_sidecars(db_path).map(|moved| stashed = moved).is_ok()
+    } else {
+        ensure_sidecars_isolated(db_path, true).is_ok() && write_recovery_marker(&ctx.marker_path).is_ok()
+    };
+    if !isolated || (had_prior && !(prior_cleared() && fs::rename(db_path, &prior_path).is_ok())) {
+        restore_stashed_sidecars(db_path, stashed);
+        remove_file_best_effort(&staging);
+        return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
+    }
+
+    if fs::rename(&staging, db_path).is_err() || sync_file(db_path).and(sync_parent_dir(db_path)).is_err() {
+        remove_file_best_effort(&staging);
+        return rollback_and_reopen(runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, RepositoryError::Internal)
+            .await;
+    }
+
+    hooks.stage(RestoreStage::BeforeReopen).await;
+    match runtime.open_after_restore().await {
+        Ok(_) => {
+            clear_marker_and_arm(runtime, ctx, guard).await?;
+            for suffix in [".prior", ".prior-wal", ".prior-shm", ".retry-prior", ".retry-wal", ".retry-shm"] {
+                remove_file_best_effort(&append_suffix(db_path, suffix));
+            }
+            Ok(())
+        }
+        Err(open_err) => {
+            rollback_and_reopen(runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, open_err)
+                .await
+        }
+    }
+}
+
+/// `db_path` was never modified: reopen it if it was open before.
+async fn reopen_untouched_before_swap(
+    runtime: &RepositoryRuntime,
+    db_path: &Path,
+    guard: &mut IntakePauseGuard,
+    ctx: &mut RestoreContext,
+) -> RepositoryError {
+    if ctx.was_open && db_path.exists() && runtime.open_after_restore().await.is_ok() {
+        return clear_marker_and_arm(runtime, ctx, guard).await.err().unwrap_or(RepositoryError::Internal);
+    }
+
+    if ctx.was_open {
+        let _ = write_recovery_marker(&ctx.marker_path);
+        RepositoryError::restore_recovery_required()
+    } else if !ctx.had_marker && remove_recovery_marker(&ctx.marker_path, ctx.fail_marker_remove_sync).is_err() {
+        RepositoryError::restore_recovery_required()
+    } else {
+        // An earlier marker (unrecovered restore) must stay.
+        RepositoryError::Internal
+    }
+}
+
+/// Clears the marker after a reopen and arms the resume, or closes on failure.
+async fn clear_marker_and_arm(
+    runtime: &RepositoryRuntime,
+    ctx: &RestoreContext,
+    guard: &mut IntakePauseGuard,
+) -> Result<(), RepositoryError> {
+    if remove_recovery_marker(&ctx.marker_path, ctx.fail_marker_remove_sync).is_err() {
+        let _ = runtime.close_for_restore().await;
+        return Err(RepositoryError::restore_recovery_required());
+    }
+    guard.armed = true;
+    Ok(())
+}
+
+/// After a failed swap, reopens `prior_path`, else a verified safety copy, and
+/// returns `cause_err`; if neither opens, stays closed and paused.
+#[allow(clippy::too_many_arguments)]
+async fn rollback_and_reopen(
+    runtime: &RepositoryRuntime,
+    db_path: &Path,
+    backup_dir: &Path,
+    hooks: &mut RestoreHooks,
+    guard: &mut IntakePauseGuard,
+    ctx: &mut RestoreContext,
+    had_prior: bool,
+    cause_err: RepositoryError,
+) -> Result<(), RepositoryError> {
+    let prior_path = append_suffix(db_path, ".prior");
+    let safety = backup_dir.join("restore-safety.sqlite");
+
+    if let Some(hook) = hooks.before_rollback.take() {
+        hook(&prior_path, &safety);
+    }
+
+    remove_file_best_effort(db_path);
+    let _ = ensure_sidecars_isolated(db_path, false);
+
+    if !ctx.was_open {
+        // Recovery retry: no verified previous state to fall back to.
+        return Err(RepositoryError::restore_recovery_required());
+    }
+
+    // Source 1: the renamed previous database.
+    if had_prior
+        && prior_path.exists()
+        && !db_path.exists()
+        && ensure_sidecars_isolated(db_path, false).is_ok()
+        && fs::rename(&prior_path, db_path).is_ok()
+    {
+        if let Some(result) = try_reopen_rollback(runtime, db_path, ctx, guard, &cause_err).await {
+            return result;
+        }
+    }
+
+    // Source 2: the safety snapshot, verified before the atomic promote.
+    if safety.exists() {
+        let rollback_stage = append_suffix(db_path, ".rollback.tmp");
+        remove_file_best_effort(&rollback_stage);
+        let staged_ok = fs::copy(&safety, &rollback_stage).is_ok()
+            && verify_snapshot(&rollback_stage).is_ok()
+            && sync_file(&rollback_stage).is_ok();
+        if staged_ok
+            && !db_path.exists()
+            && ensure_sidecars_isolated(db_path, false).is_ok()
+            && fs::rename(&rollback_stage, db_path).is_ok()
+        {
+            if let Some(result) = try_reopen_rollback(runtime, db_path, ctx, guard, &cause_err).await {
+                return result;
+            }
+        }
+        remove_file_best_effort(&rollback_stage);
+    }
+
+    Err(RepositoryError::restore_recovery_required())
+}
+
+/// Reopens a promoted rollback source, or removes it again and returns `None`.
+async fn try_reopen_rollback(
+    runtime: &RepositoryRuntime,
+    db_path: &Path,
+    ctx: &RestoreContext,
+    guard: &mut IntakePauseGuard,
+    cause_err: &RepositoryError,
+) -> Option<Result<(), RepositoryError>> {
+    if sync_file(db_path).and(sync_parent_dir(db_path)).is_ok() && runtime.open_after_restore().await.is_ok() {
+        return Some(clear_marker_and_arm(runtime, ctx, guard).await.and(Err(cause_err.clone())));
+    }
+    remove_file_best_effort(db_path);
+    let _ = ensure_sidecars_isolated(db_path, false);
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::handler;
     use crate::db::schema::{CURRENT_SCHEMA_VERSION, PRODUCT_SCHEMA_DDL};
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -604,5 +1002,1191 @@ mod tests {
         assert_eq!(scenarios[1].1, "staffed-capacity-v1");
         assert_eq!(scenarios[1].2, staffed_baseline_json);
         assert_eq!(scenarios[1].3, staffed_patch_json);
+    }
+
+    // ── Restore handle/rollback regression suite (BF-1239c739) ─────────────
+
+    use crate::protocol::commands::{
+        CreateProjectCommand, RenameProjectCommand, ProductCommand, PROTOCOL_VERSION,
+    };
+    use crate::protocol::errors::RESTORE_RECOVERY_REQUIRED_MESSAGE;
+    use pmapp_core::db::runtime::{
+        restore_recovery_marker_path, ViewStateRow,
+    };
+    use pmapp_core::db::workspace::WorkspaceMutation;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    const RESTORE_LIVE_PROJECT: &str = "0198b000-0000-7000-8000-000000000001";
+    const RESTORE_PACKAGE_PROJECT: &str = "0198b000-0000-7000-8000-000000000002";
+    const RESTORE_VALID_WORKSPACE: &str = "0198b000-0000-7000-8000-0000000000a1";
+
+    fn create_project_cmd(command_id: &str, project_id: &str, name: &str) -> ProductCommand {
+        ProductCommand::CreateProject(CreateProjectCommand {
+            type_name: String::new(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            command_id: command_id.to_string(),
+            project_id: project_id.to_string(),
+            base_revision: 0,
+            expected_revision: 1,
+            actor_id: None,
+            name: name.to_string(),
+        })
+    }
+
+    fn rename_project_cmd(command_id: &str, project_id: &str, base_revision: i64, name: &str) -> ProductCommand {
+        ProductCommand::RenameProject(RenameProjectCommand {
+            command_name: String::new(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            command_id: command_id.to_string(),
+            project_id: project_id.to_string(),
+            base_revision,
+            expected_revision: base_revision + 1,
+            actor_id: None,
+            name: name.to_string(),
+        })
+    }
+
+    fn sample_view_state(project_id: &str) -> ViewStateRow {
+        ViewStateRow {
+            project_id: project_id.to_string(),
+            view_id: "outline".to_string(),
+            view_state_revision: 3,
+            collapsed_node_ids: "[\"node-1\"]".to_string(),
+            zoom_root_id: None,
+            scroll_top: 42.0,
+            focused_theme_id: None,
+            date_window_start: None,
+            date_window_end: None,
+            granularity: Some("week".to_string()),
+            pan_x: 0.0,
+            pan_y: 0.0,
+            scale: 1.0,
+            nav_collapsed: false,
+        }
+    }
+
+    /// Seeds a database with the *complete* production schema, i.e. the same
+    /// set `handler::initialize_schema` creates for a live store: the product
+    /// DDL plus the collaboration journal, the recovery journal and the
+    /// local-file tables.
+    ///
+    /// A restore candidate must be byte-for-byte what a live runtime would
+    /// have written. `seeded_db` above only applies `PRODUCT_SCHEMA_DDL`, and
+    /// because `user_version` is already current `open_connection` skips
+    /// `initialize_schema`, so every later write would fail on the missing
+    /// `collaboration_cursor` table (`shared_project_refusal` reads it).
+    fn seeded_runtime_db(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        handler::initialize_schema(&conn).unwrap();
+        conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, name, revision) VALUES('0198a000-0000-7000-8000-000000000002', 'Test', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO nodes(id, project_id, parent_id, title, body_text, position) VALUES('0198a000-0000-7000-8000-000000000003', '0198a000-0000-7000-8000-000000000002', NULL, 'Root', NULL, 4294967296)",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// A project with a seeded node, used as the restore candidate's content.
+    ///
+    /// The candidate is re-identified as `RESTORE_PACKAGE_PROJECT` in an
+    /// FK-safe order: `nodes.project_id` references `projects.id`, and the
+    /// bundled SQLite compiles `DEFAULT_FOREIGN_KEYS=1`, so mutating a
+    /// referenced primary key in place is rejected. Insert the new parent,
+    /// re-point the child, then drop the old parent.
+    fn build_valid_package(dir: &Path) -> PathBuf {
+        build_valid_package_with(dir, "restore-valid.pmapp", RESTORE_PACKAGE_PROJECT, "Restored")
+    }
+
+    fn build_valid_package_with(dir: &Path, filename: &str, project_id: &str, project_name: &str) -> PathBuf {
+        let source = dir.join(format!("{filename}.source.sqlite"));
+        seeded_runtime_db(&source);
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute(
+                "INSERT INTO projects(id, name, revision) VALUES(?1, ?2, 1)",
+                [project_id, project_name],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE nodes SET project_id = ?1 WHERE project_id = '0198a000-0000-7000-8000-000000000002'",
+                [project_id],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM projects WHERE name = 'Test'", []).unwrap();
+        }
+        let snapshot = dir.join(format!("{filename}.snapshot.sqlite"));
+        snapshot_to(&source, &snapshot).unwrap();
+        let package = dir.join(filename);
+        package_pmapp(&snapshot, &package, project_id, CURRENT_SCHEMA_VERSION).unwrap();
+        package
+    }
+
+    /// A structurally valid package whose database claims a future schema
+    /// version, so `open_after_restore()` deterministically rejects it.
+    fn build_future_schema_package(dir: &Path) -> PathBuf {
+        let source = dir.join("future-source.sqlite");
+        seeded_runtime_db(&source);
+        {
+            // The snapshot engine rejects a future version, so build the
+            // package bytes directly from a verified snapshot of a valid
+            // database, then bump the embedded file's user_version.
+            let conn = Connection::open(&source).unwrap();
+            conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 10).unwrap();
+        }
+        let snapshot = dir.join("future-snapshot.sqlite");
+        fs::copy(&source, &snapshot).unwrap();
+        let package = dir.join("restore-future.pmapp");
+        let content_sha256 = sha256_file(&snapshot).unwrap();
+        let manifest = PmappManifest {
+            format_version: PMAPP_PACKAGE_FORMAT_VERSION,
+            project_id: "0198b000-0000-7000-8000-000000000003".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION + 10,
+            content_sha256,
+            exported_at: "2026-12-13T00:00:00Z".to_string(),
+        };
+        let out = fs::File::create(&package).unwrap();
+        let mut writer = zip::ZipWriter::new(out);
+        let options = SimpleFileOptions::default();
+        writer.start_file("manifest.json", options).unwrap();
+        writer.write_all(serde_json::to_vec(&manifest).unwrap().as_slice()).unwrap();
+        writer.start_file("repository.sqlite", options).unwrap();
+        writer.write_all(&fs::read(&snapshot).unwrap()).unwrap();
+        writer.finish().unwrap();
+        package
+    }
+
+    fn marker_of(db_path: &Path) -> PathBuf {
+        restore_recovery_marker_path(db_path)
+    }
+
+    /// Opens a live runtime, creates one project, and returns it with the
+    /// backup directory it uses.
+    async fn live_runtime(tag: &str) -> (PathBuf, PathBuf, PathBuf, RepositoryRuntime) {
+        let dir = temp_dir(tag);
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        runtime.open().await.unwrap();
+        runtime
+            .apply(create_project_cmd(
+                "0198b000-0000-7000-8000-0000000000c1",
+                RESTORE_LIVE_PROJECT,
+                "Live",
+            ))
+            .await
+            .unwrap();
+        (dir, db_path, backup_dir, runtime)
+    }
+
+    fn project_names(rows: &[pmapp_core::db::runtime::ProjectRow]) -> Vec<String> {
+        rows.iter().map(|r| r.name.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_closes_live_runtime_swaps_and_resumes_intake() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-swap").await;
+        let package = build_valid_package(&dir);
+
+        restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap();
+
+        assert!(runtime.is_open(), "the runtime must reopen on the restored file");
+        assert!(!runtime.is_intake_paused(), "intake must resume after a successful restore");
+        assert!(!marker_of(&db_path).exists(), "the recovery marker must be removed");
+
+        let rows = runtime.query_projects().await.unwrap();
+        assert_eq!(project_names(&rows), vec!["Restored".to_string()]);
+
+        // Writes are accepted again on the restored database.
+        let applied = runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000d1",
+                RESTORE_PACKAGE_PROJECT,
+                1,
+                "Renamed after restore",
+            ))
+            .await;
+        assert!(applied.is_ok(), "the restored database must accept writes: {applied:?}");
+        let rows = runtime.query_projects().await.unwrap();
+        assert_eq!(project_names(&rows), vec!["Renamed after restore".to_string()]);
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_resumes_intake_on_early_package_error() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-early-error").await;
+
+        let missing = dir.join("does-not-exist.pmapp");
+        let err = restore_from_candidate(&runtime, &missing, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::InvalidRequest);
+
+        let corrupt = dir.join("corrupt.pmapp");
+        fs::write(&corrupt, b"not a zip at all").unwrap();
+        let err = restore_from_candidate(&runtime, &corrupt, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::InvalidRequest);
+
+        assert!(runtime.is_open(), "a pre-close failure must leave the runtime open");
+        assert!(!runtime.is_intake_paused(), "intake must resume on every exit path");
+        assert!(!marker_of(&db_path).exists());
+
+        // Original data is still readable and writable.
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000d2",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Still live",
+            ))
+            .await
+            .is_ok());
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_preserves_wal_frames_when_checkpoint_is_busy() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-busy-wal").await;
+        let package = build_valid_package(&dir);
+
+        // Pin the WAL with an open read transaction on a second connection so a
+        // TRUNCATE checkpoint reports busy.
+        let reader = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        reader.execute_batch("BEGIN; SELECT COUNT(1) FROM projects;").unwrap();
+
+        runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000d3",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Committed into WAL",
+            ))
+            .await
+            .unwrap();
+
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(runtime.is_open(), "a busy checkpoint keeps the handle open");
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Committed into WAL".to_string()],
+            "the committed WAL write must not be discarded"
+        );
+
+        drop(reader);
+        runtime.close().await.unwrap();
+
+        // The frames survive a fresh open of the same file.
+        let restarted = RepositoryRuntime::new(db_path.clone());
+        restarted.open().await.unwrap();
+        assert_eq!(
+            project_names(&restarted.query_projects().await.unwrap()),
+            vec!["Committed into WAL".to_string()]
+        );
+        restarted.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_rolls_back_and_resumes_when_candidate_open_fails() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-rollback").await;
+        let package = build_future_schema_package(&dir);
+
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::IntegrityFailed);
+        assert!(runtime.is_open(), "rollback must reopen the previous database");
+        assert!(!runtime.is_intake_paused(), "intake must resume after a recovered rollback");
+        assert!(!marker_of(&db_path).exists(), "a recovered rollback removes the marker");
+
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000d4",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Live again",
+            ))
+            .await
+            .is_ok());
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_falls_back_to_safety_copy_when_prior_reopen_fails() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-safety-fallback").await;
+        let package = build_future_schema_package(&dir);
+
+        let mut hooks = RestoreHooks::default();
+        hooks.before_rollback = Some(Box::new(|prior: &Path, _safety: &Path| {
+            // The renamed prior file is unrecoverable; the verified safety copy
+            // is the only remaining source, so it must be staged and verified.
+            let _ = fs::remove_file(prior);
+            fs::write(prior, b"corrupt prior").unwrap();
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::IntegrityFailed);
+        assert!(runtime.is_open(), "the staged safety copy must be promoted and reopened");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert!(!append_suffix(&db_path, ".rollback.tmp").exists(), "no staged rollback leftovers");
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000d5",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Recovered via safety",
+            ))
+            .await
+            .is_ok());
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_blocks_pause_bypass_writes_and_preserves_accepted_writes_on_safety_rollback() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-accepted-writes").await;
+
+        runtime
+            .mutate_workspace(WorkspaceMutation::Create {
+                workspace_id: RESTORE_VALID_WORKSPACE.to_string(),
+                name: "Accepted workspace".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .upsert_view_state(
+                RESTORE_LIVE_PROJECT.to_string(),
+                "outline".to_string(),
+                sample_view_state(RESTORE_LIVE_PROJECT),
+            )
+            .await
+            .unwrap();
+
+        let package = build_future_schema_package(&dir);
+        let blocked = Arc::new(AtomicBool::new(false));
+        let blocked_in_hook = blocked.clone();
+        let hook_runtime = runtime.clone();
+
+        let mut hooks = RestoreHooks::default();
+        hooks.on_stage = Some(Box::new(move |stage| {
+            if stage != RestoreStage::AfterSnapshot {
+                return None;
+            }
+            let runtime = hook_runtime.clone();
+            let blocked = blocked_in_hook.clone();
+            Some(Box::pin(async move {
+                // Runs inside the restore transaction, between the verified
+                // safety snapshot and the close. These writes must be refused so
+                // nothing can slip in after the snapshot and vanish on rollback.
+                let workspace_result = runtime
+                    .mutate_workspace(WorkspaceMutation::Create {
+                        workspace_id: "0198b000-0000-7000-8000-0000000000a2".to_string(),
+                        name: "Must be blocked".to_string(),
+                    })
+                    .await;
+                let view_result = runtime
+                    .upsert_view_state(
+                        RESTORE_LIVE_PROJECT.to_string(),
+                        "outline".to_string(),
+                        sample_view_state(RESTORE_LIVE_PROJECT),
+                    )
+                    .await;
+                // `WorkspaceMutationResult` has no `PartialEq`, so match the
+                // error variant instead of comparing whole `Result`s.
+                if matches!(workspace_result, Err(RepositoryError::ShuttingDown))
+                    && matches!(view_result, Err(RepositoryError::ShuttingDown))
+                {
+                    blocked.store(true, Ordering::SeqCst);
+                }
+            }) as StageWork)
+        }));
+        hooks.before_rollback = Some(Box::new(|prior: &Path, _safety: &Path| {
+            let _ = fs::remove_file(prior);
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::IntegrityFailed);
+        assert!(blocked.load(Ordering::SeqCst), "paused writes must be rejected");
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+
+        // Both accepted writes survive the safety-copy rollback.
+        let registry = runtime.query_workspace_registry().await.unwrap();
+        assert!(
+            registry.workspaces.iter().any(|w| w.name == "Accepted workspace"),
+            "the workspace write accepted before the restore must survive rollback"
+        );
+        let view = runtime
+            .query_view_state(RESTORE_LIVE_PROJECT.to_string(), "outline".to_string())
+            .await
+            .unwrap()
+            .expect("the view state written before the restore must survive rollback");
+        assert_eq!(view.collapsed_node_ids, "[\"node-1\"]");
+        assert_eq!(view.scroll_top, 42.0);
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Drives a restore to the recoverable closed-and-paused state by removing
+    /// both rollback sources, starting from a live runtime.
+    async fn drive_into_unrecoverable_state(
+        tag: &str,
+    ) -> (PathBuf, PathBuf, PathBuf, RepositoryRuntime) {
+        let (dir, db_path, backup_dir, runtime) = live_runtime(tag).await;
+        let package = build_future_schema_package(&dir);
+
+        let mut hooks = RestoreHooks::default();
+        hooks.before_rollback = Some(Box::new(|prior: &Path, safety: &Path| {
+            let _ = fs::remove_file(prior);
+            let _ = fs::remove_file(safety);
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        (dir, db_path, backup_dir, runtime)
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_stays_closed_and_paused_and_blocks_restart_empty_db_when_rollback_cannot_recover() {
+        // (a) both rollback sources removed: db_path is gone entirely.
+        let (dir, db_path, _backup_dir, runtime) = drive_into_unrecoverable_state("restore-unrecoverable-a").await;
+
+        assert!(!runtime.is_open(), "an unrecoverable restore must stay closed");
+        assert!(runtime.is_intake_paused(), "an unrecoverable restore must stay paused");
+        assert!(!db_path.exists());
+        assert!(!append_suffix(&db_path, ".rollback.tmp").exists());
+        assert!(marker_of(&db_path).exists(), "the recovery marker must stay on disk");
+        assert_eq!(
+            runtime
+                .apply(rename_project_cmd(
+                    "0198b000-0000-7000-8000-0000000000e1",
+                    RESTORE_LIVE_PROJECT,
+                    1,
+                    "Refused",
+                ))
+                .await
+                .unwrap_err(),
+            RepositoryError::ShuttingDown
+        );
+        assert_eq!(
+            runtime.query_projects().await.unwrap_err(),
+            RepositoryError::StorageNotReady
+        );
+
+        // A restart must refuse to create or open an empty database.
+        let restarted = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(
+            restarted.open().await.unwrap_err(),
+            RepositoryError::restore_recovery_required()
+        );
+        assert!(!db_path.exists(), "a restart must not create an empty database");
+        assert!(!restarted.is_open());
+        assert!(restarted.is_intake_paused());
+        let _ = fs::remove_dir_all(&dir);
+
+        // (b) prior removed and safety truncated: the staged copy must never be
+        // promoted, so the runtime also ends closed and paused.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-unrecoverable-b").await;
+        let package = build_future_schema_package(&dir);
+        let mut hooks = RestoreHooks::default();
+        hooks.before_rollback = Some(Box::new(|prior: &Path, safety: &Path| {
+            let _ = fs::remove_file(prior);
+            let _ = fs::write(safety, b"truncated");
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        assert!(!db_path.exists(), "a truncated safety copy must never be promoted");
+        assert!(!append_suffix(&db_path, ".rollback.tmp").exists());
+        assert!(marker_of(&db_path).exists());
+        assert_eq!(
+            runtime.query_projects().await.unwrap_err(),
+            RepositoryError::StorageNotReady
+        );
+
+        let restarted = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(
+            restarted.open().await.unwrap_err(),
+            RepositoryError::restore_recovery_required()
+        );
+        assert!(!db_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_recovers_on_retry_from_closed_and_paused_state() {
+        let (dir, db_path, backup_dir, runtime) = drive_into_unrecoverable_state("restore-retry").await;
+
+        // Leave a corrupt file where the database belongs, as a half-replaced
+        // restore would.
+        fs::write(&db_path, b"corrupt leftover").unwrap();
+
+        // An early-failing retry keeps the closed-and-paused state and the marker.
+        let missing = dir.join("missing-retry.pmapp");
+        let err = restore_from_candidate(&runtime, &missing, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::InvalidRequest);
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        assert!(marker_of(&db_path).exists());
+
+        // A pre-swap failure on retry keeps the marker and restores a stale,
+        // non-empty WAL that was stashed aside.
+        let package = build_valid_package(&dir);
+        let wal = append_suffix(&db_path, "-wal");
+        let prior = append_suffix(&db_path, ".retry-prior");
+        fs::write(&wal, b"stale-wal-bytes").unwrap();
+        let _ = fs::remove_file(&prior);
+        fs::create_dir_all(&prior).unwrap();
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        assert!(marker_of(&db_path).exists(), "an existing recovery marker must stay");
+        assert_eq!(fs::read(&wal).unwrap(), b"stale-wal-bytes".to_vec());
+        fs::remove_dir_all(&prior).unwrap();
+
+        // A valid package still recovers even with a corrupt file in the way.
+        restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open(), "a successful retry must open the restored database");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        for suffix in [".prior", ".prior-wal", ".prior-shm", ".retry-prior", ".retry-wal", ".retry-shm"] {
+            assert!(!append_suffix(&db_path, suffix).exists(), "{suffix} must be cleaned up");
+        }
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Restored".to_string()]
+        );
+
+        runtime.close().await.unwrap();
+
+        // A fresh runtime opens the restored file cleanly.
+        let restarted = RepositoryRuntime::new(db_path.clone());
+        restarted.open().await.unwrap();
+        assert!(!restarted.is_intake_paused());
+        assert_eq!(
+            project_names(&restarted.query_projects().await.unwrap()),
+            vec!["Restored".to_string()]
+        );
+        assert!(restarted
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000f7",
+                RESTORE_PACKAGE_PROJECT,
+                1,
+                "Restored and written",
+            ))
+            .await
+            .is_ok());
+        restarted.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_recreates_marker_when_remove_sync_fails() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-marker-sync-fail").await;
+        let package = build_valid_package(&dir);
+        let hooks = RestoreHooks { fail_marker_remove_sync: true, ..Default::default() };
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        assert!(marker_of(&db_path).exists(), "the unlinked marker must be recreated");
+        assert_eq!(fs::read(marker_of(&db_path)).unwrap(), b"restore-pending".to_vec());
+
+        // A restart must still refuse to open the database.
+        let restarted = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(
+            restarted.open().await.unwrap_err(),
+            RepositoryError::restore_recovery_required()
+        );
+        assert!(!restarted.is_open());
+        assert!(restarted.is_intake_paused());
+
+        // A normal retry recovers cleanly.
+        restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Restored".to_string()]
+        );
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_marked_retry_preserves_prior_recovery_artifacts_on_failure() {
+        let dir = temp_dir("restore-marked-retry-artifacts");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+
+        // An interrupted earlier restore: candidate promoted, original at .prior.
+        seeded_runtime_db(&db_path);
+        fs::write(append_suffix(&db_path, "-wal"), b"interrupted-wal").unwrap();
+        fs::write(append_suffix(&db_path, "-shm"), b"interrupted-shm").unwrap();
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        let safety = backup_dir.join("restore-safety.sqlite");
+        let artifacts: [(PathBuf, &[u8]); 4] = [
+            (append_suffix(&db_path, ".prior"), &b"original-prior-db"[..]),
+            (append_suffix(&db_path, ".prior-wal"), &b"original-prior-wal"[..]),
+            (append_suffix(&db_path, ".prior-shm"), &b"original-prior-shm"[..]),
+            (safety, &b"original-safety-snapshot"[..]),
+        ];
+        for (path, bytes) in &artifacts {
+            fs::write(path, bytes).unwrap();
+        }
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+
+        let err = restore_from_candidate(&runtime, &build_future_schema_package(&dir), &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        assert!(marker_of(&db_path).exists());
+        for (path, bytes) in &artifacts {
+            assert_eq!(fs::read(path).unwrap(), bytes.to_vec(), "{} must survive a failed retry", path.display());
+        }
+
+        restore_from_candidate(&runtime, &build_valid_package(&dir), &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        for suffix in [".prior", ".prior-wal", ".prior-shm", ".retry-prior", ".retry-wal", ".retry-shm"] {
+            assert!(!append_suffix(&db_path, suffix).exists(), "{suffix} must be cleaned up");
+        }
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Restored".to_string()]
+        );
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000fa",
+                RESTORE_PACKAGE_PROJECT,
+                1,
+                "Written after retry",
+            ))
+            .await
+            .is_ok());
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Waits until the restore task is parked on one of the given stages.
+    fn park_on(stage: RestoreStage, reached: Arc<Notify>, release: Arc<Notify>) -> RestoreHooks {
+        let mut hooks = RestoreHooks::default();
+        hooks.on_stage = Some(Box::new(move |current| {
+            if current != stage {
+                return None;
+            }
+            let reached = reached.clone();
+            let release = release.clone();
+            Some(Box::pin(async move {
+                reached.notify_waiters();
+                release.notified().await;
+            }) as StageWork)
+        }));
+        hooks
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_serializes_overlapping_restores() {
+        const SECOND_PROJECT: &str = "0198b000-0000-7000-8000-0000000000f1";
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-overlap").await;
+        let first_package =
+            build_valid_package_with(&dir, "restore-first.pmapp", RESTORE_PACKAGE_PROJECT, "Restored First");
+        let second_package = build_valid_package_with(&dir, "restore-second.pmapp", SECOND_PROJECT, "Restored Second");
+
+        // Restore 1 parks at AfterClose while holding the restore permit.
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let first_hooks = park_on(RestoreStage::AfterClose, reached.clone(), release.clone());
+        let reached_fut = reached.notified();
+        tokio::pin!(reached_fut);
+        reached_fut.as_mut().enable();
+
+        let first_runtime = runtime.clone();
+        let first_db = db_path.clone();
+        let first_backup = backup_dir.clone();
+        let first = tokio::spawn(async move {
+            restore_from_candidate_with_hooks(&first_runtime, &first_package, &first_db, &first_backup, first_hooks)
+                .await
+        });
+        reached_fut.await;
+
+        // Restore 2 records whether it ever entered the transaction.
+        let second_entered = Arc::new(AtomicBool::new(false));
+        let mut second_hooks = RestoreHooks::default();
+        let entered = second_entered.clone();
+        second_hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage == RestoreStage::BeforePause {
+                entered.store(true, Ordering::SeqCst);
+            }
+            None
+        }));
+        let second = restore_from_candidate_with_hooks(&runtime, &second_package, &db_path, &backup_dir, second_hooks);
+        tokio::pin!(second);
+
+        // Poll Restore 2 deterministically: it must stay pending at the lock.
+        for _ in 0..16 {
+            tokio::select! {
+                biased;
+                res = &mut second => panic!("second restore must wait for the first: {res:?}"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
+        assert!(
+            !second_entered.load(Ordering::SeqCst),
+            "the second restore must not enter BeforePause while the first holds the permit"
+        );
+
+        release.notify_waiters();
+        first.await.unwrap().unwrap();
+        second.await.unwrap();
+        assert!(second_entered.load(Ordering::SeqCst));
+
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Restored Second".to_string()]
+        );
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000e2",
+                SECOND_PROJECT,
+                1,
+                "After overlapping restores",
+            ))
+            .await
+            .is_ok());
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_preserves_pinned_wal_across_ordinary_close_on_pre_swap_failure() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-pinned-closed-wal").await;
+        let package = build_valid_package(&dir);
+        let reader = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        reader.execute_batch("BEGIN; SELECT COUNT(1) FROM projects;").unwrap();
+        runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000f8",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Committed before close",
+            ))
+            .await
+            .unwrap();
+        // Ordinary close discards the busy checkpoint, leaving committed frames in the WAL.
+        runtime.close().await.unwrap();
+        assert!(!runtime.is_open());
+        let wal = append_suffix(&db_path, "-wal");
+        assert!(fs::metadata(&wal).unwrap().len() > 0);
+        let prior = append_suffix(&db_path, ".prior");
+        fs::create_dir_all(&prior).unwrap();
+
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!runtime.is_open());
+        assert!(!marker_of(&db_path).exists());
+        assert!(fs::metadata(&wal).unwrap().len() > 0, "a non-empty WAL must never be deleted");
+
+        drop(reader);
+        fs::remove_dir_all(&prior).unwrap();
+        runtime.open().await.unwrap();
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Committed before close".to_string()]
+        );
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    type CloseObservation = Arc<std::sync::Mutex<Option<(Result<(), RepositoryError>, bool)>>>;
+
+    fn close_at_before_resume(runtime: &RepositoryRuntime, seen: CloseObservation) -> RestoreHooks {
+        let runtime = runtime.clone();
+        let mut hooks = RestoreHooks::default();
+        hooks.on_stage = Some(Box::new(move |stage| {
+            if stage != RestoreStage::BeforeResume {
+                return None;
+            }
+            let (runtime, seen) = (runtime.clone(), seen.clone());
+            Some(Box::pin(async move {
+                let result = runtime.close().await;
+                *seen.lock().unwrap() = Some((result, runtime.is_open()));
+            }) as StageWork)
+        }));
+        hooks
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_blocks_ordinary_close_before_resume() {
+        // Case 1: successful restore.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-close-before-resume").await;
+        let package = build_valid_package(&dir);
+        let seen: CloseObservation = Arc::default();
+        let hooks = close_at_before_resume(&runtime, seen.clone());
+        restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().take(), Some((Err(RepositoryError::ShuttingDown), true)));
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Restored".to_string()]);
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000f9",
+                RESTORE_PACKAGE_PROJECT,
+                1,
+                "Restored and written",
+            ))
+            .await
+            .is_ok());
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        // Case 2: recovered rollback.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-close-before-resume-rb").await;
+        let package = build_future_schema_package(&dir);
+        let hooks = close_at_before_resume(&runtime, seen.clone());
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::IntegrityFailed);
+        assert_eq!(seen.lock().unwrap().take(), Some((Err(RepositoryError::ShuttingDown), true)));
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000fa",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Live again",
+            ))
+            .await
+            .is_ok());
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_clears_marker_when_pre_swap_prior_removal_fails() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-dir").await;
+        let package = build_valid_package(&dir);
+        // A directory at `<db>.prior` makes the pre-swap removal fail after the
+        // marker has already been written.
+        fs::create_dir_all(append_suffix(&db_path, ".prior")).unwrap();
+
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists(), "a recovered pre-swap failure must clear the marker");
+
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Live".to_string()]
+        );
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000f2",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Live after failed restore",
+            ))
+            .await
+            .is_ok());
+
+        runtime.close().await.unwrap();
+        let restarted = RepositoryRuntime::new(db_path.clone());
+        restarted.open().await.unwrap();
+        assert_eq!(
+            project_names(&restarted.query_projects().await.unwrap()),
+            vec!["Live after failed restore".to_string()]
+        );
+        restarted.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_blocks_ordinary_open_and_resume_during_restore() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-block-open").await;
+        let package = build_valid_package(&dir);
+
+        type Observed = (RestoreStage, Result<(), RepositoryError>, Result<(), RepositoryError>, bool, bool);
+        let observed: Arc<std::sync::Mutex<Vec<Observed>>> = Arc::default();
+        let write_err: Arc<std::sync::Mutex<Option<RepositoryError>>> = Arc::default();
+        let mut hooks = RestoreHooks::default();
+        let (hook_runtime, hook_observed, hook_write) = (runtime.clone(), observed.clone(), write_err.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::AfterSnapshot && stage != RestoreStage::AfterClose {
+                return None;
+            }
+            let (rt, obs, wr) = (hook_runtime.clone(), hook_observed.clone(), hook_write.clone());
+            Some(Box::pin(async move {
+                let resumed = rt.resume_intake().await;
+                let opened = rt.open().await.map(|_| ());
+                if stage == RestoreStage::AfterSnapshot {
+                    let applied = rt
+                        .apply(rename_project_cmd(
+                            "0198b000-0000-7000-8000-0000000000f3",
+                            RESTORE_LIVE_PROJECT,
+                            1,
+                            "Sneaky write",
+                        ))
+                        .await;
+                    *wr.lock().unwrap() = applied.err();
+                }
+                obs.lock().unwrap().push((stage, resumed, opened, rt.is_open(), rt.is_intake_paused()));
+            }) as StageWork)
+        }));
+
+        restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap();
+
+        let observed = observed.lock().unwrap().clone();
+        assert_eq!(
+            observed,
+            vec![
+                (
+                    RestoreStage::AfterSnapshot,
+                    Err(RepositoryError::ShuttingDown),
+                    Err(RepositoryError::ShuttingDown),
+                    true,
+                    true
+                ),
+                (
+                    RestoreStage::AfterClose,
+                    Err(RepositoryError::ShuttingDown),
+                    Err(RepositoryError::ShuttingDown),
+                    false,
+                    true
+                ),
+            ]
+        );
+        assert_eq!(*write_err.lock().unwrap(), Some(RepositoryError::ShuttingDown));
+
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Restored".to_string()]
+        );
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_stays_closed_and_paused_on_panic_after_close() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-panic-close").await;
+        let package = build_valid_package(&dir);
+
+        let mut hooks = RestoreHooks::default();
+        hooks.on_stage = Some(Box::new(|stage: RestoreStage| -> Option<StageWork> {
+            if stage == RestoreStage::AfterClose {
+                panic!("injected panic at AfterClose");
+            }
+            None
+        }));
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+
+        // The panic cleanup holds the permit until finish_restore completes.
+        drop(runtime.lock_restore().await);
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        assert_eq!(
+            runtime
+                .apply(rename_project_cmd(
+                    "0198b000-0000-7000-8000-0000000000f4",
+                    RESTORE_LIVE_PROJECT,
+                    1,
+                    "Blocked",
+                ))
+                .await
+                .unwrap_err(),
+            RepositoryError::ShuttingDown
+        );
+        assert_eq!(runtime.query_projects().await.unwrap_err(), RepositoryError::StorageNotReady);
+
+        // A subsequent restore recovers cleanly.
+        restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Restored".to_string()]
+        );
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Cancels the caller at `stage`, then proves the detached transaction still
+    /// finishes recovery, reopen, and resume before releasing the restore lock.
+    async fn assert_cancellation_at_stage(tag: &str, stage: RestoreStage, future_schema: bool) {
+        let (dir, db_path, backup_dir, runtime) = live_runtime(tag).await;
+        let package = if future_schema {
+            build_future_schema_package(&dir)
+        } else {
+            build_valid_package(&dir)
+        };
+
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let hooks = park_on(stage, reached.clone(), release.clone());
+
+        let caller_runtime = runtime.clone();
+        let caller_package = package.clone();
+        let caller_db = db_path.clone();
+        let caller_backup = backup_dir.clone();
+        let caller = Box::pin(tokio::spawn(async move {
+            restore_from_candidate_with_hooks(&caller_runtime, &caller_package, &caller_db, &caller_backup, hooks)
+                .await
+        }));
+
+        reached.notified().await;
+        // Drop the caller's future: the owned transaction must survive this.
+        caller.abort();
+        let _ = caller.await;
+        release.notify_waiters();
+
+        // The lock is released only after the transaction finished its work.
+        let _permit = tokio::time::timeout(Duration::from_secs(10), runtime.lock_restore())
+            .await
+            .expect("the restore lock must be released once recovery and resume finish");
+
+        assert!(runtime.is_open(), "cancellation at {stage:?} must still reopen the runtime");
+        assert!(!runtime.is_intake_paused(), "cancellation at {stage:?} must still resume intake");
+        assert!(!marker_of(&db_path).exists(), "cancellation at {stage:?} must remove the marker");
+
+        let names = project_names(&runtime.query_projects().await.unwrap());
+        let expected = if future_schema {
+            vec!["Live".to_string()]
+        } else {
+            vec!["Restored".to_string()]
+        };
+        assert_eq!(names, expected, "unexpected database state after cancelling at {stage:?}");
+
+        let project = if future_schema {
+            RESTORE_LIVE_PROJECT
+        } else {
+            RESTORE_PACKAGE_PROJECT
+        };
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000e3",
+                project,
+                1,
+                "Writable after cancellation",
+            ))
+            .await
+            .is_ok());
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_completes_recovery_and_resume_when_caller_cancels() {
+        for stage in [
+            RestoreStage::BeforePause,
+            RestoreStage::AfterPause,
+            RestoreStage::AfterClose,
+            RestoreStage::BeforeReopen,
+            RestoreStage::BeforeResume,
+        ] {
+            assert_cancellation_at_stage("restore-cancel-success", stage, false).await;
+        }
+
+        // The rollback path must also finish after the caller is gone.
+        for stage in [RestoreStage::AfterClose, RestoreStage::BeforeResume] {
+            assert_cancellation_at_stage("restore-cancel-rollback", stage, true).await;
+        }
+    }
+
+    #[test]
+    fn restore_recovery_required_message_is_sanitized_and_actionable() {
+        assert!(!RESTORE_RECOVERY_REQUIRED_MESSAGE.is_empty());
+        assert!(RESTORE_RECOVERY_REQUIRED_MESSAGE.contains("restart the app"));
+        assert!(!RESTORE_RECOVERY_REQUIRED_MESSAGE.contains('/'));
+        assert!(!RESTORE_RECOVERY_REQUIRED_MESSAGE.contains(".sqlite"));
     }
 }
