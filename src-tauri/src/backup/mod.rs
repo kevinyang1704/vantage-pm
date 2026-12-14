@@ -12,14 +12,15 @@
 //! - `restore_from_candidate` preserves the active store until verification
 //!   completes and swaps transactionally with a safety copy.
 
-use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use zip::write::SimpleFileOptions;
 
-use pmapp_core::db::schema::PMAPP_APPLICATION_ID;
+use pmapp_core::db::runtime::verify_candidate_database;
+use pmapp_core::db::schema::CURRENT_SCHEMA_VERSION;
 
 use crate::db::runtime::RepositoryRuntime;
 use crate::protocol::errors::RepositoryError;
@@ -27,6 +28,7 @@ use crate::protocol::errors::RepositoryError;
 pub const PMAPP_PACKAGE_MAGIC: &[u8; 4] = b"PMAP";
 pub const PMAPP_PACKAGE_FORMAT_VERSION: u32 = 1;
 pub const MAX_CANDIDATE_SIZE_BYTES: u64 = 64 * 1024 * 1024; // 64 MB
+static INSPECTION_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub const ROTATED_BACKUP_COUNT: usize = 3;
 
 // ── Snapshot generation (E9-AR5) ───────────────────────────────────────────
@@ -135,61 +137,105 @@ pub fn package_pmapp(
 /// supported schema version, and digest — all before any staging.
 /// Returns the manifest project id on success.
 pub fn validate_candidate(package_path: &Path) -> Result<String, RepositoryError> {
+    Ok(inspect_candidate(package_path)?.project_id)
+}
+
+/// Read-only, fully verified description of a `.pmapp` archive (`inspect_pmapp`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PmappInspection {
+    pub format_version: u32, pub project_id: String, pub project_count: u64, pub schema_version: i64,
+    pub current_schema_version: i64, pub exported_at: String, pub content_sha256: String,
+    pub confirmation_digest: String, pub integrity_verified: bool,
+}
+
+const CONFIRMATION_DIGEST_PREFIX: &[u8] = b"pmapp-confirm-v1\0";
+/// Binds the validated manifest (whose `content_sha256` matches the payload) to the approval.
+fn compute_confirmation_digest(manifest: &PmappManifest) -> Result<String, RepositoryError> {
+    let canonical = serde_json::to_vec(manifest).map_err(|_| RepositoryError::Internal)?;
+    Ok(hex::encode(Sha256::new().chain_update(CONFIRMATION_DIGEST_PREFIX).chain_update(&canonical).finalize()))
+}
+/// Exact lowercase hex SHA-256.
+pub fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
+/// Exclusively created inspection directory; `Drop` removes it with every sidecar.
+struct InspectionTempDir(PathBuf);
+impl Drop for InspectionTempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+/// Atomic `create_dir`: an occupied name is skipped, never truncated or removed.
+fn create_exclusive_inspection_dir(base_dir: &Path, counter: &AtomicU64) -> Result<InspectionTempDir, RepositoryError> {
+    for _ in 0..1024 {
+        let seq = counter.fetch_add(1, Ordering::Relaxed);
+        let path = base_dir.join(format!("pmapp-inspect-{}-{seq}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(InspectionTempDir(path)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(RepositoryError::Internal),
+        }
+    }
+    Err(RepositoryError::Internal)
+}
+struct VerifiedCandidate { inspection: PmappInspection, snapshot_bytes: Vec<u8> }
+fn read_entry_capped(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Result<Vec<u8>, RepositoryError> {
+    let mut bytes = Vec::new();
+    let entry = archive.by_name(name).map_err(|_| RepositoryError::InvalidRequest)?;
+    entry.take(MAX_CANDIDATE_SIZE_BYTES + 1).read_to_end(&mut bytes).map_err(|_| RepositoryError::InvalidRequest)?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_CANDIDATE_SIZE_BYTES { Err(RepositoryError::InvalidRequest) } else { Ok(bytes) }
+}
+fn inspect_candidate_bytes_in(package_path: &Path, base_dir: &Path, counter: &AtomicU64) -> Result<VerifiedCandidate, RepositoryError> {
     let file = fs::File::open(package_path).map_err(|_| RepositoryError::InvalidRequest)?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     if size == 0 || size > MAX_CANDIDATE_SIZE_BYTES {
         return Err(RepositoryError::InvalidRequest);
     }
 
-    // Zip magic (PK\x03\x04) + PMApp header check.
     let mut archive = zip::ZipArchive::new(file).map_err(|_| RepositoryError::InvalidRequest)?;
-    let mut manifest_bytes = Vec::new();
-    archive
-        .by_name("manifest.json")
-        .map_err(|_| RepositoryError::InvalidRequest)?
-        .read_to_end(&mut manifest_bytes)
-        .map_err(|_| RepositoryError::InvalidRequest)?;
+    let manifest_bytes = read_entry_capped(&mut archive, "manifest.json")?;
     let manifest: PmappManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| RepositoryError::InvalidRequest)?;
-
-    if manifest.format_version > PMAPP_PACKAGE_FORMAT_VERSION {
+    // The manifest must describe a real export: a known format version, a
+    // non-blank project id, an RFC 3339 timestamp (matching `package_pmapp`'s
+    // `chrono::Utc::now().to_rfc3339()`), and an exact lowercase SHA-256.
+    if manifest.format_version == 0
+        || manifest.format_version > PMAPP_PACKAGE_FORMAT_VERSION
+        || manifest.project_id.trim().is_empty()
+        || chrono::DateTime::parse_from_rfc3339(&manifest.exported_at).is_err()
+        || !is_valid_sha256_hex(&manifest.content_sha256)
+    {
         return Err(RepositoryError::InvalidRequest);
     }
-
-    // Snapshot identity checks on the embedded sqlite.
-    let mut snapshot_bytes = Vec::new();
-    archive
-        .by_name("repository.sqlite")
-        .map_err(|_| RepositoryError::InvalidRequest)?
-        .read_to_end(&mut snapshot_bytes)
-        .map_err(|_| RepositoryError::InvalidRequest)?;
-
-    // Content digest.
-    let mut hasher = Sha256::new();
-    hasher.update(&snapshot_bytes);
-    let actual = hex::encode(hasher.finalize());
-    if actual != manifest.content_sha256 {
-        return Err(RepositoryError::InvalidRequest);
-    }
-
-    // application_id / schema version.
-    let tmp = std::env::temp_dir().join(format!("pmapp-candidate-{}.sqlite", chrono::Utc::now().timestamp_millis()));
-    fs::write(&tmp, &snapshot_bytes).map_err(|_| RepositoryError::Internal)?;
-    let result = (|| -> Result<(), RepositoryError> {
-        let cand = Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_| RepositoryError::IntegrityFailed)?;
-        let app_id: i64 = cand.query_row("PRAGMA application_id", [], |r| r.get(0))
-            .map_err(|_| RepositoryError::IntegrityFailed)?;
-        if app_id != PMAPP_APPLICATION_ID {
-            return Err(RepositoryError::InvalidRequest);
-        }
-        Ok(())
-    })();
-    let _ = fs::remove_file(&tmp);
-    result?;
-
-    Ok(manifest.project_id)
+    if manifest.schema_version <= 0 || manifest.schema_version > CURRENT_SCHEMA_VERSION { return Err(RepositoryError::IntegrityFailed); }
+    let snapshot_bytes = read_entry_capped(&mut archive, "repository.sqlite")?;
+    if sha256_hex(&snapshot_bytes) != manifest.content_sha256 { return Err(RepositoryError::InvalidRequest); }
+    drop(archive);
+    // All database checks run on a disposable copy, never the live store.
+    let temp_dir = create_exclusive_inspection_dir(base_dir, counter)?;
+    let candidate_path = temp_dir.0.join("candidate.sqlite");
+    fs::OpenOptions::new().write(true).create_new(true).open(&candidate_path)
+        .and_then(|mut file| file.write_all(&snapshot_bytes)).map_err(|_| RepositoryError::Internal)?;
+    let verification = verify_candidate_database(&candidate_path);
+    drop(temp_dir);
+    let (schema_version, project_count) = verification?;
+    if schema_version != manifest.schema_version { return Err(RepositoryError::IntegrityFailed); }
+    let confirmation_digest = compute_confirmation_digest(&manifest)?;
+    let PmappManifest { format_version, project_id, exported_at, content_sha256, .. } = manifest;
+    let inspection = PmappInspection {
+        format_version, project_id, project_count, schema_version, current_schema_version: CURRENT_SCHEMA_VERSION,
+        exported_at, content_sha256, confirmation_digest, integrity_verified: true,
+    };
+    Ok(VerifiedCandidate { inspection, snapshot_bytes })
 }
+fn inspect_candidate_bytes(package_path: &Path) -> Result<VerifiedCandidate, RepositoryError> {
+    inspect_candidate_bytes_in(package_path, &std::env::temp_dir(), &INSPECTION_TEMP_SEQ)
+}
+/// Verifies a `.pmapp` archive without touching the live repository.
+pub fn inspect_candidate(package_path: &Path) -> Result<PmappInspection, RepositoryError> {
+    Ok(inspect_candidate_bytes(package_path)?.inspection)
+}
+/// Restore payload: the archive path (low-level entry points) or pre-verified bytes.
+enum RestoreSource { PackagePath(PathBuf), VerifiedBytes(Vec<u8>) }
 
 // ── Restore (E9-FR9) ───────────────────────────────────────────────────────
 
@@ -203,6 +249,25 @@ pub async fn restore_from_candidate(
     backup_dir: &Path,
 ) -> Result<(), RepositoryError> {
     restore_from_candidate_with_hooks(runtime, package_path, db_path, backup_dir, RestoreHooks::default()).await
+}
+
+/// Confirmed restore: full pre-flight runs before the restore lock; staging uses only the verified bytes.
+pub async fn restore_package(
+    runtime: &RepositoryRuntime, package_path: &Path, db_path: &Path, backup_dir: &Path, expected_confirmation_digest: &str,
+) -> Result<PmappInspection, RepositoryError> {
+    restore_package_with_hooks(runtime, package_path, db_path, backup_dir, expected_confirmation_digest, RestoreHooks::default()).await
+}
+pub async fn restore_package_with_hooks(
+    runtime: &RepositoryRuntime, package_path: &Path, db_path: &Path, backup_dir: &Path, expected_confirmation_digest: &str, hooks: RestoreHooks,
+) -> Result<PmappInspection, RepositoryError> {
+    if !is_valid_sha256_hex(expected_confirmation_digest) { return Err(RepositoryError::InvalidRequest); }
+    let VerifiedCandidate { inspection, snapshot_bytes } = inspect_candidate_bytes(package_path)?;
+    if inspection.confirmation_digest != expected_confirmation_digest { return Err(RepositoryError::InvalidRequest); }
+    let permit = runtime.lock_restore().await;
+    let (source, db, dir) = (RestoreSource::VerifiedBytes(snapshot_bytes), db_path.to_path_buf(), backup_dir.to_path_buf());
+    let handle = tokio::spawn(run_restore_transaction(runtime.clone(), permit, source, db, dir, hooks));
+    handle.await.map_err(|_| RepositoryError::restore_recovery_required())??;
+    Ok(inspection)
 }
 
 /// Test observation points in the restore transaction.
@@ -250,8 +315,8 @@ pub async fn restore_from_candidate_with_hooks(
 ) -> Result<(), RepositoryError> {
     let permit = runtime.lock_restore().await;
     // Detached so a cancelled caller never cancels recovery or resume.
-    let (pkg, db, dir) = (package_path.to_path_buf(), db_path.to_path_buf(), backup_dir.to_path_buf());
-    let handle = tokio::spawn(run_restore_transaction(runtime.clone(), permit, pkg, db, dir, hooks));
+    let (source, db, dir) = (RestoreSource::PackagePath(package_path.to_path_buf()), db_path.to_path_buf(), backup_dir.to_path_buf());
+    let handle = tokio::spawn(run_restore_transaction(runtime.clone(), permit, source, db, dir, hooks));
     handle.await.map_err(|_| RepositoryError::restore_recovery_required())?
 }
 
@@ -378,7 +443,11 @@ fn remove_file_best_effort(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-fn stage_candidate(package_path: &Path, staging: &Path) -> Result<(), RepositoryError> {
+fn stage_candidate(source: &RestoreSource, staging: &Path) -> Result<(), RepositoryError> {
+    let package_path = match source {
+        RestoreSource::VerifiedBytes(bytes) => return write_synced(staging, bytes).inspect_err(|_| remove_file_best_effort(staging)),
+        RestoreSource::PackagePath(path) => path,
+    };
     let file = fs::File::open(package_path).map_err(|_| RepositoryError::InvalidRequest)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| RepositoryError::InvalidRequest)?;
     let mut snapshot_bytes = Vec::new();
@@ -393,7 +462,7 @@ fn stage_candidate(package_path: &Path, staging: &Path) -> Result<(), Repository
 async fn run_restore_transaction(
     runtime: RepositoryRuntime,
     permit: tokio::sync::OwnedMutexGuard<()>,
-    package_path: PathBuf,
+    source: RestoreSource,
     db_path: PathBuf,
     backup_dir: PathBuf,
     mut hooks: RestoreHooks,
@@ -408,7 +477,7 @@ async fn run_restore_transaction(
     let marker_path = crate::db::runtime::restore_recovery_marker_path(&db_path);
     let fail_marker_remove_sync = hooks.fail_marker_remove_sync;
     let mut ctx = RestoreContext { was_open: begin.was_open, had_marker: marker_path.exists(), marker_path, fail_marker_remove_sync };
-    let restore_result = run_restore_body(&runtime, &package_path, &db_path, &backup_dir, &mut hooks, &mut guard, &mut ctx).await;
+    let restore_result = run_restore_body(&runtime, &source, &db_path, &backup_dir, &mut hooks, &mut guard, &mut ctx).await;
 
     // Success always resumes intake, even from the closed-and-paused state.
     if restore_result.is_ok() {
@@ -461,7 +530,7 @@ fn restore_stashed_sidecars(db_path: &Path, moved: [bool; 2]) {
 
 async fn run_restore_body(
     runtime: &RepositoryRuntime,
-    package_path: &Path,
+    source: &RestoreSource,
     db_path: &Path,
     backup_dir: &Path,
     hooks: &mut RestoreHooks,
@@ -484,7 +553,7 @@ async fn run_restore_body(
     hooks.stage(RestoreStage::AfterSnapshot).await;
 
     let staging = backup_dir.join("restore-staging.sqlite");
-    stage_candidate(package_path, &staging)?;
+    stage_candidate(source, &staging)?;
 
     if let Err(err) = runtime.checkpoint_and_close().await {
         remove_file_best_effort(&staging);
@@ -655,7 +724,8 @@ async fn try_reopen_rollback(
 mod tests {
     use super::*;
     use crate::db::handler;
-    use crate::db::schema::{CURRENT_SCHEMA_VERSION, PRODUCT_SCHEMA_DDL};
+    use crate::db::schema::{CURRENT_SCHEMA_VERSION, PMAPP_APPLICATION_ID, PRODUCT_SCHEMA_DDL};
+    use rusqlite::{Connection, OpenFlags};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pmapp-backup-test-{tag}-{}", std::process::id()));
@@ -667,9 +737,10 @@ mod tests {
     fn seeded_db(path: &Path) {
         let conn = Connection::open(path).unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        for ddl in PRODUCT_SCHEMA_DDL.iter() {
-            conn.execute_batch(ddl).unwrap();
-        }
+        // A `.pmapp` candidate has to be what a live runtime would have written,
+        // local-file tables included: `validate_candidate` probes them, and a
+        // current-version copy skips migrations on open.
+        handler::initialize_schema(&conn).unwrap();
         conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).unwrap();
         conn.execute(
@@ -850,9 +921,7 @@ mod tests {
         {
             let conn = Connection::open(&db).unwrap();
             conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-            for ddl in PRODUCT_SCHEMA_DDL.iter() {
-                conn.execute_batch(ddl).unwrap();
-            }
+            handler::initialize_schema(&conn).unwrap();
             conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
             conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).unwrap();
             conn.execute(
@@ -1014,7 +1083,7 @@ mod tests {
         restore_recovery_marker_path, ViewStateRow,
     };
     use pmapp_core::db::workspace::WorkspaceMutation;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::Notify;
@@ -2188,5 +2257,618 @@ mod tests {
         assert!(RESTORE_RECOVERY_REQUIRED_MESSAGE.contains("restart the app"));
         assert!(!RESTORE_RECOVERY_REQUIRED_MESSAGE.contains('/'));
         assert!(!RESTORE_RECOVERY_REQUIRED_MESSAGE.contains(".sqlite"));
+    }
+    // ── Pre-flight inspection / confirmation-digest suite (FP-7f91860f) ────
+
+    /// The whole schema a live runtime writes, minus nothing: a restore
+    /// candidate must be what the app itself would have produced.
+    fn build_package_from_db(dir: &Path, filename: &str, project_id: &str, source: &Path) -> PathBuf {
+        let package = dir.join(filename);
+        package_pmapp(source, &package, project_id, CURRENT_SCHEMA_VERSION).unwrap();
+        package
+    }
+
+    fn write_zip_package(path: &Path, manifest: &PmappManifest, sqlite_bytes: &[u8]) {
+        let out = fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(out);
+        let options = SimpleFileOptions::default();
+        writer.start_file("manifest.json", options).unwrap();
+        writer.write_all(serde_json::to_vec(manifest).unwrap().as_slice()).unwrap();
+        writer.start_file("repository.sqlite", options).unwrap();
+        writer.write_all(sqlite_bytes).unwrap();
+        writer.finish().unwrap();
+    }
+
+    /// Packages arbitrary SQLite bytes with a *matching* checksum, so only the
+    /// content checks (integrity, foreign keys, schema) can reject it.
+    fn build_package_from_bytes(dir: &Path, filename: &str, schema_version: i64, sqlite_bytes: &[u8]) -> PathBuf {
+        let package = dir.join(filename);
+        let manifest = PmappManifest {
+            format_version: PMAPP_PACKAGE_FORMAT_VERSION,
+            project_id: RESTORE_PACKAGE_PROJECT.to_string(),
+            schema_version,
+            content_sha256: sha256_hex(sqlite_bytes),
+            exported_at: "2026-12-13T00:00:00Z".to_string(),
+        };
+        write_zip_package(&package, &manifest, sqlite_bytes);
+        package
+    }
+
+    /// Packages `sqlite_bytes` with a matching checksum, letting `edit` adjust
+    /// the rest of the manifest so only the field under test can reject it.
+    fn package_with_manifest(
+        dir: &Path,
+        filename: &str,
+        sqlite_bytes: &[u8],
+        edit: impl FnOnce(&mut PmappManifest),
+    ) -> PathBuf {
+        let package = dir.join(filename);
+        let mut manifest = PmappManifest {
+            format_version: PMAPP_PACKAGE_FORMAT_VERSION,
+            project_id: RESTORE_PACKAGE_PROJECT.to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            content_sha256: sha256_hex(sqlite_bytes),
+            exported_at: "2026-12-13T00:00:00Z".to_string(),
+        };
+        edit(&mut manifest);
+        write_zip_package(&package, &manifest, sqlite_bytes);
+        package
+    }
+
+    /// A complete runtime database with the given number of projects.
+    fn seeded_projects_db(path: &Path, project_count: usize) {
+        seeded_runtime_db(path);
+        let conn = Connection::open(path).unwrap();
+        for index in 0..project_count {
+            conn.execute(
+                "INSERT INTO projects(id, name, revision) VALUES(?1, ?2, 1)",
+                rusqlite::params![format!("0198c000-0000-7000-8000-00000000{:04}", index), format!("Project {index}")],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn inspect_candidate_returns_manifest_metadata_and_project_count() {
+        let dir = temp_dir("inspect-metadata");
+        let source = dir.join("two-projects.sqlite");
+        seeded_projects_db(&source, 2);
+        let package = build_package_from_db(&dir, "two-projects.pmapp", RESTORE_PACKAGE_PROJECT, &source);
+
+        let inspection = inspect_candidate(&package).unwrap();
+        assert_eq!(inspection.format_version, PMAPP_PACKAGE_FORMAT_VERSION);
+        assert_eq!(inspection.project_id, RESTORE_PACKAGE_PROJECT);
+        assert_eq!(inspection.project_count, 3, "two seeded projects plus the baseline one");
+        assert_eq!(inspection.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(inspection.current_schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(!inspection.exported_at.trim().is_empty());
+        assert!(is_valid_sha256_hex(&inspection.content_sha256));
+        assert!(is_valid_sha256_hex(&inspection.confirmation_digest));
+        assert!(inspection.integrity_verified);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_candidate_rejects_corrupted_sqlite_and_fk_violations_with_matching_checksum() {
+        let dir = temp_dir("inspect-corrupt");
+
+        // (a) A mangled page header that `integrity_check` refuses.
+        let source = dir.join("corrupt-source.sqlite");
+        seeded_runtime_db(&source);
+        let mut bytes = fs::read(&source).unwrap();
+        let page_size = 4096usize;
+        let last_page = (bytes.len() / page_size) - 1;
+        bytes[last_page * page_size] = 42;
+        let corrupt = build_package_from_bytes(&dir, "corrupt.pmapp", CURRENT_SCHEMA_VERSION, &bytes);
+        assert_eq!(inspect_candidate(&corrupt).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        // (b) An orphaned child row that `foreign_key_check` refuses.
+        let fk_source = dir.join("fk-source.sqlite");
+        seeded_runtime_db(&fk_source);
+        {
+            let conn = Connection::open(&fk_source).unwrap();
+            conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            conn.execute(
+                "INSERT INTO phases(id, project_id, name, position) VALUES('0198c000-0000-7000-8000-0000000000f1', '0198c000-0000-7000-8000-0000000000ff', 'Orphan', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let fk_bytes = fs::read(&fk_source).unwrap();
+        let fk_package = build_package_from_bytes(&dir, "fk.pmapp", CURRENT_SCHEMA_VERSION, &fk_bytes);
+        assert_eq!(inspect_candidate(&fk_package).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        // (c) Not a ZIP at all.
+        let garbage = dir.join("garbage.pmapp");
+        fs::write(&garbage, b"not a zip archive").unwrap();
+        assert_eq!(inspect_candidate(&garbage).unwrap_err(), RepositoryError::InvalidRequest);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_candidate_rejects_schema_incompatible_and_mismatched_manifest() {
+        let dir = temp_dir("inspect-schema");
+        let source = dir.join("schema-source.sqlite");
+        seeded_runtime_db(&source);
+
+        // (a) The manifest promises a future schema.
+        let future_manifest = dir.join("future-manifest.pmapp");
+        let bytes = fs::read(&source).unwrap();
+        write_zip_package(
+            &future_manifest,
+            &PmappManifest {
+                format_version: PMAPP_PACKAGE_FORMAT_VERSION,
+                project_id: RESTORE_PACKAGE_PROJECT.to_string(),
+                schema_version: CURRENT_SCHEMA_VERSION + 10,
+                content_sha256: sha256_hex(&bytes),
+                exported_at: "2026-12-13T00:00:00Z".to_string(),
+            },
+            &bytes,
+        );
+        assert_eq!(inspect_candidate(&future_manifest).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        // (b) A manifest that under-claims the embedded database's version.
+        let embedded = dir.join("embedded-future.sqlite");
+        seeded_runtime_db(&embedded);
+        {
+            let conn = Connection::open(&embedded).unwrap();
+            conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 10).unwrap();
+        }
+        let spoofed_bytes = fs::read(&embedded).unwrap();
+        let spoofed = build_package_from_bytes(&dir, "spoofed.pmapp", CURRENT_SCHEMA_VERSION, &spoofed_bytes);
+        assert_eq!(inspect_candidate(&spoofed).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        // (c) An uninitialized schema.
+        let uninitialized = dir.join("uninitialized.sqlite");
+        seeded_runtime_db(&uninitialized);
+        {
+            let conn = Connection::open(&uninitialized).unwrap();
+            conn.pragma_update(None, "user_version", 0).unwrap();
+        }
+        let uninitialized_bytes = fs::read(&uninitialized).unwrap();
+        let uninitialized_package = build_package_from_bytes(&dir, "uninitialized.pmapp", CURRENT_SCHEMA_VERSION, &uninitialized_bytes);
+        assert_eq!(inspect_candidate(&uninitialized_package).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        // (d) A blank project id — the archive names no project at all.
+        let blank_project_id = package_with_manifest(
+            &dir,
+            "blank-project-id.pmapp",
+            &bytes,
+            |manifest| manifest.project_id = "   ".to_string(),
+        );
+        assert_eq!(inspect_candidate(&blank_project_id).unwrap_err(), RepositoryError::InvalidRequest);
+
+        // (e) A non-RFC-3339 export timestamp with an otherwise matching checksum.
+        let bad_timestamp = package_with_manifest(
+            &dir,
+            "bad-timestamp.pmapp",
+            &bytes,
+            |manifest| manifest.exported_at = "not-a-timestamp".to_string(),
+        );
+        assert_eq!(inspect_candidate(&bad_timestamp).unwrap_err(), RepositoryError::InvalidRequest);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_candidate_rejects_structurally_incompatible_schema_with_matching_checksum() {
+        let dir = temp_dir("inspect-structural");
+        let minimal = dir.join("minimal.sqlite");
+        {
+            let conn = Connection::open(&minimal).unwrap();
+            conn.execute_batch("CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, revision INTEGER NOT NULL)").unwrap();
+            conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
+            conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).unwrap();
+        }
+        let package = build_package_from_bytes(&dir, "minimal.pmapp", CURRENT_SCHEMA_VERSION, &fs::read(&minimal).unwrap());
+        assert_eq!(inspect_candidate(&package).unwrap_err(), RepositoryError::IntegrityFailed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A current-version archive skips migrations on open, so a dropped
+    /// local-file table must still fail pre-flight. Both the read-only
+    /// inspection and the confirmed restore refuse it before `lock_restore()`,
+    /// leaving the live store untouched.
+    #[tokio::test]
+    async fn inspect_and_restore_reject_current_schema_missing_local_file_state() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-missing-local-file").await;
+        let db_bytes_before = fs::read(&db_path).unwrap();
+
+        let source = dir.join("missing-local-file.sqlite");
+        seeded_runtime_db(&source);
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch("DROP TABLE local_file_state;").unwrap();
+        }
+        let package = build_package_from_bytes(
+            &dir,
+            "missing-local-file.pmapp",
+            CURRENT_SCHEMA_VERSION,
+            &fs::read(&source).unwrap(),
+        );
+
+        // Inspection alone already refuses the archive.
+        assert_eq!(inspect_candidate(&package).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        // The confirmed restore re-runs pre-flight, so it refuses the same
+        // archive without waiting for the restore lock.
+        let held = runtime.lock_restore().await;
+        let rejected = tokio::time::timeout(
+            Duration::from_secs(1),
+            restore_package(&runtime, &package, &db_path, &backup_dir, &"a".repeat(64)),
+        )
+        .await
+        .expect("pre-flight must reject before acquiring the restore lock");
+        assert_eq!(rejected.unwrap_err(), RepositoryError::IntegrityFailed);
+        drop(held);
+
+        assert!(runtime.is_open(), "the live runtime must stay open");
+        assert!(!runtime.is_intake_paused(), "intake must never pause for a rejected archive");
+        assert!(!backup_dir.exists(), "no backup directory may be created before pre-flight passes");
+        assert_eq!(fs::read(&db_path).unwrap(), db_bytes_before, "the live database must be untouched");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Rebuilds the schema exactly as the app had it at v20: the product DDL
+    /// minus the Delivery Board `sprint_plan` column and minus the local-file
+    /// tables, with the journal and recovery sidecars present.
+    fn seeded_v20_db(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for ddl in PRODUCT_SCHEMA_DDL.iter() {
+            conn.execute_batch(ddl).unwrap();
+        }
+        // The baseline DDL carries the current Delivery Board column; drop it so
+        // the fixture really is a v20 shape and the `ADD COLUMN sprint_plan`
+        // upgrade path is exercised instead of silently skipped.
+        conn.execute_batch("ALTER TABLE forecast_plans DROP COLUMN sprint_plan;").unwrap();
+        let has_sprint_plan = conn
+            .prepare("SELECT 1 FROM pragma_table_info('forecast_plans') WHERE name = 'sprint_plan'")
+            .unwrap()
+            .exists([])
+            .unwrap();
+        assert!(!has_sprint_plan, "the v20 fixture must not carry sprint_plan");
+        conn.execute_batch(pmapp_core::db::collaboration::JOURNAL_DDL).unwrap();
+        pmapp_core::db::recovery_journal::initialize(&conn).unwrap();
+        conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
+        conn.pragma_update(None, "user_version", 20).unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, name, revision) VALUES('0198c000-0000-7000-8000-0000000000a0', 'Older', 2)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn inspect_candidate_and_restore_accept_genuine_older_schema_backup() {
+        let dir = temp_dir("inspect-older");
+        let source = dir.join("v20.sqlite");
+        seeded_v20_db(&source);
+        let package = dir.join("v20.pmapp");
+        let original_bytes = fs::read(&source).unwrap();
+        let manifest = PmappManifest {
+            format_version: PMAPP_PACKAGE_FORMAT_VERSION,
+            project_id: "0198c000-0000-7000-8000-0000000000a0".to_string(),
+            schema_version: 20,
+            content_sha256: sha256_hex(&original_bytes),
+            exported_at: "2026-12-13T00:00:00Z".to_string(),
+        };
+        write_zip_package(&package, &manifest, &original_bytes);
+
+        let inspection = inspect_candidate(&package).unwrap();
+        assert_eq!(inspection.schema_version, 20);
+        assert!(inspection.schema_version < inspection.current_schema_version);
+
+        // The verified bytes are handed to the restore unmodified — the
+        // disposable open migrates only its own copy.
+        let verified = inspect_candidate_bytes(&package).unwrap();
+        assert_eq!(verified.snapshot_bytes, original_bytes, "inspection must not rewrite the payload");
+
+        let (dir2, db_path, backup_dir, runtime) = live_runtime("inspect-older-live").await;
+        let restored = restore_package(&runtime, &package, &db_path, &backup_dir, &inspection.confirmation_digest)
+            .await
+            .unwrap();
+        assert_eq!(restored.schema_version, 20);
+        assert_eq!(restored.project_count, 1);
+        let names = project_names(&runtime.query_projects().await.unwrap());
+        assert_eq!(names, vec!["Older".to_string()]);
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn inspect_candidate_skips_occupied_temp_path_without_modifying_it() {
+        let dir = temp_dir("inspect-collision");
+        let base = dir.join("temp");
+        fs::create_dir_all(&base).unwrap();
+        let sentinel = base.join(format!("pmapp-inspect-{}-0", std::process::id()));
+        fs::write(&sentinel, b"do-not-touch").unwrap();
+
+        let source = dir.join("collision-source.sqlite");
+        seeded_runtime_db(&source);
+        let package = build_package_from_db(&dir, "collision.pmapp", RESTORE_PACKAGE_PROJECT, &source);
+
+        let verified = inspect_candidate_bytes_in(&package, &base, &AtomicU64::new(0)).unwrap();
+        assert_eq!(verified.inspection.project_id, RESTORE_PACKAGE_PROJECT);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"do-not-touch");
+        // The slot it did use was cleaned up again.
+        let leftovers: Vec<PathBuf> = fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path != &sentinel)
+            .collect();
+        assert!(leftovers.is_empty(), "inspection temp dirs must be removed: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_package_preflight_rejection_leaves_live_runtime_unpaused_and_untouched() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-preflight-reject").await;
+        let baseline = project_names(&runtime.query_projects().await.unwrap());
+        assert_eq!(baseline, vec!["Live".to_string()]);
+
+        let good_source = dir.join("good.sqlite");
+        seeded_runtime_db(&good_source);
+        let good = build_package_from_db(&dir, "good.pmapp", RESTORE_PACKAGE_PROJECT, &good_source);
+        let good_digest = inspect_candidate(&good).unwrap().confirmation_digest;
+
+        // (a) tampered checksum
+        let tampered = {
+            let bytes = fs::read(&good_source).unwrap();
+            let path = dir.join("tampered.pmapp");
+            write_zip_package(
+                &path,
+                &PmappManifest {
+                    format_version: PMAPP_PACKAGE_FORMAT_VERSION,
+                    project_id: RESTORE_PACKAGE_PROJECT.to_string(),
+                    schema_version: CURRENT_SCHEMA_VERSION,
+                    content_sha256: "0".repeat(64),
+                    exported_at: "2026-12-13T00:00:00Z".to_string(),
+                },
+                &bytes,
+            );
+            path
+        };
+        // (b) corrupted payload with a matching checksum
+        let corrupted = {
+            let mut bytes = fs::read(&good_source).unwrap();
+            let page_size = 4096usize;
+            let last_page = (bytes.len() / page_size) - 1;
+            bytes[last_page * page_size] = 42;
+            build_package_from_bytes(&dir, "corrupted.pmapp", CURRENT_SCHEMA_VERSION, &bytes)
+        };
+        // (c) future schema
+        let future = build_future_schema_package(&dir);
+        // (e) manifest-only change: identical bytes, different `exported_at`
+        let manifest_only = {
+            let bytes = fs::read(&good_source).unwrap();
+            let path = dir.join("manifest-only.pmapp");
+            write_zip_package(
+                &path,
+                &PmappManifest {
+                    format_version: PMAPP_PACKAGE_FORMAT_VERSION,
+                    project_id: RESTORE_PACKAGE_PROJECT.to_string(),
+                    schema_version: CURRENT_SCHEMA_VERSION,
+                    content_sha256: sha256_hex(&bytes),
+                    exported_at: "2027-01-01T00:00:00Z".to_string(),
+                },
+                &bytes,
+            );
+            path
+        };
+
+        // Holding the permit proves every refusal happens before `lock_restore()`.
+        let held_permit = runtime.lock_restore().await;
+        for (package, digest, expected) in [
+            (&tampered, good_digest.as_str(), RepositoryError::InvalidRequest),
+            (&corrupted, good_digest.as_str(), RepositoryError::IntegrityFailed),
+            (&future, good_digest.as_str(), RepositoryError::IntegrityFailed),
+            (&good, "", RepositoryError::InvalidRequest),
+            (&good, "not-a-digest", RepositoryError::InvalidRequest),
+            (&good, "B".repeat(64).as_str(), RepositoryError::InvalidRequest),
+            (&good, "a".repeat(64).as_str(), RepositoryError::InvalidRequest),
+            (&manifest_only, good_digest.as_str(), RepositoryError::InvalidRequest),
+        ] {
+            let err = tokio::time::timeout(
+                Duration::from_secs(1),
+                restore_package(&runtime, package, &db_path, &backup_dir, digest),
+            )
+            .await
+            .expect("a rejected restore must not wait on the restore permit")
+            .unwrap_err();
+            assert_eq!(err, expected, "unexpected refusal for {package:?}");
+        }
+
+        drop(held_permit);
+        // Nothing was paused, closed, or written.
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert!(!backup_dir.exists(), "pre-flight rejection must not create the backup directory");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), baseline);
+        runtime
+            .apply(rename_project_cmd(
+                "0198c000-0000-7000-8000-0000000000c7",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Still writable",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Still writable".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn inspect_and_restore_reject_current_schema_missing_single_required_column() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("inspect-missing-column").await;
+        let baseline_bytes = fs::read(&db_path).unwrap();
+        let source = dir.join("missing-start-date.sqlite");
+        seeded_runtime_db(&source);
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch("ALTER TABLE nodes DROP COLUMN start_date").unwrap();
+            assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), CURRENT_SCHEMA_VERSION);
+            assert_eq!(conn.pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0)).unwrap(), PMAPP_APPLICATION_ID);
+        }
+        let bytes = fs::read(&source).unwrap();
+        let package = build_package_from_bytes(&dir, "missing-start-date.pmapp", CURRENT_SCHEMA_VERSION, &bytes);
+        assert_eq!(inspect_candidate(&package).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        let held_permit = runtime.lock_restore().await;
+        let err = tokio::time::timeout(
+            Duration::from_secs(1),
+            restore_package(&runtime, &package, &db_path, &backup_dir, &"a".repeat(64)),
+        )
+        .await
+        .expect("pre-flight must reject before waiting on the restore permit")
+        .unwrap_err();
+        assert_eq!(err, RepositoryError::IntegrityFailed);
+        drop(held_permit);
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!backup_dir.exists());
+        assert_eq!(fs::read(&db_path).unwrap(), baseline_bytes, "live database must be untouched");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn inspect_and_restore_reject_current_schema_missing_view_state_primary_key() {
+        // A current-version archive with a matching checksum and every
+        // `view_state` column, but without `PRIMARY KEY (project_id, view_id)`:
+        // pre-flight must refuse it before the restore permit, because the
+        // runtime's `ON CONFLICT(project_id, view_id)` upsert would fail later.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("inspect-missing-upsert-key").await;
+        let baseline_bytes = fs::read(&db_path).unwrap();
+        let source = dir.join("missing-view-state-key.sqlite");
+        seeded_runtime_db(&source);
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch(
+                r#"ALTER TABLE view_state RENAME TO view_state_old;
+                   CREATE TABLE view_state(
+                     project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     view_id               TEXT NOT NULL,
+                     view_state_revision   INTEGER NOT NULL DEFAULT 0,
+                     collapsed_node_ids    TEXT NOT NULL DEFAULT '[]',
+                     zoom_root_id          TEXT,
+                     scroll_top            REAL NOT NULL DEFAULT 0.0,
+                     focused_theme_id      TEXT,
+                     date_window_start     TEXT,
+                     date_window_end       TEXT,
+                     granularity           TEXT,
+                     pan_x                 REAL NOT NULL DEFAULT 0.0,
+                     pan_y                 REAL NOT NULL DEFAULT 0.0,
+                     scale                 REAL NOT NULL DEFAULT 1.0,
+                     nav_collapsed         INTEGER NOT NULL DEFAULT 0
+                   );
+                   DROP TABLE view_state_old;"#,
+            )
+            .unwrap();
+            let columns: i64 = conn
+                .query_row("SELECT COUNT(1) FROM pragma_table_info('view_state')", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(columns, 14, "every view_state column must still be present");
+            assert_eq!(
+                conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(),
+                CURRENT_SCHEMA_VERSION
+            );
+        }
+        let bytes = fs::read(&source).unwrap();
+        let package = build_package_from_bytes(&dir, "missing-view-state-key.pmapp", CURRENT_SCHEMA_VERSION, &bytes);
+        assert_eq!(inspect_candidate(&package).unwrap_err(), RepositoryError::IntegrityFailed);
+
+        let held_permit = runtime.lock_restore().await;
+        let err = tokio::time::timeout(
+            Duration::from_secs(1),
+            restore_package(&runtime, &package, &db_path, &backup_dir, &"a".repeat(64)),
+        )
+        .await
+        .expect("pre-flight must reject before waiting on the restore permit")
+        .unwrap_err();
+        assert_eq!(err, RepositoryError::IntegrityFailed);
+        drop(held_permit);
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!backup_dir.exists(), "pre-flight rejection must not create the backup directory");
+        assert_eq!(fs::read(&db_path).unwrap(), baseline_bytes, "live database must be untouched");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_package_stages_only_approved_bytes_when_archive_replaced_after_preflight() {
+        const SWAPPED_PROJECT: &str = "0198c000-0000-7000-8000-0000000000b2";
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-toctou").await;
+        let approved = build_valid_package_with(&dir, "approved.pmapp", RESTORE_PACKAGE_PROJECT, "Approved");
+        let swapped = build_valid_package_with(&dir, "swapped.pmapp", SWAPPED_PROJECT, "Swapped");
+        let digest = inspect_candidate(&approved).unwrap().confirmation_digest;
+
+        // Park the restore before it pauses intake, then substitute the archive
+        // on disk. A staging step that reopened `package_path` would install
+        // "Swapped"; staging from the verified bytes installs "Approved".
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let hooks = park_on(RestoreStage::BeforePause, reached.clone(), release.clone());
+        let reached_fut = reached.notified();
+        tokio::pin!(reached_fut);
+        reached_fut.as_mut().enable();
+
+        let (restore_runtime, restore_db, restore_backup) = (runtime.clone(), db_path.clone(), backup_dir.clone());
+        let restore_package_path = approved.clone();
+        let restore = tokio::spawn(async move {
+            restore_package_with_hooks(
+                &restore_runtime,
+                &restore_package_path,
+                &restore_db,
+                &restore_backup,
+                &digest,
+                hooks,
+            )
+            .await
+        });
+        reached_fut.await;
+
+        fs::copy(&swapped, &approved).unwrap();
+        release.notify_waiters();
+
+        restore.await.unwrap().unwrap();
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Approved".to_string()],
+            "the restore must install the approved payload, not a later substitution"
+        );
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_package_succeeds_for_valid_archive_with_matching_digest() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-confirmed").await;
+        let package = build_valid_package_with(&dir, "restored.pmapp", RESTORE_PACKAGE_PROJECT, "Restored");
+        let inspection = inspect_candidate(&package).unwrap();
+        assert!(inspection.integrity_verified);
+
+        let confirmed =
+            restore_package(&runtime, &package, &db_path, &backup_dir, &inspection.confirmation_digest)
+                .await
+                .unwrap();
+        assert_eq!(confirmed, inspection);
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Restored".to_string()]
+        );
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

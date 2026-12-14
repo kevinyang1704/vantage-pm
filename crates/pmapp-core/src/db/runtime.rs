@@ -1152,6 +1152,51 @@ pub(crate) fn open_connection(
     })
 }
 
+/// Upsert-key (`ON CONFLICT`, prepared not run) and column probes over every product and local-file table.
+const REQUIRED_SCHEMA_PROBES: [&str; 18] = [
+    "SELECT id, name, position FROM workspaces",
+    "INSERT INTO app_settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO NOTHING",
+    "INSERT INTO projects(id, name, revision, workspace_id) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
+    "SELECT command_id, project_id, command_type, base_revision, target_revision, result_json, actor_id FROM product_command_receipt",
+    "SELECT id, project_id, name, position FROM phases",
+    "SELECT id, project_id, parent_id, title, body_text, position, node_type, start_date, end_date, duration_days, schedule_source_mode, completed, effort_points, effort_points_done, strategic_weight, phase_id, delivery_status FROM nodes",
+    "INSERT INTO node_custom_fields(project_id, node_id, field_key, field_value) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, node_id, field_key) DO NOTHING",
+    "INSERT INTO type_template_fields(project_id, node_type, field_key, field_label, position) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(project_id, node_type, field_key) DO NOTHING",
+    "SELECT id, project_id, source_node_id, target_node_id FROM unlock_edges",
+    "INSERT INTO view_state(project_id, view_id, view_state_revision, collapsed_node_ids, zoom_root_id, scroll_top, focused_theme_id, date_window_start, date_window_end, granularity, pan_x, pan_y, scale, nav_collapsed) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(project_id, view_id) DO NOTHING",
+    "SELECT project_id, finding_id, finding_kind, target_id, fingerprint, dismissed_at FROM finding_dismissals",
+    "SELECT id, project_id, affected_node_id, causal_node_id, causal_node_title, delta_days, causal_date_summary, created_at, acknowledged_at FROM affected_reasons",
+    "SELECT id, project_id, node_id, question_text, status, decision_text, position, resolved_at_iso, created_at_iso FROM node_open_questions",
+    "INSERT INTO forecast_plans(project_id, selected_feature_ids, parallel_groups, blocked_feature_ids, points_per_sprint, sprint_length_days, cadence, start_sprint_ordinal, start_date, policy_version, planning_level, roster, assignments, sprint_plan) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(project_id) DO NOTHING",
+    "SELECT scenario_id, project_id, label, baseline_revision, baseline_fingerprint, policy_version, created_at_iso, baseline_json, patch_json FROM forecast_scenarios",
+    "INSERT INTO local_file_state(project_id, state_json) VALUES(?1, ?2) ON CONFLICT(project_id) DO NOTHING",
+    "INSERT INTO local_file_recovery(project_id, snapshot_json, state_json, applied_revision) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id) DO NOTHING",
+    "INSERT INTO local_file_receipt(project_id, operation_id, payload_hash, revision) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, operation_id) DO NOTHING",
+];
+
+/// Verifies a disposable restore-candidate copy; returns `(original_schema_version, project_count)`.
+pub fn verify_candidate_database(candidate_path: &Path) -> Result<(i64, u64), RepositoryError> {
+    fn fail<E>(_: E) -> RepositoryError { RepositoryError::IntegrityFailed }
+    let original_schema_version = {
+        let conn = Connection::open_with_flags(candidate_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(fail)?;
+        let application_id: i64 = conn.query_row("PRAGMA application_id", [], |row| row.get(0)).map_err(fail)?;
+        if application_id != PMAPP_APPLICATION_ID { return Err(RepositoryError::InvalidRequest); }
+        let schema_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(fail)?;
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).map_err(fail)?;
+        let violations = conn.prepare("PRAGMA foreign_key_check").map_err(fail)?.query_map([], |_| Ok(())).map_err(fail)?.count();
+        if schema_version <= 0 || schema_version > CURRENT_SCHEMA_VERSION || integrity != "ok" || violations > 0 { return Err(RepositoryError::IntegrityFailed); }
+        schema_version
+    };
+    let mut conn_slot: Option<Connection> = None;
+    open_connection(&mut conn_slot, &candidate_path.to_path_buf(), false).map_err(fail)?;
+    let conn = conn_slot.take().ok_or(RepositoryError::IntegrityFailed)?;
+    query_projects(&conn).map_err(fail)?;
+    for probe in REQUIRED_SCHEMA_PROBES { conn.prepare(probe).map_err(fail)?; }
+    let projects: i64 = conn.query_row("SELECT COUNT(1) FROM projects", [], |row| row.get(0)).map_err(fail)?;
+    drop(conn); // release before the caller removes the copy (Windows)
+    Ok((original_schema_version, u64::try_from(projects).map_err(fail)?))
+}
+
 // ── Read queries (raw row surfaces) ────────────────────────────────────────
 
 /// Lists the projects in the ACTIVE workspace (Epic 17).
@@ -1982,6 +2027,202 @@ mod tests {
             }),
             forecast_scenarios: vec![],
         }
+    }
+
+    // ── Candidate archive schema probes (FP-7f91860f) ───────────────────────
+
+    /// A disposable candidate file stamped like a real `.pmapp` archive.
+    fn candidate_database(dir: &Path, tag: &str) -> Connection {
+        let path = dir.join(format!("candidate-{tag}.sqlite"));
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        handler::initialize_schema(&conn).unwrap();
+        crate::db::workspace::ensure_default_workspace(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, name, revision) VALUES('018f3a80-0000-7000-8000-0000000000c1', 'Restored', 1)",
+            [],
+        ).unwrap();
+        conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).unwrap();
+        conn
+    }
+
+    /// Rebuilds `table` from `ddl` (a full `CREATE TABLE`), proving the probe
+    /// rejects an archive that kept every column but lost a runtime upsert key.
+    fn rebuild_table(conn: &Connection, table: &str, ddl: &str) {
+        conn.execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_old; {ddl}")).unwrap();
+        conn.execute_batch(&format!("DROP TABLE {table}_old;")).unwrap();
+    }
+
+    #[test]
+    fn verify_candidate_database_rejects_missing_view_state_primary_key() {
+        let dir = runtime_temp_dir("candidate-view-state-pk");
+        let conn = candidate_database(&dir, "view-state-pk");
+        rebuild_table(&conn, "view_state", r#"CREATE TABLE view_state(
+            project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            view_id               TEXT NOT NULL,
+            view_state_revision   INTEGER NOT NULL DEFAULT 0,
+            collapsed_node_ids    TEXT NOT NULL DEFAULT '[]',
+            zoom_root_id          TEXT,
+            scroll_top            REAL NOT NULL DEFAULT 0.0,
+            focused_theme_id      TEXT,
+            date_window_start     TEXT,
+            date_window_end       TEXT,
+            granularity           TEXT,
+            pan_x                 REAL NOT NULL DEFAULT 0.0,
+            pan_y                 REAL NOT NULL DEFAULT 0.0,
+            scale                 REAL NOT NULL DEFAULT 1.0,
+            nav_collapsed         INTEGER NOT NULL DEFAULT 0
+          )"#);
+        drop(conn);
+        let path = dir.join("candidate-view-state-pk.sqlite");
+        assert_eq!(verify_candidate_database(&path), Err(RepositoryError::IntegrityFailed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_candidate_database_rejects_missing_upsert_keys_on_other_tables() {
+        let dir = runtime_temp_dir("candidate-upsert-keys");
+        let path = dir.join("candidate-upsert-keys.sqlite");
+        // A healthy candidate passes every probe.
+        drop(candidate_database(&dir, "upsert-keys"));
+        assert_eq!(verify_candidate_database(&path), Ok((CURRENT_SCHEMA_VERSION, 1)));
+
+        // `forecast_plans` keeps all columns but loses `PRIMARY KEY (project_id)`.
+        let conn = Connection::open(&path).unwrap();
+        rebuild_table(&conn, "forecast_plans", r#"CREATE TABLE forecast_plans(
+            project_id           TEXT REFERENCES projects(id) ON DELETE CASCADE,
+            selected_feature_ids TEXT    NOT NULL DEFAULT '[]',
+            parallel_groups      TEXT    NOT NULL DEFAULT '[]',
+            blocked_feature_ids  TEXT    NOT NULL DEFAULT '[]',
+            points_per_sprint    INTEGER,
+            sprint_length_days   INTEGER,
+            cadence              TEXT    NOT NULL DEFAULT 'fixed-contiguous',
+            start_sprint_ordinal INTEGER,
+            start_date           TEXT,
+            policy_version       TEXT    NOT NULL DEFAULT 'shared-capacity-v1',
+            planning_level       TEXT    NOT NULL DEFAULT 'Feature',
+            roster               TEXT    NOT NULL DEFAULT '[]',
+            assignments          TEXT    NOT NULL DEFAULT '{}',
+            sprint_plan          TEXT    NOT NULL DEFAULT '{}'
+          )"#);
+        drop(conn);
+        assert_eq!(verify_candidate_database(&path), Err(RepositoryError::IntegrityFailed));
+
+        // Fresh candidates that keep every column but lose the upsert key on
+        // `node_custom_fields` or `app_settings` are refused too.
+        for (tag, table, ddl) in [
+            ("node-custom-fields-pk", "node_custom_fields", r#"CREATE TABLE node_custom_fields(
+            project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            node_id     TEXT NOT NULL,
+            field_key   TEXT NOT NULL,
+            field_value TEXT
+          )"#),
+            ("app-settings-pk", "app_settings", r#"CREATE TABLE app_settings(
+            key   TEXT,
+            value TEXT NOT NULL
+          )"#),
+        ] {
+            let conn = candidate_database(&dir, tag);
+            rebuild_table(&conn, table, ddl);
+            drop(conn);
+            let candidate = dir.join(format!("candidate-{tag}.sqlite"));
+            assert_eq!(verify_candidate_database(&candidate), Err(RepositoryError::IntegrityFailed), "{table}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A current-version archive may skip migrations on open, so the local-file
+    /// tables `handler::initialize_schema` installs still have to be probed here.
+    #[test]
+    fn verify_candidate_database_rejects_missing_local_file_tables_and_keys() {
+        let dir = runtime_temp_dir("candidate-local-file");
+        // A healthy current-version candidate carries every local-file table.
+        drop(candidate_database(&dir, "local-file"));
+        assert_eq!(
+            verify_candidate_database(&dir.join("candidate-local-file.sqlite")),
+            Ok((CURRENT_SCHEMA_VERSION, 1))
+        );
+
+        // A dropped table is refused: local-file sharing would fail to upsert.
+        let conn = candidate_database(&dir, "local-file-missing");
+        conn.execute_batch("DROP TABLE local_file_state;").unwrap();
+        drop(conn);
+        assert_eq!(
+            verify_candidate_database(&dir.join("candidate-local-file-missing.sqlite")),
+            Err(RepositoryError::IntegrityFailed)
+        );
+
+        // Intact tables that lost their `ON CONFLICT` keys are refused too, so a
+        // restore cannot install a store that cannot record local-file writes.
+        for (tag, table, columns) in [
+            ("state-pk", "local_file_state", "state_json TEXT NOT NULL"),
+            ("recovery-pk", "local_file_recovery", "snapshot_json TEXT NOT NULL, state_json TEXT, applied_revision INTEGER NOT NULL"),
+            ("receipt-pk", "local_file_receipt", "operation_id TEXT NOT NULL, payload_hash TEXT NOT NULL, revision INTEGER NOT NULL"),
+        ] {
+            let conn = candidate_database(&dir, tag);
+            // Same columns, same foreign key, but no PRIMARY KEY for `ON CONFLICT`.
+            conn.execute_batch(&format!(
+                "DROP TABLE {table}; CREATE TABLE {table}(project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, {columns})"
+            )).unwrap();
+            drop(conn);
+            assert_eq!(
+                verify_candidate_database(&dir.join(format!("candidate-{tag}.sqlite"))),
+                Err(RepositoryError::IntegrityFailed),
+                "{table}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_candidate_database_accepts_migrated_baseline_v4_database() {
+        use crate::db::schema::BASELINE_SCHEMA_VERSION;
+        let dir = runtime_temp_dir("candidate-baseline-v4");
+        let path = dir.join("candidate-baseline-v4.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            for ddl in crate::db::schema::PRODUCT_SCHEMA_DDL.iter() {
+                conn.execute_batch(ddl).unwrap();
+            }
+            // Roll the copy back to the pre-v5 shape: the columns and tables
+            // every later step adds are removed again.
+            for (table, columns) in [
+                ("view_state", &["pan_x", "pan_y", "scale", "nav_collapsed"][..]),
+                ("forecast_plans", &["blocked_feature_ids", "planning_level", "roster", "assignments", "sprint_plan"][..]),
+            ] {
+                for column in columns {
+                    conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};")).unwrap();
+                }
+            }
+            // `projects_by_workspace` indexes the column about to be dropped.
+            conn.execute_batch("DROP INDEX IF EXISTS projects_by_workspace;").unwrap();
+            for (table, column) in [
+                ("nodes", "delivery_status"),
+                ("nodes", "effort_points_done"),
+                ("product_command_receipt", "actor_id"),
+                ("projects", "workspace_id"),
+            ] {
+                conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};")).unwrap();
+            }
+            conn.execute_batch(
+                "DROP TABLE forecast_plans; DROP TABLE forecast_scenarios; DROP TABLE workspaces;
+                 DROP TABLE app_settings; DROP TABLE node_open_questions;",
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO projects(id, name, revision) VALUES('018f3a80-0000-7000-8000-0000000000d1', 'Legacy', 3)",
+                [],
+            ).unwrap();
+            conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
+            conn.pragma_update(None, "user_version", BASELINE_SCHEMA_VERSION).unwrap();
+        }
+        assert_eq!(
+            verify_candidate_database(&path),
+            Ok((BASELINE_SCHEMA_VERSION, 1)),
+            "a genuine v4 backup must still migrate and pass every runtime-upsert probe"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn open_memory() -> Connection {

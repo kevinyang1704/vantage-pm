@@ -53,6 +53,11 @@ import { mapPhases, mapUnlockEdges, mapDismissals, mapAffectedReasons, mapDomain
 declare const __TAURI_NATIVE_BRIDGE__: boolean;
 
 const workspaceSummaryCache = new WorkspaceSummaryCache();
+
+/** Drops memoized summaries; a restored database can reuse `(projectId, revision)`. */
+export function clearNativeWorkspaceSummaryCache(): void {
+  workspaceSummaryCache.clear();
+}
 let unlistenFns: UnlistenFn[] = [];
 
 /** Tracks whether the native runtime is open and ready. */

@@ -166,6 +166,7 @@ const COPY: Readonly<Record<ProductCommandRejected['code'], RejectionFeedback>> 
     cause: 'A teammate changed this after you.',
     resultingState: 'The undo was not applied; your change stays as it is.',
   }),
+  STORAGE_NOT_READY: Object.freeze({cause: 'A backup restore is in progress.', resultingState: 'The edit was not applied; try again when the restore finishes.'}),
 });
 
 export function formatCommandRejection(rejection: ProductCommandRejected): RejectionFeedback {

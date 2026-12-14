@@ -76,6 +76,9 @@ export interface SideNavProps {
   /** Local-file collaboration: share a project file for editing, no server. */
   readonly onShareForEditing?: () => void;
   readonly onRecoverLocalMerge?: () => void;
+  /** Desktop only: inspect and confirm a `.pmapp` backup restore. */
+  readonly onRestoreBackup?: () => void;
+  readonly restoreBackupBusy?: boolean;
   readonly localFileBusy?: boolean;
   /** `Share` for a local project, `Sharing` once shared (owner manages it). */
   readonly shareLabel?: string;
@@ -238,6 +241,8 @@ export function SideNav({
   onShareProject,
   onShareForEditing,
   onRecoverLocalMerge,
+  onRestoreBackup,
+  restoreBackupBusy = false,
   localFileBusy = false,
   shareLabel = 'Share',
   onJoinProject,
@@ -504,6 +509,12 @@ export function SideNav({
             <button type="button" className="pm-side-nav__action" aria-label="Import" onClick={onImportProject} data-testid="import-trigger">
               <span className="pm-side-nav__action-icon" aria-hidden="true">{ICONS.import}</span>
               <span className="pm-side-nav__action-label" aria-hidden="true">Import</span>
+            </button>
+          )}
+          {onRestoreBackup && (
+            <button type="button" className="pm-side-nav__action" aria-label="Restore backup" disabled={restoreBackupBusy} onClick={onRestoreBackup} data-testid="restore-backup-trigger">
+              <span className="pm-side-nav__action-icon" aria-hidden="true">{ICONS.import}</span>
+              <span className="pm-side-nav__action-label" aria-hidden="true">Restore backup</span>
             </button>
           )}
           {selectedProject && (

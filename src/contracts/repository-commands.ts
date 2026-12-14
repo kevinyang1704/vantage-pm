@@ -1065,6 +1065,7 @@ export type ProductCommandRejected = Readonly<{
     | 'UNSUPPORTED_NEWER_SCHEMA'
     | 'SELF_ANCHOR'
     | 'INVALID_PLACEMENT'
+    | 'STORAGE_NOT_READY'
     | 'CHANGED_BY_OTHER_ACTOR';
   expectedRevision?: number;
   projectId?: string;

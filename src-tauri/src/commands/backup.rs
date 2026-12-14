@@ -4,7 +4,7 @@
 //! dialog plugin; the webview never passes arbitrary paths. Results are
 //! sanitized unions; progress is advisory and body-free.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
 
@@ -12,12 +12,10 @@ use crate::backup;
 use crate::db::runtime::RepositoryRuntime;
 use crate::protocol::errors::RepositoryError;
 
-/// Resolves the app-managed backup directory (created on demand).
+/// Resolves the app-managed backup directory (created only once a restore passes pre-flight).
 fn backup_dir(app: &AppHandle) -> Result<PathBuf, RepositoryError> {
     let app_data = app.path().app_data_dir().map_err(|_| RepositoryError::Internal)?;
-    let dir = app_data.join("backups");
-    std::fs::create_dir_all(&dir).map_err(|_| RepositoryError::Internal)?;
-    Ok(dir)
+    Ok(app_data.join("backups"))
 }
 
 /// Resolves the live database path for the current runtime.
@@ -59,29 +57,60 @@ pub async fn repository_export_package(
     }))
 }
 
+fn inspect_pmapp_request(path: &str) -> Result<backup::PmappInspection, RepositoryError> {
+    if path.trim().is_empty() {
+        return Err(RepositoryError::InvalidRequest);
+    }
+    backup::inspect_candidate(Path::new(path))
+}
+
+fn restore_package_request(path: &str, expected_confirmation_digest: &str) -> Result<PathBuf, RepositoryError> {
+    if path.trim().is_empty() || !backup::is_valid_sha256_hex(expected_confirmation_digest) {
+        return Err(RepositoryError::InvalidRequest);
+    }
+    Ok(PathBuf::from(path))
+}
+
+/// Runs a read-only helper on a blocking worker thread so archive I/O, ZIP
+/// inflation, and SQLite verification never block Tauri's main (UI) thread.
+async fn run_blocking_inspect<T, F>(work: F) -> Result<T, RepositoryError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, RepositoryError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work).await.map_err(|_| RepositoryError::Internal)?
+}
+
+/// `inspect_pmapp` — read-only pre-flight; takes no `RepositoryRuntime` by design.
+#[tauri::command]
+pub async fn inspect_pmapp(path: String) -> Result<backup::PmappInspection, RepositoryError> {
+    run_blocking_inspect(move || inspect_pmapp_request(&path)).await
+}
+
 /// `repository_validate_package` — candidate validation pipeline for a
 /// `.pmapp` file chosen via the native open dialog.
 #[tauri::command]
 pub fn repository_validate_package(path: String) -> Result<serde_json::Value, RepositoryError> {
-    let project_id = backup::validate_candidate(&PathBuf::from(path))?;
+    let inspection = inspect_pmapp_request(&path)?;
     Ok(serde_json::json!({
         "valid": true,
-        "projectId": project_id,
+        "projectId": inspection.project_id,
     }))
 }
 
-/// `repository_restore_package` — verified restore of a validated candidate.
+/// `repository_restore_package` — restore of the archive whose inspected digest the user confirmed.
 #[tauri::command]
 pub async fn repository_restore_package(
     app: AppHandle,
     state: State<'_, RepositoryRuntime>,
     path: String,
+    expected_confirmation_digest: String,
 ) -> Result<serde_json::Value, RepositoryError> {
-    backup::validate_candidate(&PathBuf::from(&path))?;
+    let package = restore_package_request(&path, &expected_confirmation_digest)?;
     let runtime = state.inner().clone();
     let db = db_path(&app)?;
     let dir = backup_dir(&app)?;
-    backup::restore_from_candidate(&runtime, &PathBuf::from(&path), &db, &dir).await?;
+    backup::restore_package(&runtime, &package, &db, &dir, &expected_confirmation_digest).await?;
     Ok(serde_json::json!({
         "restored": true,
         "at": chrono::Utc::now().to_rfc3339(),
@@ -183,4 +212,101 @@ pub fn save_portable_project(path: String, bytes: Vec<u8>) -> Result<serde_json:
         "path": path,
         "bytesWritten": bytes.len(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::handler;
+    use crate::db::schema::{CURRENT_SCHEMA_VERSION, PMAPP_APPLICATION_ID};
+    use rusqlite::Connection;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pmapp-backup-command-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn valid_package(dir: &Path) -> PathBuf {
+        let source = dir.join("source.sqlite");
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            handler::initialize_schema(&conn).unwrap();
+            conn.pragma_update(None, "application_id", PMAPP_APPLICATION_ID).unwrap();
+            conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).unwrap();
+            conn.execute("INSERT INTO projects(id, name, revision) VALUES('0198d000-0000-7000-8000-000000000001', 'Command', 1)", [])
+                .unwrap();
+        }
+        let package = dir.join("command.pmapp");
+        backup::package_pmapp(&source, &package, "0198d000-0000-7000-8000-000000000001", CURRENT_SCHEMA_VERSION).unwrap();
+        package
+    }
+
+    /// The restore command requires an explicit, well-formed confirmation
+    /// digest. `expectedConfirmationDigest` is a non-optional argument, so an
+    /// omitted field fails IPC deserialization; this test pins the digest
+    /// contract the deserializer hands to the command.
+    #[test]
+    fn restore_command_requires_a_well_formed_confirmation_digest() {
+        let dir = temp_dir("restore-contract");
+        let package = valid_package(&dir);
+        let path = package.to_str().unwrap();
+
+        for digest in ["", " ", "not-a-digest", &"A".repeat(64), &"g".repeat(64), &"a".repeat(63), &"a".repeat(65)] {
+            assert_eq!(
+                restore_package_request(path, digest).unwrap_err(),
+                RepositoryError::InvalidRequest,
+                "digest {digest:?} must be refused before the runtime is touched"
+            );
+        }
+
+        // A genuine approval passes request validation and names the archive.
+        let inspection = inspect_pmapp_request(path).unwrap();
+        assert!(inspection.integrity_verified);
+        assert_eq!(
+            restore_package_request(path, &inspection.confirmation_digest).unwrap(),
+            package
+        );
+
+        // A malformed archive path is still refused after digest validation.
+        let garbage = dir.join("garbage.pmapp");
+        std::fs::write(&garbage, b"not a zip").unwrap();
+        assert_eq!(
+            inspect_pmapp_request(garbage.to_str().unwrap()).unwrap_err(),
+            RepositoryError::InvalidRequest
+        );
+        assert_eq!(inspect_pmapp_request("").unwrap_err(), RepositoryError::InvalidRequest);
+        assert_eq!(
+            restore_package_request("", &inspection.confirmation_digest).unwrap_err(),
+            RepositoryError::InvalidRequest
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The desktop pre-flight must not run on the UI thread, and the command
+    /// must hand back a fully verified inspection for a genuine archive.
+    #[tokio::test]
+    async fn inspect_pmapp_command_returns_verified_inspection_and_offloads_via_spawn_blocking() {
+        // Tokio's default test runtime is single-threaded, so any other thread
+        // id proves the work left the caller (UI) thread.
+        let caller_thread = std::thread::current().id();
+        let worker_thread = run_blocking_inspect(|| Ok(std::thread::current().id())).await.unwrap();
+        assert_ne!(worker_thread, caller_thread, "inspection work must not run on the caller thread");
+
+        let dir = temp_dir("inspect-command");
+        let package = valid_package(&dir);
+        let inspection = inspect_pmapp(package.to_str().unwrap().to_string()).await.unwrap();
+        assert!(inspection.integrity_verified);
+        assert_eq!(inspection.project_count, 1);
+        assert_eq!(inspection.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(inspection.current_schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(inspection.project_id, "0198d000-0000-7000-8000-000000000001");
+
+        assert_eq!(inspect_pmapp(String::new()).await.unwrap_err(), RepositoryError::InvalidRequest);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

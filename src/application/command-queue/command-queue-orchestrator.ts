@@ -30,6 +30,8 @@ import type {
   ProductCommandResult,
   ProductCommandApplied,
 } from '../../contracts/repository-commands';
+import { PROTOCOL_VERSION } from '../../contracts/repository-commands';
+const RESTORE_IN_PROGRESS = 'A backup restore is in progress. Try again when it finishes.';
 
 // ── Dispatch port ───────────────────────────────────────────────────────────
 
@@ -85,10 +87,14 @@ export class CommandQueueOrchestrator {
   private readonly batchBarriers = new Map<string, Promise<void>>();
   private readonly uncertainBatchProjects = new Set<string>();
 
-  constructor(dispatch: CommandDispatcher, private readonly dispatchAtomicBatch?: AtomicBatchDispatcher) {
+  constructor(dispatch: CommandDispatcher, private readonly dispatchAtomicBatch?: AtomicBatchDispatcher,
+    private readonly isAdmissionGated?: () => boolean) {
     this.dispatch = dispatch;
   }
 
+  private storageNotReady({ commandId, projectId }: ProductCommand): CommandDispatched {
+    return Object.freeze({ type: 'CommandDispatched', commandId, projectId, result: Object.freeze({ type: 'ProductCommandRejected', protocolVersion: PROTOCOL_VERSION, commandId, projectId, code: 'STORAGE_NOT_READY' }) });
+  }
   /**
    * Check if the queue for a project is settled (empty and every result acknowledged).
    * AC4 predicate — used by export (Story 1.8), project switch (Story 5.4),
@@ -120,11 +126,13 @@ export class CommandQueueOrchestrator {
    */
   async dispatchCommand(command: ProductCommand): Promise<CommandQueueOutcome> {
     const projectId = command.projectId;
+    if (this.isAdmissionGated?.()) return this.storageNotReady(command);
     // Recheck after each barrier: another batch may have joined while this
     // command waited. Ordinary commands never interleave batch components.
     while (this.batchBarriers.has(projectId)) {
       await this.batchBarriers.get(projectId);
     }
+    if (this.isAdmissionGated?.()) return this.storageNotReady(command);
     if (this.uncertainBatchProjects.has(projectId)) throw new Error('ATOMIC_BATCH_RECONCILIATION_REQUIRED');
 
     // Get or create the runtime for this project
@@ -172,6 +180,7 @@ export class CommandQueueOrchestrator {
     projectId: string,
     operation: () => Promise<T>,
   ): Promise<T> {
+    if (this.isAdmissionGated?.()) throw new Error(RESTORE_IN_PROGRESS);
     if (!this.isQueueSettled(projectId)) throw new Error('Finish or resolve pending edits before merging.');
     let release!: () => void;
     const barrier = new Promise<void>(resolve => { release = resolve; });
@@ -200,6 +209,7 @@ export class CommandQueueOrchestrator {
 
   async dispatchBatch(commands: readonly ProductCommand[]): Promise<readonly CommandDispatched[]> {
     if (commands.length === 0) return Object.freeze([]);
+    if (this.isAdmissionGated?.()) return Object.freeze([this.storageNotReady(commands[0])]);
     if (!this.dispatchAtomicBatch) throw new Error('ATOMIC_BATCH_UNAVAILABLE');
     const projectId = commands[0].projectId;
     if (commands.some(command => command.projectId !== projectId)
@@ -213,6 +223,7 @@ export class CommandQueueOrchestrator {
     let dispatched = false;
     try {
       if (prior) await prior;
+      if (this.isAdmissionGated?.()) return Object.freeze([this.storageNotReady(commands[0])]);
       if (this.uncertainBatchProjects.has(projectId)) throw new Error('ATOMIC_BATCH_RECONCILIATION_REQUIRED');
       const runtime = this.runtimes.get(projectId);
       if (runtime && !isQueueSettled(runtime.state)) throw new Error('ATOMIC_BATCH_QUEUE_UNSETTLED');
@@ -282,10 +293,27 @@ export class CommandQueueOrchestrator {
     this.uncertainBatchProjects.delete(projectId);
   }
 
+  areAllQueuesSettled(): boolean {
+    return this.uncertainBatchProjects.size === 0 && this.batchBarriers.size === 0 && [...this.runtimes.values()].every((runtime) => isQueueSettled(runtime.state));
+  }
+  /** Adopts a restored database's revisions, dropping edits the restore gate refused; false while anything is in flight. */
+  resetRevisionsAfterRestore(projects: readonly { id: string; revision: number }[]): boolean {
+    const runtimes = [...this.runtimes.values()];
+    if (this.batchBarriers.size > 0 || runtimes.some((runtime) => runtime.state.inFlight !== null)
+      || projects.some((project) => !Number.isSafeInteger(project.revision) || project.revision < 0)) return false;
+    for (const runtime of runtimes) for (const p of runtime.promises.values()) p.reject(new Error('A backup restore replaced this edit.'));
+    this.runtimes.clear();
+    this.lastResults.clear();
+    this.uncertainBatchProjects.clear();
+    for (const { id, revision } of projects) this.runtimes.set(id, { state: createInitialQueueState(id, revision), promises: new Map() });
+    return true;
+  }
+
   /**
    * Retry the failed command at the head of the queue.
    */
   retryCommand(projectId: string): void {
+    if (this.isAdmissionGated?.()) return;
     const runtime = this.runtimes.get(projectId);
     if (!runtime) return;
 

@@ -23,9 +23,12 @@ type Ports = Readonly<{
   onChanged: (projectId: string, revision: number) => Promise<void>;
   onStatus: (message: string | null) => void;
   onIncompatibleStorage: () => void;
+  onPmappSelected?: (path: string) => void;
+  isMutationGated?: () => boolean;
 }>;
 type Session = Readonly<{ file: ParsedLocalFile; fileName: string; operationId: string }>;
 const message = (error: unknown): string => error instanceof Error ? error.message : 'The file operation could not be completed.';
+const RESTORE_BLOCKED = 'A backup restore is in progress. Try again when it finishes.';
 
 /** UI orchestration only. All merge decisions are pure; persistence owns atomicity. */
 export function useLocalFileCollaboration(ports: Ports) {
@@ -46,6 +49,9 @@ export function useLocalFileCollaboration(ports: Ports) {
   const locked = useRef(false);
   const preparedStandalone = useRef<Readonly<{ key: string; snapshot: PortableProjectSnapshot; state?: LocalFileState }> | null>(null);
   const reviewToken = useRef(0);
+  const mutating = useRef(false);
+  const gatedRef = useRef(ports.isMutationGated);
+  gatedRef.current = ports.isMutationGated;
   const selectedRef = useRef(ports.selectedProjectId);
   selectedRef.current = ports.selectedProjectId;
   function failure(error: unknown): string {
@@ -103,6 +109,7 @@ export function useLocalFileCollaboration(ports: Ports) {
       const picker = isNativeBridge() ? tauriPortableFilePicker : createBrowserPortableFilePicker(document);
       const path = await picker.openFilePicker();
       if (path === null) { ports.onStatus('Import cancelled — no file was selected.'); return; }
+      if (isNativeBridge() && ports.onPmappSelected && path.toLowerCase().endsWith('.pmapp')) { ports.onPmappSelected(path); return; }
       const file = parseLocalFile(await picker.readFile(path));
       setMode('standalone'); setLinked(Boolean(file.bundle)); setParentId(''); setShowDeclined(false); setForceBranch(false);
       setTargetId(selectedRef.current ?? ''); setError(null);
@@ -113,6 +120,7 @@ export function useLocalFileCollaboration(ports: Ports) {
   async function share() {
     const projectId = selectedRef.current;
     if (!projectId || locked.current) return;
+    if (gatedRef.current?.()) { ports.onStatus(`Share blocked: ${RESTORE_BLOCKED}`); return; }
     locked.current = true; setBusy(true);
     try {
       settled(projectId);
@@ -120,8 +128,11 @@ export function useLocalFileCollaboration(ports: Ports) {
       const shared = createShareBundle(snapshot, await localState(snapshot));
       // Saving the checkpoint first prevents publishing an unrecorded ancestry.
       settled(projectId);
+      if (gatedRef.current?.()) throw new Error(RESTORE_BLOCKED);
+      mutating.current = true;
       await writeLocalFileState(projectId, snapshot.projectRevision, JSON.stringify(shared.state));
       const current = await queryPortableSnapshot(projectId);
+      mutating.current = false; // the save dialog below never touches storage
       if (current.projectRevision !== snapshot.projectRevision) throw new Error('The plan changed while preparing the file. Share again.');
       const saved = await saveGeneratedFile(new TextEncoder().encode(shared.json), `${sanitizePortableFilenameBase(snapshot.projectName)}.vantage-share.json`, 'application/json');
       if (!saved.ok) {
@@ -130,11 +141,12 @@ export function useLocalFileCollaboration(ports: Ports) {
       }
       ports.onStatus(`Shared editing file created: ${saved.filename}. It contains the whole project and its shared history. Send it through your approved file-sharing channel.`);
     } catch (err) { ports.onStatus(`Share blocked: ${failure(err)}`); }
-    finally { locked.current = false; setBusy(false); }
+    finally { mutating.current = false; locked.current = false; setBusy(false); }
   }
   async function approve() {
     if (!session || locked.current || preparing) return;
-    locked.current = true; setBusy(true); setError(null);
+    if (gatedRef.current?.()) { setError(RESTORE_BLOCKED); return; }
+    locked.current = true; mutating.current = true; setBusy(true); setError(null);
     let changedProject: string | null = null;
     let committed = false;
     let standaloneReplyReceived = false;
@@ -201,7 +213,7 @@ export function useLocalFileCollaboration(ports: Ports) {
       }
       if (committed) ports.onStatus('The import was saved. If its result is not visible, reload to refresh; do not import again.');
       else setError(`${failure(err)} If the project changed, cancel and import again to review its latest version.`);
-    } finally { locked.current = false; setBusy(false); }
+    } finally { mutating.current = false; locked.current = false; setBusy(false); }
   }
   async function openRecovery() {
     const projectId = selectedRef.current;
@@ -216,7 +228,8 @@ export function useLocalFileCollaboration(ports: Ports) {
   }
   async function recover() {
     if (!recovering || locked.current) return;
-    locked.current = true; setBusy(true); setError(null);
+    if (gatedRef.current?.()) { setError(RESTORE_BLOCKED); return; }
+    locked.current = true; mutating.current = true; setBusy(true); setError(null);
     let committed = false;
     try {
       const result = await settled(recovering.projectId).runAuthoritativeEdit(recovering.projectId, () => restoreLocalFileMerge(recovering.projectId, recovering.revision, recovering.operationId));
@@ -228,7 +241,7 @@ export function useLocalFileCollaboration(ports: Ports) {
       try { await reconcile(recovering.projectId); } catch { /* Keep uncertain queue gated. */ }
       if (committed) ports.onStatus('The recovery was saved. Reload to refresh its result.');
       else setError(failure(err));
-    } finally { locked.current = false; setBusy(false); }
+    } finally { mutating.current = false; locked.current = false; setBusy(false); }
   }
   const result = useMemo(() => review ? resolveLocalMerge(review, choices) : null, [review, choices]);
   return {
@@ -241,6 +254,8 @@ export function useLocalFileCollaboration(ports: Ports) {
     onChoice: (id: string, decision: MergeDecision) => { setError(null); setChoices(previous => ({ ...previous, [id]: decision })); },
     acceptSafe: () => { setError(null); setChoices(previous => ({ ...previous, ...Object.fromEntries(review?.changes.filter(c => !c.conflict && c.defaultDecision === 'accept').map(c => [c.id, 'accept' as const]) ?? []) })); },
     reviewDeclined: () => { setShowDeclined(value => !value); },
+    hasPendingMutation: () => mutating.current,
+    reset: () => { reviewToken.current++; preparedStandalone.current = null; setSession(null); setReview(null); setChoices({}); setRecovering(null); setError(null); setPreparing(false); },
     cancel: () => { if (!locked.current) { setSession(null); setRecovering(null); setError(null); } },
   };
 }

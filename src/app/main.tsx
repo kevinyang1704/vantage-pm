@@ -211,6 +211,9 @@ import { EXPORT_MIME_TYPES, saveGeneratedFile } from '../adapters/platform/save-
 import { exportProject, portableBackupFilename } from '../application/portable-file/export-project';
 import { useLocalFileCollaboration } from './use-local-file-collaboration';
 import { LocalFileDialog, LocalFileRecoveryDialog } from '../adapters/ui/collaboration/local-file-dialog';
+import { PmappRestoreDialog } from '../adapters/ui/backup/pmapp-restore-dialog';
+import { clearNativeWorkspaceSummaryCache } from '../adapters/persistence/tauri-repository.client';
+import { createPmappRestoreController, subscribePmappFileOpen, tauriPmappBackupPort, type PmappRestoreController, type PmappRestoreLifecycle, type PmappRestoreState } from '../adapters/platform/tauri-backup';
 import { remapPortableSnapshot } from '../application/portable-file/import-project';
 import { riskCountPhrase } from '../adapters/ui/vocabulary';
 import {
@@ -546,6 +549,11 @@ function PMAppRoot() {
   const outlineViewRef = useRef<OutlineViewHandle | null>(null);
   const sessionContextRef = useRef<Map<string, SessionViewContext>>(new Map());
   const isSwitchingRef = useRef(false);
+  const restoreMutationGateRef = useRef(false);
+  const localFilesRef = useRef<{ hasPendingMutation: () => boolean; reset: () => void }>({ hasPendingMutation: () => false, reset: () => {} });
+  const [pmappRestore, setPmappRestore] = useState<PmappRestoreState>({ kind: 'idle' });
+  const pmappControllerRef = useRef<PmappRestoreController | null>(null);
+  const pickPmappRef = useRef<(() => void) | null>(null);
 
   // Initialize Analysis Worker Client
   useEffect(() => {
@@ -1242,6 +1250,7 @@ function PMAppRoot() {
       // H08: a shared project's edits commit with their outbox entry through
       // its live session; local projects are unchanged.
       const dispatcher: CommandDispatcher = async (cmd) => {
+        if (restoreMutationGateRef.current) return Object.freeze({ type: 'ProductCommandRejected', protocolVersion: cmd.protocolVersion, commandId: cmd.commandId, projectId: cmd.projectId, code: 'STORAGE_NOT_READY' });
         const session = COLLABORATION_BUILD ? collabSessionsRef.current.get(cmd.projectId) : undefined;
         if ((COLLABORATION_BUILD && collabReadOnlyRef.current.has(cmd.projectId)) || (session && (session.record.role === 'viewer' || session.service.terminal() === 'revoked'))) {
           // A viewer's (or a removed member's) edit would be refused by the
@@ -1256,13 +1265,14 @@ function PMAppRoot() {
       // and syncs as one all-or-nothing group through its live session.
       const batchDispatcher = async (cmds: readonly ProductCommand[]): Promise<readonly ProductCommandResult[]> => {
         const projectId = cmds[0]?.projectId;
+        if (restoreMutationGateRef.current) return Object.freeze(cmds[0] ? [Object.freeze({ type: 'ProductCommandRejected', protocolVersion: cmds[0].protocolVersion, commandId: cmds[0].commandId, projectId: cmds[0].projectId, code: 'STORAGE_NOT_READY' })] : []);
         const session = COLLABORATION_BUILD && projectId ? collabSessionsRef.current.get(projectId) : undefined;
         if (projectId && ((COLLABORATION_BUILD && collabReadOnlyRef.current.has(projectId)) || (session && (session.record.role === 'viewer' || session.service.terminal() === 'revoked')))) {
           return [{ type: 'ProductCommandRejected', protocolVersion: cmds[0].protocolVersion, commandId: cmds[0].commandId, projectId, code: 'SHARED_PROJECT_READ_ONLY' }];
         }
         return session ? session.applyLocalGroup(cmds) : applyProductCommandBatch(cmds);
       };
-      const orchestrator = new CommandQueueOrchestrator(dispatcher, batchDispatcher);
+      const orchestrator = new CommandQueueOrchestrator(dispatcher, batchDispatcher, () => restoreMutationGateRef.current);
       orchestratorRef.current = orchestrator;
       undoEngineRef.current = new UndoEngine(orchestrator);
       coalescerRef.current = new ViewStateCoalescer(port);
@@ -1580,6 +1590,7 @@ function PMAppRoot() {
       if (isSwitchingRef.current) {
         return Object.freeze({ kind: 'Blocked', cause: 'A project switch is already in progress.' });
       }
+      if (restoreMutationGateRef.current) return Object.freeze({ kind: 'Blocked', cause: 'A backup restore is in progress.' });
       isSwitchingRef.current = true;
       try {
         // A reverted brief may be queued behind its first save, outside the
@@ -1690,6 +1701,7 @@ function PMAppRoot() {
             }),
           });
         }
+        if (rejected.code === 'STORAGE_NOT_READY') return outcome;
         orchestratorRef.current?.discardCommand(targetProjectId);
       }
       const updated = await queryProjectNodes(targetProjectId);
@@ -1722,6 +1734,7 @@ function PMAppRoot() {
         if (refusal) {
           const feedback = formatCommandRejection(refusal);
           setStatusMessage(`${feedback.cause} ${feedback.resultingState}`);
+          if (refusal.code === 'STORAGE_NOT_READY') return { kind: 'rejected', rejected: refusal };
           result = { kind: 'rejected', rejected: refusal };
         } else {
           undoEngineRef.current?.beginGroup(targetProjectId);
@@ -1853,8 +1866,54 @@ function PMAppRoot() {
     await dispatchAndTrack(cmd);
   };
 
+  // Desktop `.pmapp` restore: inspect -> confirm -> gated swap -> reload (gate held until reload succeeds).
+  const hasPendingRestoreWrites = (): boolean => isSwitchingRef.current || workspaceMutationsInFlight.current > 0
+    || pendingBodySavesRef.current.size > 0 || !(orchestratorRef.current?.areAllQueuesSettled() ?? false)
+    || localFilesRef.current.hasPendingMutation() || demoProvisioningRef.current || demoAddingRef.current;
+  const reloadAfterDatabaseRestore = async (preferredProjectId: string | null): Promise<void> => {
+    localFilesRef.current.reset(); clearNativeWorkspaceSummaryCache(); appliedModelRef.current = currentBodyModelRef.current = null; sessionContextRef.current.clear(); scenarioEvaluationCacheRef.current.clear();
+    if (preferredProjectId) forecastRefreshChainRef.current.evict(preferredProjectId); setCompatibilityError(null); setExportPreview(null); setActiveSurface('none');
+    const [registry, restored] = [await queryWorkspaceRegistryForApp(), await queryProjects()]; const orchestrator = orchestratorRef.current;
+    if (!orchestrator?.resetRevisionsAfterRestore(restored)) throw new Error('Restored revisions could not be adopted.');
+    undoEngineRef.current = new UndoEngine(orchestrator);
+    setWorkspaceRegistry(registry); setProjects(restored);
+    const pId = restored.find((project) => project.id === preferredProjectId)?.id ?? restored[0]?.id ?? null;
+    setFocusedNodeId(null); setFocusedThemeId(null); setVisualFocusedThemeId(null);
+    if (!pId) { setSelectedProjectId(null); setOutlineModel(null); setViewMode('workspace'); } else {
+      const model = await queryProjectNodes(pId);
+      for (const viewId of ['outline', 'visual', 'gantt'] as const) coalescerRef.current?.setSnapshot(await queryViewState(pId, viewId));
+      setSelectedProjectId(pId); applyOutlineModel(model); searchIndexRef.current.rebuildFromNodes(model.nodes);
+      setZoomRootId(coalescerRef.current?.getSnapshot(pId, 'outline')?.fields.zoomRootId ?? null);
+      setAffectedReasons(await queryAffectedReasons(pId)); const snapshot = await queryAnalysisSnapshot(pId);
+      analysisClientRef.current?.sendSnapshot(snapshot); requestForecastFromSnapshot(snapshot); void refreshForecastRef.current?.(pId);
+    }
+    await refreshWorkspaceOverview();
+  };
+  const pmappLifecycle = (): PmappRestoreLifecycle => ({ hasPendingWrites: hasPendingRestoreWrites,
+    setMutationGate: (engaged) => { restoreMutationGateRef.current = engaged; },
+    suspendViewState: async () => { await coalescerRef.current?.suspend(); },
+    discardViewState: () => coalescerRef.current?.discardState(), resumeViewState: () => coalescerRef.current?.resume(),
+    onRestored: () => reloadAfterDatabaseRestore(selectedProjectId) });
+  // Only `pmappLifecycle` closes over render state (`selectedProjectId`); every other dep is stable.
+  const pmappLifecycleRef = useRef<() => PmappRestoreLifecycle>(pmappLifecycle); pmappLifecycleRef.current = pmappLifecycle;
+  // Created once: its busy and recovery latches must survive re-renders.
+  pmappControllerRef.current ??= createPmappRestoreController({
+    port: tauriPmappBackupPort, lifecycle: () => pmappLifecycleRef.current(), isMutationGated: () => restoreMutationGateRef.current,
+    onStateChange: setPmappRestore, onStatusMessage: setStatusMessage,
+    onRecoveryRequired: (message) => {
+      setCompatibilityError(message); setStatusMessage(message);
+      setHealth({ kind: 'Denied', cause: message, capabilities: Object.freeze({ canWrite: false, canPersist: false, isCertified: false }) });
+    },
+  });
+  pickPmappRef.current = isNativeBridge() ? () => void pmappControllerRef.current?.pickAndInspect() : null;
+  useEffect(() => {
+    if (!isNativeBridge()) return;
+    let unlisten: (() => void) | null = null, disposed = false;
+    void subscribePmappFileOpen((path) => void pmappControllerRef.current?.inspectPath(path)).then((fn) => { if (disposed) fn(); else unlisten = fn; }).catch(() => undefined);
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
   const handleSetNodeBodyText = async (params: { nodeId: string; bodyText: string | null }) => {
-    if (!selectedProjectId || !outlineModel) return;
+    if (!selectedProjectId || !outlineModel || restoreMutationGateRef.current) return;
     const node = outlineModel.nodes.find((candidate) => candidate.id === params.nodeId);
     if (!node) return;
     const saveKey = `${selectedProjectId}:${params.nodeId}`;
@@ -2926,6 +2985,7 @@ function PMAppRoot() {
   };
 
   const handleUndo = async () => {
+    if (restoreMutationGateRef.current) return;
     if (!undoEngineRef.current || !selectedProjectId || !outlineModel) return;
     if (orchestratorRef.current && !orchestratorRef.current.isQueueSettled(selectedProjectId)) {
       for (let i = 0; i < QUEUE_SETTLE_POLLS; i++) {
@@ -2947,6 +3007,7 @@ function PMAppRoot() {
   };
 
   const handleRedo = async () => {
+    if (restoreMutationGateRef.current) return;
     if (!undoEngineRef.current || !selectedProjectId || !outlineModel) return;
     if (orchestratorRef.current && !orchestratorRef.current.isQueueSettled(selectedProjectId)) {
       for (let i = 0; i < QUEUE_SETTLE_POLLS; i++) {
@@ -4112,6 +4173,8 @@ function PMAppRoot() {
           void handleBackUpProject();
         },
       },
+      { id: 'backup.restore-pmapp', label: 'Restore Backup Archive', keywords: ['restore', 'backup', 'pmapp', 'archive'], requirement: ['E9-FR9'], scope: 'workspace', binding: null, paletteVisibility: 'listed', focusPolicy: 'ReturnToInvoker',
+        isAvailable: () => pickPmappRef.current ? { kind: 'Available' as const } : { kind: 'Unavailable' as const, reason: 'Backup restore is available in the desktop app.' }, run: () => pickPmappRef.current?.() },
       {
         id: 'workspace.open-theme-in-visual',
         label: 'Open Theme in Visual Tree',
@@ -4164,6 +4227,7 @@ function PMAppRoot() {
   // FR-1 inline-name-focus behaviour WorkspaceOverview's own button already
   // has, instead of a second implementation.
   const handleCreateProject = useCallback(async () => {
+    if (restoreMutationGateRef.current) return;
     if (!orchestratorRef.current) return;
     setStatusMessage(null);
     const newProjId = createUuidV7();
@@ -4220,6 +4284,7 @@ function PMAppRoot() {
         setStatusMessage('The demo project is loading. Try the workspace change again when it finishes.');
         return false;
       }
+      if (restoreMutationGateRef.current) { setStatusMessage('A backup restore is in progress. Try the workspace change again when it finishes.'); return false; }
       workspaceMutationsInFlight.current += 1;
       setStatusMessage(null);
       try {
@@ -4303,6 +4368,7 @@ function PMAppRoot() {
   );
 
   const handleAddDemoProject = useCallback(async () => {
+    if (restoreMutationGateRef.current) return;
     if (!demoTourEnabled || demoProvisioningRef.current || demoAddingRef.current || !health?.capabilities.canWrite) return;
     if (workspaceMutationsInFlight.current > 0) {
       setStatusMessage('The workspace is changing. Try Add demo project again when it finishes.');
@@ -4377,14 +4443,17 @@ function PMAppRoot() {
   const localFiles = useLocalFileCollaboration({
     selectedProjectId,
     orchestrator: () => orchestratorRef.current,
+    isMutationGated: () => restoreMutationGateRef.current,
     onChanged: handleLocalFileChanged,
     onStatus: setStatusMessage,
+    onPmappSelected: (path) => void pmappControllerRef.current?.inspectPath(path),
     onIncompatibleStorage: () => {
       const cause = 'This project data was saved by a newer version of the app. Reload to update.';
       setCompatibilityError(cause);
       setHealth({ kind: 'Denied', cause, capabilities: Object.freeze({ canWrite: false, canPersist: false, isCertified: false }) });
     },
   });
+  localFilesRef.current = localFiles;
   // A project shared through the sync service stays on that path; file
   // sharing is for local projects only.
   const selectedIsServerShared = Boolean(collabSharedProjectId && collabSharedProjectId === selectedProjectId);
@@ -4456,6 +4525,8 @@ function PMAppRoot() {
       onShareForEditing: selectedIsServerShared ? undefined : () => void localFiles.share(),
       onRecoverLocalMerge: localFiles.recoveryAvailable && !selectedIsServerShared ? () => void localFiles.openRecovery() : undefined,
       localFileBusy: localFiles.busy,
+      onRestoreBackup: pickPmappRef.current ?? undefined,
+      restoreBackupBusy: pmappRestore.kind !== 'idle',
       onReplayTour: demoTourEnabled ? () => setDemoTourReplayRequest((request) => request + 1) : undefined,
       onAddDemoProject: demoTourEnabled ? () => void handleAddDemoProject() : undefined,
       demoProjectBusy: demoProvisioning || demoAdding,
@@ -4509,6 +4580,7 @@ function PMAppRoot() {
     onOpenExport: closeMenuThen(sideNavProps.onOpenExport),
     onBackUpProject: closeMenuThen(sideNavProps.onBackUpProject),
     onImportProject: closeMenuThen(sideNavProps.onImportProject),
+    onRestoreBackup: sideNavProps.onRestoreBackup === undefined ? undefined : closeMenuThen(sideNavProps.onRestoreBackup),
     onShareForEditing:
       sideNavProps.onShareForEditing === undefined ? undefined : closeMenuThen(sideNavProps.onShareForEditing),
     onRecoverLocalMerge:
@@ -4582,7 +4654,7 @@ function PMAppRoot() {
       ready: Boolean(!demoProvisioning && !demoAdding && health?.capabilities.canWrite && selectedProjectId && outlineModel && workspaceRegistry
         && (viewMode !== 'workspace' || workspaceOverview) && !compatibilityError
         && activeSurface === 'none' && workspaceDialog.kind === 'none' && !pendingRenameProjectId
-        && !exportPreview && !firstShare && !shareView && !joinStatus && !memberDialog),
+        && !exportPreview && !firstShare && !shareView && !joinStatus && !memberDialog && pmappRestore.kind === 'idle'),
       replayRequest: demoTourReplayRequest,
       onActiveTargetChange: handleTourTargetChange,
     }) : null,
@@ -4596,6 +4668,7 @@ function PMAppRoot() {
           onAddDemoProject: demoTourEnabled ? () => void handleAddDemoProject() : undefined,
           demoProjectBusy: demoProvisioning || demoAdding,
           onRenameProject: async (projectId, name) => {
+            if (restoreMutationGateRef.current) return;
             if (!orchestratorRef.current) return;
             const target = projects.find((p) => p.id === projectId);
             if (!target) return;
@@ -4613,6 +4686,7 @@ function PMAppRoot() {
             await refreshWorkspaceOverview();
           },
           onDeleteProject: async (projectId) => {
+            if (restoreMutationGateRef.current) return;
             if (!orchestratorRef.current) return;
             const target = projects.find((p) => p.id === projectId);
             if (!target) return;
@@ -5024,6 +5098,12 @@ function PMAppRoot() {
           title,
         });
       },
+    }),
+    (pmappRestore.kind === 'confirming' || pmappRestore.kind === 'restoring' || pmappRestore.kind === 'reload-failed') && createElement(PmappRestoreDialog, {
+      mode: pmappRestore.kind === 'reload-failed' ? 'reload-failed' : 'confirm', fileName: pmappRestore.pending.fileName,
+      inspection: pmappRestore.pending.inspection, error: pmappRestore.error, busy: pmappRestore.kind === 'restoring',
+      onConfirm: () => void pmappControllerRef.current?.confirm(), onCancel: () => pmappControllerRef.current?.cancel(),
+      onRetryReload: () => void pmappControllerRef.current?.retryReload(), onReloadWindow: () => window.location.reload(),
     }),
     localFiles.session && createElement(LocalFileDialog, {
       fileName: localFiles.session.fileName,
