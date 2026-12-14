@@ -107,11 +107,16 @@ export async function renderGanttPptx(plan: GanttPptxSlidePlan): Promise<ArrayBu
   for (const dep of plan.dependencyLines) {
     const color = dep.isViolating ? COLOR_VIOLATING : COLOR_DERIVED;
     for (let i = 1; i < dep.points.length; i++) {
+      const p1 = dep.points[i - 1];
+      const p2 = dep.points[i];
       slide.addShape(pptx.ShapeType.line, {
-        x: dep.points[i - 1].xIn,
-        y: dep.points[i - 1].yIn,
-        w: Math.abs(dep.points[i].xIn - dep.points[i - 1].xIn),
-        h: Math.abs(dep.points[i].yIn - dep.points[i - 1].yIn),
+        // PptxGenJS draws a line preset from the shape's top-left corner with a
+        // positive extent, so the origin must be the bounding-box minimum —
+        // upward/leftward segments would otherwise be drawn away from p2.
+        x: Math.min(p1.xIn, p2.xIn),
+        y: Math.min(p1.yIn, p2.yIn),
+        w: Math.abs(p2.xIn - p1.xIn),
+        h: Math.abs(p2.yIn - p1.yIn),
         line: { color, width: dep.isViolating ? 1.5 : 1 },
         lineHead: 'none',
         lineTail: 'none',
