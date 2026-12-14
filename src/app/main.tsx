@@ -5,7 +5,7 @@
  * dedicated analysis worker, coherence review panel, and affected work consequence review.
  */
 
-import { createElement, Fragment, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createElement, Fragment, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import './theme-boot';
 import '@fontsource/ibm-plex-sans/400.css';
@@ -195,10 +195,17 @@ import { decideExportEligibility } from '../application/export/decide-export-eli
 import { formatExportScopeSentence } from '../application/export/format-export-scope-sentence';
 import { resolveOutlineExportScope } from '../application/outline/resolve-outline-export-scope';
 import { resolveVisualExportScope } from '../application/visual-tree/resolve-visual-export-scope';
-import { resolveGanttExportScope } from '../application/gantt/resolve-gantt-export-scope';
+import {
+  captureGanttExportFields,
+  GanttExportSessionTracker,
+  resolveGanttExportScope,
+  resolveGanttExportWindow,
+  type GanttExportSessionSnapshot,
+} from '../application/gantt/resolve-gantt-export-scope';
 import { resolveGanttVisibleScope } from '../application/gantt/gantt-scope';
 import { projectGantt } from '../application/gantt/gantt.projection';
 import type { ViewScope } from '../contracts/view-scope';
+import type { GanttVisibleScopeResult, GanttWindowScope } from '../contracts/gantt';
 import type { ExportFormat } from '../contracts/export-protocol';
 import { ExportPreviewModal, defaultExportFormatForScope } from '../adapters/ui/export/export-preview-modal';
 import { exportGanttPptx } from '../application/export/export-gantt-pptx.use-case';
@@ -468,6 +475,12 @@ function PMAppRoot() {
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [exportPreview, setExportPreview] = useState<{
     sentence: string; scope: ViewScope; format: ExportFormat; docxCounts: DocxProjectionCounts;
+    /** BF-c080cec2: the verified Gantt window this preview was built from, if any. */
+    ganttCapture: Readonly<{
+      window: GanttWindowScope;
+      collapsedNodeIds: readonly string[];
+      sessionSnapshot: GanttExportSessionSnapshot;
+    }> | null;
   } | null>(null);
 
   // Story 27.6/27.7/27.8 (AD-20): collaboration surfaces are OFF unless the
@@ -544,6 +557,9 @@ function PMAppRoot() {
   const orchestratorRef = useRef<CommandQueueOrchestrator | null>(null);
   const undoEngineRef = useRef<UndoEngine | null>(null);
   const coalescerRef = useRef<ViewStateCoalescer | null>(null);
+  // BF-c080cec2: Gantt's `fitted` flag is session-only (never persisted), so the
+  // export paths track it — and the session version it belongs to — here.
+  const ganttSessionRef = useRef<GanttExportSessionTracker>(new GanttExportSessionTracker());
   const searchIndexRef = useRef<NodeTitleIndex>(new NodeTitleIndex());
   const analysisClientRef = useRef<AnalysisWorkerClient | null>(null);
   const outlineViewRef = useRef<OutlineViewHandle | null>(null);
@@ -3565,6 +3581,22 @@ function PMAppRoot() {
     [],
   );
 
+  // BF-c080cec2: Gantt is the active session only when it is the view the user
+  // is looking at; leaving or reopening it, or switching project, starts a new
+  // session version (and resets `fitted`, exactly as GanttView does on mount).
+  const isGanttSessionActive =
+    viewMode === 'project' &&
+    activeViewId === 'gantt' &&
+    outlineModel !== null &&
+    selectedProjectId !== null;
+  useLayoutEffect(() => {
+    ganttSessionRef.current.syncLifecycle(
+      isGanttSessionActive,
+      selectedProjectId,
+      `${viewMode}:${activeViewId}`,
+    );
+  }, [isGanttSessionActive, selectedProjectId, viewMode, activeViewId]);
+
   // Story 8.1 Task 6/7: resolve and preview exact export scope.
   // check-flush-recheck: gate on a settled queue, flush the view-state coalescer,
   // read view state, then settle again and capture the latest model with no
@@ -3596,10 +3628,28 @@ function PMAppRoot() {
       return;
     }
 
-    // Acknowledged preferences flush — never through dispatchCommand.
-    // The Forecast destination is a planning surface, not a view-state lane
-    // (UX-DR1); exports flush the outline lane's presentation instead.
-    await coalescer.flush(projectId, activeViewId === 'forecast' ? 'outline' : activeViewId);
+    // BF-c080cec2: the Gantt lane must be fully persisted *and* the session
+    // unchanged before its fields may be paired with the live `fitted` flag.
+    const ganttCapture = activeViewId === 'gantt'
+      ? await captureGanttExportFields({
+        projectId,
+        requireActiveSession: viewMode === 'project',
+        session: ganttSessionRef.current,
+        flushAndSettle: () => coalescer.flushAndSettle(projectId, 'gantt'),
+        readFields: async () => (await queryViewState(projectId, 'gantt')).fields,
+      })
+      : null;
+    if (ganttCapture && !ganttCapture.ok) {
+      setStatusMessage(`Export blocked: ${ganttCapture.cause}`);
+      return;
+    }
+
+    if (activeViewId !== 'gantt') {
+      // Acknowledged preferences flush — never through dispatchCommand.
+      // The Forecast destination is a planning surface, not a view-state lane
+      // (UX-DR1); exports flush the outline lane's presentation instead.
+      await coalescer.flush(projectId, activeViewId === 'forecast' ? 'outline' : activeViewId);
+    }
 
     // View state is read before the final capture, so nothing awaits between
     // the capture and the scope below.
@@ -3607,7 +3657,6 @@ function PMAppRoot() {
       setStatusMessage('Export blocked: no focused theme in the visual tree.');
       return;
     }
-    const ganttFields = activeViewId === 'gantt' ? (await queryViewState(projectId, 'gantt')).fields : null;
     const outlineCollapsedIds = activeViewId !== 'gantt' && activeViewId !== 'visual'
       ? (await queryViewState(projectId, 'outline')).fields.collapsedNodeIds
       : null;
@@ -3627,30 +3676,49 @@ function PMAppRoot() {
     const projectRevision = model.projectRevision;
     const latestNodes = toDomainNodes(model);
     let scope: ViewScope;
+    let previewGanttCapture: Readonly<{
+      window: GanttWindowScope;
+      collapsedNodeIds: readonly string[];
+      sessionSnapshot: GanttExportSessionSnapshot;
+    }> | null = null;
 
-    if (activeViewId === 'visual' && visualThemeId) {
-      scope = resolveVisualExportScope({
-        projectId,
-        projectRevision,
-        themeId: visualThemeId,
-        nodes: latestNodes,
-        unlockEdges: model.unlockEdges ?? [],
-      });
-    } else if (ganttFields) {
-      const collapsedNodeIds = ganttFields.collapsedNodeIds;
+    if (ganttCapture && ganttCapture.ok) {
+      // Last synchronous gate: nothing awaits from here to `resolveGanttExport*`,
+      // so this check and the window it guards cannot straddle a scale change or
+      // a Gantt remount.
+      if (!ganttSessionRef.current.matches(ganttCapture.sessionSnapshot)) {
+        setStatusMessage('Export blocked: the Gantt view changed while preparing the export.');
+        return;
+      }
+      const collapsedNodeIds = ganttCapture.fields.collapsedNodeIds;
       const projection = projectGantt({
         projectId,
         projectRevision,
         nodes: latestNodes,
         collapsedNodeIds,
       });
-      const windowStart = ganttFields.dateWindowStart ?? projection.minProjectDate ?? '2026-01-01';
-      const windowEnd = ganttFields.dateWindowEnd ?? projection.maxProjectDate ?? '2026-12-31';
-      const granularity = ganttFields.granularity ?? 'month';
-      scope = resolveGanttExportScope({
+      // BF-c080cec2: mirror GanttView — the horizon ruler wins unless `fitted`.
+      const window = resolveGanttExportWindow({
         projection,
-        window: { dateWindowStart: windowStart, dateWindowEnd: windowEnd, granularity },
+        dateWindowStart: ganttCapture.fields.dateWindowStart,
+        dateWindowEnd: ganttCapture.fields.dateWindowEnd,
+        granularity: ganttCapture.fields.granularity,
+        fitted: ganttCapture.fitted,
+      });
+      const ganttScope = resolveGanttExportScope({ projection, window, collapsedNodeIds });
+      scope = ganttScope;
+      previewGanttCapture = Object.freeze({
+        window: ganttScope.window,
         collapsedNodeIds,
+        sessionSnapshot: ganttCapture.sessionSnapshot,
+      });
+    } else if (activeViewId === 'visual' && visualThemeId) {
+      scope = resolveVisualExportScope({
+        projectId,
+        projectRevision,
+        themeId: visualThemeId,
+        nodes: latestNodes,
+        unlockEdges: model.unlockEdges ?? [],
       });
     } else {
       scope = resolveOutlineExportScope(
@@ -3666,8 +3734,14 @@ function PMAppRoot() {
     const docxCounts = summarizeDocxExportCounts({
       scope, nodes: latestNodes, phases: model.phases ?? [], openQuestionsByNode,
     });
-    setExportPreview({ sentence, scope, format: defaultExportFormatForScope(scope), docxCounts });
-  }, [selectedProjectId, outlineModel, activeViewId, visualThemeId, zoomRootId, settleAndCaptureModel]);
+    setExportPreview({
+      sentence,
+      scope,
+      format: defaultExportFormatForScope(scope),
+      docxCounts,
+      ganttCapture: previewGanttCapture,
+    });
+  }, [selectedProjectId, outlineModel, activeViewId, visualThemeId, zoomRootId, settleAndCaptureModel, viewMode]);
 
   // Story 8.5: confirm generation + atomic publish with typed failure states.
   // ScopeStale is re-checked at confirm time; retry republishes the same bytes.
@@ -3719,23 +3793,86 @@ function PMAppRoot() {
     const generatedAt = new Date().toISOString();
 
     if (format === 'pptx') {
-      // PowerPoint: Gantt slide.
-      const vs = (await queryViewState(projectId, 'gantt')).fields;
-      const collapsedNodeIds = vs.collapsedNodeIds;
-      const projection = projectGantt({
-        projectId,
-        projectRevision,
-        nodes: latestNodes,
-        collapsedNodeIds,
-      });
-      const windowStart = vs.dateWindowStart ?? projection.minProjectDate ?? '2026-01-01';
-      const windowEnd = vs.dateWindowEnd ?? projection.maxProjectDate ?? '2026-12-31';
-      const granularity = vs.granularity ?? 'month';
-      const scope = resolveGanttVisibleScope({
-        projection,
-        window: { dateWindowStart: windowStart, dateWindowEnd: windowEnd, granularity },
-        collapsedNodeIds,
-      });
+      // BF-c080cec2: PowerPoint draws the same Gantt window the user verified.
+      let scope: GanttVisibleScopeResult;
+      if (preview.ganttCapture) {
+        // Path A: previewed from Gantt — reuse the verified capture verbatim.
+        // Nothing awaits between this check and the scope below, so the window
+        // cannot be recombined with a later session version.
+        const capture = preview.ganttCapture;
+        if (!ganttSessionRef.current.matches(capture.sessionSnapshot)) {
+          setStatusMessage('Export blocked: the Gantt view changed since the preview was opened.');
+          setExportPreview(null);
+          return;
+        }
+        const projection = projectGantt({
+          projectId,
+          projectRevision,
+          nodes: latestNodes,
+          collapsedNodeIds: capture.collapsedNodeIds,
+        });
+        scope = resolveGanttVisibleScope({
+          projection,
+          window: capture.window,
+          collapsedNodeIds: capture.collapsedNodeIds,
+        });
+      } else {
+        // Path B: previewed from another view — the Gantt lane is still the
+        // source, but only as a viewer, so it always uses the horizon ruler.
+        const coalescer = coalescerRef.current;
+        if (!coalescer) {
+          setStatusMessage('Export blocked: repository not initialized.');
+          setExportPreview(null);
+          return;
+        }
+        const ganttCapture = await captureGanttExportFields({
+          projectId,
+          requireActiveSession: false,
+          session: ganttSessionRef.current,
+          flushAndSettle: () => coalescer.flushAndSettle(projectId, 'gantt'),
+          readFields: async () => (await queryViewState(projectId, 'gantt')).fields,
+        });
+        if (!ganttCapture.ok) {
+          setStatusMessage(`Export blocked: ${ganttCapture.cause}`);
+          setExportPreview(null);
+          return;
+        }
+        // The read awaited, so re-verify the model and scope freshness before use.
+        const latestModel = currentBodyModelRef.current;
+        if (!latestModel || latestModel.projectId !== projectId) {
+          setStatusMessage('Export blocked: the project changed while preparing the export.');
+          setExportPreview(null);
+          return;
+        }
+        const postCaptureStale = checkExportScopeFresh(
+          preview.scope.projectRevision,
+          latestModel.projectRevision,
+        );
+        if (postCaptureStale && !postCaptureStale.ok) {
+          const fb = formatExportFailure(postCaptureStale.failure);
+          setStatusMessage(`${fb.cause} ${fb.resultingState}`);
+          setExportPreview(null);
+          return;
+        }
+        const projection = projectGantt({
+          projectId,
+          projectRevision,
+          nodes: latestNodes,
+          collapsedNodeIds: ganttCapture.fields.collapsedNodeIds,
+        });
+        const window = resolveGanttExportWindow({
+          projection,
+          dateWindowStart: ganttCapture.fields.dateWindowStart,
+          dateWindowEnd: ganttCapture.fields.dateWindowEnd,
+          granularity: ganttCapture.fields.granularity,
+          fitted: ganttCapture.fitted,
+        });
+        scope = resolveGanttVisibleScope({
+          projection,
+          window,
+          collapsedNodeIds: ganttCapture.fields.collapsedNodeIds,
+        });
+      }
 
       const gen = await exportGanttPptx({
         scope,
@@ -4956,7 +5093,12 @@ function PMAppRoot() {
                         });
                       }
                     },
-                    onViewStateChange: (patch) => handleViewStateChange('gantt', patch),
+                    onViewStateChange: (patch) => {
+                      // Recorded before the coalescer's debounce, so an export
+                      // started right after Fit/scale/edit sees this version.
+                      ganttSessionRef.current.recordViewStatePatch(patch);
+                      handleViewStateChange('gantt', patch);
+                    },
                   })
                 : createElement(OutlineView, {
                   key: selectedProjectId,

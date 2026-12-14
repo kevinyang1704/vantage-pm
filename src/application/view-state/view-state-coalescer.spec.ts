@@ -282,3 +282,434 @@ describe('ViewStateCoalescer transient failure retention (Story 25.3 AC 25.3-1/-
     vi.useRealTimers();
   });
 });
+
+const appliedFor = (
+  projectId: string,
+  viewId: ViewId,
+  baseRevision: number,
+  patch: ViewStatePatch,
+): PutViewStateResult => ({
+  kind: 'Applied' as const,
+  snapshot: createViewStateSnapshot({
+    projectId,
+    viewId,
+    viewStateRevision: baseRevision + 1,
+    fields: {
+      dateWindowStart: patch.dateWindowStart ?? null,
+      dateWindowEnd: patch.dateWindowEnd ?? null,
+      granularity: patch.granularity ?? null,
+    },
+  }),
+});
+
+/** A port whose writes stay pending until the test resolves them by index. */
+function deferredPort(): {
+  port: InteractionStatePort;
+  calls: ViewStatePatch[];
+  resolve: (index: number, result: PutViewStateResult) => void;
+} {
+  const resolvers: ((result: PutViewStateResult) => void)[] = [];
+  const calls: ViewStatePatch[] = [];
+  const port: InteractionStatePort = {
+    getViewState: vi.fn(async (pId, vId) =>
+      createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+    ),
+    putViewState: vi.fn((projectId: string, viewId: ViewId, baseRevision: number, patch: ViewStatePatch) => {
+      calls.push(patch);
+      return new Promise<PutViewStateResult>((resolveResult) => {
+        resolvers.push((result) => resolveResult(result));
+      });
+    }),
+  };
+  return {
+    port,
+    calls,
+    resolve: (index, result) => resolvers[index](result),
+  };
+}
+
+const flushMicrotasks = (): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+describe('ViewStateCoalescer.flushAndSettle (BF-c080cec2)', () => {
+  it('flushes a pending patch and waits for its deferred write to land', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({
+        projectId: PROJ_ID,
+        viewId: 'gantt',
+        viewStateRevision: 1,
+        fields: { granularity: 'month' },
+      }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', {
+      dateWindowStart: '2026-06-10',
+      dateWindowEnd: '2026-07-15',
+    });
+
+    let settledWith: unknown = 'unsettled';
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt').then((r) => {
+      settledWith = r;
+      return r;
+    });
+
+    // The write the flush submitted is still awaiting the port.
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+    expect(settledWith).toBe('unsettled');
+
+    resolve(0, appliedFor(PROJ_ID, 'gantt', 1, calls[0]));
+    await flushMicrotasks();
+
+    await expect(settled).resolves.toEqual({ ok: true });
+    expect(coalescer.getSnapshot(PROJ_ID, 'gantt')?.fields.dateWindowStart).toBe('2026-06-10');
+  });
+
+  it('joins an already-in-flight write instead of resolving early', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    // A debounced flush already drained `pendingPatches` and is awaiting the port.
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'quarter' });
+    const inFlight = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    let settledWith: unknown = 'unsettled';
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt').then((r) => {
+      settledWith = r;
+      return r;
+    });
+    await flushMicrotasks();
+    expect(settledWith).toBe('unsettled');
+
+    resolve(0, appliedFor(PROJ_ID, 'gantt', 1, calls[0]));
+    await inFlight;
+    await flushMicrotasks();
+
+    await expect(settled).resolves.toEqual({ ok: true });
+  });
+
+  it('reports a failure for a pending write that fails', async () => {
+    const coalescer = new ViewStateCoalescer(
+      {
+        getViewState: vi.fn(async (pId, vId) =>
+          createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+        ),
+        putViewState: vi.fn(async () => failed('FAILED')),
+      },
+      10,
+      0,
+    );
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const result = await coalescer.flushAndSettle(PROJ_ID, 'gantt');
+
+    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, cause: 'transient' });
+  });
+
+  it('reports a failure for a write that was already in flight when it failed', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const inFlight = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    resolve(0, failed('FAILED'));
+    await inFlight;
+    expect(calls).toHaveLength(1);
+
+    // The failed edit is retained for retry, so the settle must not read as clean:
+    // it re-attempts the write (never resolving on the stale first result).
+    const settledWith: unknown[] = [];
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt').then((r) => {
+      settledWith.push(r);
+      return r;
+    });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+    expect(settledWith).toHaveLength(0);
+
+    resolve(1, failed('FAILED'));
+    const result = await settled;
+    expect(result).toEqual({ ok: false, cause: 'transient' });
+    // Still retained for a bounded retry, never reported as persisted.
+    expect(coalescer.getSnapshot(PROJ_ID, 'gantt')?.fields.granularity).toBe('week');
+  });
+
+  it('reports a failure when the port rejects', async () => {
+    const coalescer = new ViewStateCoalescer(
+      {
+        getViewState: vi.fn(async (pId, vId) =>
+          createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+        ),
+        putViewState: vi.fn(async () => {
+          throw new Error('boom');
+        }),
+      },
+      10,
+      0,
+    );
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { dateWindowStart: '2026-06-10' });
+    const result = await coalescer.flushAndSettle(PROJ_ID, 'gantt');
+
+    expect(result).toEqual({ ok: false, cause: 'boom' });
+  });
+
+  it('reports a conflict when a second StaleBase leaves the edits queued', async () => {
+    const coalescer = new ViewStateCoalescer(
+      {
+        getViewState: vi.fn(async (pId, vId) =>
+          createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 5 }),
+        ),
+        putViewState: vi.fn(async (projectId, viewId) => ({
+          kind: 'StaleBase' as const,
+          snapshot: createViewStateSnapshot({ projectId, viewId, viewStateRevision: 6 }),
+        })),
+      },
+      10,
+      0,
+    );
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 5 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'quarter' });
+    const result = await coalescer.flushAndSettle(PROJ_ID, 'gantt');
+
+    expect(result).toEqual({ ok: false, cause: 'View state write conflicted with a newer revision.' });
+  });
+
+  it('reports a terminal newer-schema refusal as a failure', async () => {
+    const coalescer = new ViewStateCoalescer(
+      {
+        getViewState: vi.fn(async (pId, vId) =>
+          createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+        ),
+        putViewState: vi.fn(async () => failed('UNSUPPORTED_NEWER_SCHEMA')),
+      },
+      10,
+      0,
+    );
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'quarter' });
+    const result = await coalescer.flushAndSettle(PROJ_ID, 'gantt');
+
+    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, cause: 'transient' });
+  });
+
+  it('joins an already-in-flight write that fails while settling', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const inFlight = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    // The settle joins the write the caller already started.
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    resolve(0, failed('FAILED'));
+
+    await expect(settled).resolves.toEqual({ ok: false, cause: 'transient' });
+    await inFlight;
+    // Joining must not re-attempt: exactly one port call, and the edit is kept.
+    expect(calls).toHaveLength(1);
+    expect(coalescer.getSnapshot(PROJ_ID, 'gantt')?.fields.granularity).toBe('week');
+  });
+
+  it('retains a terminal newer-schema failure completed before settling', async () => {
+    const putViewState = vi.fn(async () => failed('UNSUPPORTED_NEWER_SCHEMA'));
+    const coalescer = new ViewStateCoalescer(
+      {
+        getViewState: vi.fn(async (pId, vId) =>
+          createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+        ),
+        putViewState,
+      },
+      10_000,
+      0,
+    );
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', {
+      dateWindowStart: '2026-06-10',
+      dateWindowEnd: '2026-07-15',
+    });
+    // The debounced background Fit flush is refused terminally: the refusal is
+    // never retried, so its promise is gone and no patch stays queued.
+    await coalescer.flush(PROJ_ID, 'gantt');
+    expect(putViewState).toHaveBeenCalledTimes(1);
+
+    // Nothing is pending or in flight, yet the bounds never persisted, so the
+    // retained refusal must still block the export.
+    await expect(coalescer.flushAndSettle(PROJ_ID, 'gantt')).resolves.toEqual({
+      ok: false,
+      cause: 'transient',
+    });
+    expect(putViewState).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains an older terminal failure while a newer disjoint patch applies', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', {
+      dateWindowStart: '2026-06-10',
+      dateWindowEnd: '2026-07-15',
+    });
+    const background = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    // A newer, disjoint field arrives while the older write is still out.
+    coalescer.submitPatch(PROJ_ID, 'gantt', { collapsedNodeIds: ['node-2'] });
+
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+
+    resolve(0, failed('UNSUPPORTED_NEWER_SCHEMA'));
+    await flushMicrotasks();
+    resolve(1, appliedFor(PROJ_ID, 'gantt', 2, calls[1]));
+
+    // The newer write landed, but the older bounds never did.
+    await expect(settled).resolves.toEqual({ ok: false, cause: 'transient' });
+    await background;
+    expect(calls).toHaveLength(2);
+  });
+
+  it('clears a retained terminal failure once a superseding write applies', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const background = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    resolve(0, failed('UNSUPPORTED_NEWER_SCHEMA'));
+    await background;
+    await expect(coalescer.flushAndSettle(PROJ_ID, 'gantt')).resolves.toEqual({
+      ok: false,
+      cause: 'transient',
+    });
+
+    // A later write of the same field lands, so the refusal is superseded.
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'month' });
+    const retry = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+    resolve(1, appliedFor(PROJ_ID, 'gantt', 2, calls[1]));
+    await retry;
+
+    await expect(coalescer.flushAndSettle(PROJ_ID, 'gantt')).resolves.toEqual({ ok: true });
+  });
+
+  it('clears a retained terminal failure on discardState', async () => {
+    const coalescer = new ViewStateCoalescer(
+      {
+        getViewState: vi.fn(async (pId, vId) =>
+          createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+        ),
+        putViewState: vi.fn(async () => failed('UNSUPPORTED_NEWER_SCHEMA')),
+      },
+      10_000,
+      0,
+    );
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    await coalescer.flush(PROJ_ID, 'gantt');
+    await expect(coalescer.flushAndSettle(PROJ_ID, 'gantt')).resolves.toEqual({
+      ok: false,
+      cause: 'transient',
+    });
+
+    // A store swap/restore drops every cached edit, including the refusal.
+    coalescer.discardState();
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 9 }),
+    );
+    await expect(coalescer.flushAndSettle(PROJ_ID, 'gantt')).resolves.toEqual({ ok: true });
+  });
+
+  it('reports suspension when suspend() races the last awaited write', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const inFlight = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+
+    // Restore starts suspending while the settle still awaits the write.
+    const suspending = coalescer.suspend();
+    resolve(0, appliedFor(PROJ_ID, 'gantt', 1, calls[0]));
+    await inFlight;
+    await suspending;
+
+    await expect(settled).resolves.toEqual({
+      ok: false,
+      cause: 'View state persistence is temporarily suspended.',
+    });
+  });
+
+  it('reports a failure while persistence is suspended', async () => {
+    const coalescer = new ViewStateCoalescer(
+      {
+        getViewState: vi.fn(async (pId, vId) =>
+          createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+        ),
+        putViewState: vi.fn(async () => failed('FAILED')),
+      },
+      10,
+    );
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+    await coalescer.suspend();
+
+    const result = await coalescer.flushAndSettle(PROJ_ID, 'gantt');
+
+    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, cause: 'View state persistence is temporarily suspended.' });
+  });
+});
