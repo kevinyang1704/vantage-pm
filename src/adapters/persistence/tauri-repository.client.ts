@@ -302,6 +302,9 @@ export async function queryNativeViewState(projectId: string, viewId: ViewId): P
       dateWindowStart: row.dateWindowStart,
       dateWindowEnd: row.dateWindowEnd,
       granularity: row.granularity as ViewStateFields['granularity'],
+      panX: row.panX ?? 0,
+      panY: row.panY ?? 0,
+      scale: row.scale ?? 1,
       navCollapsed: row.navCollapsed,
     },
   });
@@ -332,6 +335,9 @@ export async function updateNativeViewState(
     dateWindowStart: nextFields.dateWindowStart,
     dateWindowEnd: nextFields.dateWindowEnd,
     granularity: nextFields.granularity,
+    panX: nextFields.panX,
+    panY: nextFields.panY,
+    scale: nextFields.scale,
     navCollapsed: nextFields.navCollapsed,
   };
   await invokeNative<null>('repository_upsert_view_state', { projectId, viewId, row });

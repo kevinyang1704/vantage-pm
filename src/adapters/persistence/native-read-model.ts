@@ -149,6 +149,9 @@ export interface NativeViewStateRow {
   readonly dateWindowStart: string | null;
   readonly dateWindowEnd: string | null;
   readonly granularity: string | null;
+  readonly panX: number;
+  readonly panY: number;
+  readonly scale: number;
   readonly navCollapsed: boolean;
 }
 
