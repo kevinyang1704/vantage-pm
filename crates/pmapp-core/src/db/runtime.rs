@@ -655,6 +655,20 @@ impl RepositoryRuntime {
         rx.await.map_err(|_| RepositoryError::Internal)?
     }
 
+    /// Enqueues `ResumeIntake` synchronously onto the actor's FIFO queue
+    /// without awaiting. Intended for `Drop` guards so intake restoration is
+    /// ordered strictly before any command submitted after the guard drops.
+    ///
+    /// Returns `false` when the queue is momentarily full or the actor is gone;
+    /// callers that must not lose the resume should fall back to
+    /// `resume_intake()` on a Tokio task.
+    pub fn try_resume_intake(&self) -> bool {
+        let (reply, _rx) = oneshot::channel();
+        self.sender
+            .try_send(ActorCommand::ResumeIntake { reply })
+            .is_ok()
+    }
+
     /// Enters restore mode (pauses intake, blocks ordinary open/resume).
     pub async fn begin_restore(&self) -> Result<RestoreBeginState, RepositoryError> {
         self.request(|reply| ActorCommand::BeginRestore { reply }).await
@@ -2526,6 +2540,55 @@ mod tests {
             s2["patch"]["assignmentOverrides"]["018f3a80-0000-7000-8000-000000000021"][0],
             "018f3a80-0000-7000-8000-0000000000b2"
         );
+    }
+
+    /// A `Drop`-based guard cannot await, so `try_resume_intake` must enqueue
+    /// `ResumeIntake` synchronously. If it were spawned instead, a command
+    /// submitted right after the guard dropped could reach the actor first and
+    /// fail with `ShuttingDown` — this pins the FIFO ordering.
+    #[tokio::test]
+    async fn try_resume_intake_enqueues_before_subsequent_apply() {
+        let path = std::env::temp_dir().join(format!(
+            "pmapp-try-resume-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let runtime = RepositoryRuntime::new(path.clone());
+        runtime.open().await.unwrap();
+
+        let command = || {
+            ProductCommand::CreateProject(crate::protocol::commands::CreateProjectCommand {
+                type_name: String::new(),
+                protocol_version: crate::protocol::commands::PROTOCOL_VERSION.to_string(),
+                command_id: "018f3a80-0000-7000-8000-0000000000a2".to_string(),
+                project_id: "018f3a80-0000-7000-8000-0000000000a1".to_string(),
+                base_revision: 0,
+                expected_revision: 1,
+                actor_id: None,
+                name: "After Export".to_string(),
+            })
+        };
+
+        runtime.pause_intake().await.unwrap();
+        assert!(matches!(
+            runtime.apply(command()).await,
+            Err(RepositoryError::ShuttingDown)
+        ));
+
+        assert!(runtime.try_resume_intake(), "queue must accept the enqueue");
+        // No `.await` between the enqueue above and this submission: the
+        // resume sits ahead of the command on the same FIFO queue.
+        assert!(matches!(
+            runtime.apply(command()).await,
+            Ok(ProductCommandResult::ProductCommandApplied(_))
+        ));
+        assert!(!runtime.is_intake_paused());
+
+        runtime.close().await.unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     // ── Restore lifecycle (BF-1239c739) ────────────────────────────────────

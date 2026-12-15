@@ -35,12 +35,77 @@ pub async fn repository_export_package(
     project_id: String,
     dest_path: String,
 ) -> Result<serde_json::Value, RepositoryError> {
-    // Quiesce briefly for a consistent snapshot.
-    let runtime = state.inner().clone();
-    let _ = runtime.pause_intake().await;
+    export_package_inner(state.inner().clone(), project_id, dest_path, || db_path(&app)).await
+}
+
+/// Pauses repository intake for the lifetime of the guard and restores it on
+/// every exit path — success, `?` early return, or panic (E9-FR8).
+///
+/// `Drop` is synchronous while `RepositoryRuntime::resume_intake` is async, so
+/// the guard enqueues `ResumeIntake` synchronously via
+/// `RepositoryRuntime::try_resume_intake`. That keeps the resume strictly
+/// ahead of any command submitted after the guard drops; only when the actor
+/// queue is momentarily full does it fall back to spawning the async await.
+struct IntakePauseGuard {
+    runtime: Option<RepositoryRuntime>,
+}
+
+impl IntakePauseGuard {
+    /// Pauses intake. The guard is inert when the pause itself fails, so a
+    /// caller that never paused cannot resume something else.
+    async fn pause(runtime: RepositoryRuntime) -> Self {
+        if runtime.pause_intake().await.is_ok() {
+            Self {
+                runtime: Some(runtime),
+            }
+        } else {
+            Self { runtime: None }
+        }
+    }
+
+    /// Restores intake and awaits completion, disarming `Drop` only after
+    /// `resume_intake()` returns so cancelling mid-await still falls back to
+    /// `Drop`.
+    async fn resume(mut self) {
+        if let Some(runtime) = self.runtime.as_ref() {
+            let _ = runtime.resume_intake().await;
+        }
+        self.runtime = None;
+    }
+}
+
+impl Drop for IntakePauseGuard {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            if !runtime.try_resume_intake() {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let _ = runtime.resume_intake().await;
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Export body with the database path resolved lazily, so the failure branches
+/// (`db_path`, `snapshot_to`, `package_pmapp`) are reachable from tests.
+async fn export_package_inner<F>(
+    runtime: RepositoryRuntime,
+    project_id: String,
+    dest_path: String,
+    resolve_db: F,
+) -> Result<serde_json::Value, RepositoryError>
+where
+    F: FnOnce() -> Result<PathBuf, RepositoryError>,
+{
+    // Quiesce briefly for a consistent snapshot. The guard resumes intake on
+    // the `?` early returns below and if this task unwinds; the happy path
+    // resumes explicitly so callers observe intake already restored on return.
+    let guard = IntakePauseGuard::pause(runtime).await;
 
     let dest = PathBuf::from(&dest_path);
-    let db = db_path(&app)?;
+    let db = resolve_db()?;
 
     // Snapshot to a temp sibling of the destination, then package it.
     let tmp_snapshot = dest.with_extension("sqlite.tmp");
@@ -48,7 +113,7 @@ pub async fn repository_export_package(
     backup::package_pmapp(&tmp_snapshot, &dest, &project_id, crate::db::schema::CURRENT_SCHEMA_VERSION)?;
     let _ = std::fs::remove_file(&tmp_snapshot);
 
-    let _ = runtime.resume_intake().await;
+    guard.resume().await;
     Ok(serde_json::json!({
         "projectId": project_id,
         "destPath": dest_path,
@@ -217,6 +282,12 @@ pub fn save_portable_project(path: String, bytes: Vec<u8>) -> Result<serde_json:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::commands::{CreateProjectCommand, ProductCommand, ProductCommandResult, PROTOCOL_VERSION};
+    use crate::protocol::RepositoryError;
+    use std::path::Path;
+
+    const PROJECT_ID: &str = "018f3a80-0000-7000-8000-0000000000b1";
+
     use crate::db::handler;
     use crate::db::schema::{CURRENT_SCHEMA_VERSION, PMAPP_APPLICATION_ID};
     use rusqlite::Connection;
@@ -226,6 +297,162 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Opens the real actor runtime on a temp database so the export path
+    /// exercises the same `snapshot_to` / `package_pmapp` code as production.
+    async fn open_runtime(dir: &Path) -> (RepositoryRuntime, PathBuf) {
+        let db = dir.join("pmapp.sqlite");
+        let runtime = RepositoryRuntime::new(db.clone());
+        runtime.open().await.unwrap();
+        (runtime, db)
+    }
+
+    fn create_project_cmd(command_id: &str) -> ProductCommand {
+        ProductCommand::CreateProject(CreateProjectCommand {
+            type_name: String::new(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            command_id: command_id.to_string(),
+            project_id: PROJECT_ID.to_string(),
+            base_revision: 0,
+            expected_revision: 1,
+            actor_id: None,
+            name: "After Export".to_string(),
+        })
+    }
+
+    /// The regression: after any export exit path the actor must accept the
+    /// very next command instead of answering `ShuttingDown` forever.
+    async fn assert_intake_resumed(runtime: &RepositoryRuntime, command_id: &str) {
+        let result = runtime.apply(create_project_cmd(command_id)).await;
+        assert!(
+            matches!(result, Ok(ProductCommandResult::ProductCommandApplied(_))),
+            "intake must be resumed after export, got {result:?}"
+        );
+        assert!(!runtime.is_intake_paused(), "intake_paused must be cleared after export");
+    }
+
+    #[tokio::test]
+    async fn export_resumes_intake_when_db_path_fails() {
+        let dir = temp_dir("db-path-fails");
+        let (runtime, _db) = open_runtime(&dir).await;
+        let paused = runtime.clone();
+        let check = runtime.clone();
+        let dest = dir.join("never.pmapp");
+
+        let result = export_package_inner(
+            runtime,
+            PROJECT_ID.to_string(),
+            dest.to_string_lossy().to_string(),
+            move || {
+                assert!(paused.is_intake_paused(), "export must pause intake before resolving the db path");
+                Err(RepositoryError::Internal)
+            },
+        )
+        .await;
+
+        assert_eq!(result.unwrap_err(), RepositoryError::Internal);
+        assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c1").await;
+    }
+
+    #[tokio::test]
+    async fn export_resumes_intake_when_snapshot_to_fails() {
+        let dir = temp_dir("snapshot-fails");
+        let (runtime, _db) = open_runtime(&dir).await;
+        let paused = runtime.clone();
+        let check = runtime.clone();
+        let dest = dir.join("never.pmapp");
+        let missing = dir.join("missing.sqlite");
+
+        let result = export_package_inner(
+            runtime,
+            PROJECT_ID.to_string(),
+            dest.to_string_lossy().to_string(),
+            move || {
+                assert!(paused.is_intake_paused(), "export must pause intake before the snapshot");
+                Ok(missing)
+            },
+        )
+        .await;
+
+        assert_eq!(result.unwrap_err(), RepositoryError::Internal);
+        assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c2").await;
+    }
+
+    #[tokio::test]
+    async fn export_resumes_intake_when_package_pmapp_fails() {
+        let dir = temp_dir("package-fails");
+        let (runtime, db) = open_runtime(&dir).await;
+        let paused = runtime.clone();
+        let check = runtime.clone();
+        // A directory where the package file must be written: `snapshot_to`
+        // still succeeds on the sibling `.sqlite.tmp` path while
+        // `fs::File::create` fails, portably and without permission tricks.
+        let dest = dir.join("export.pmapp");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let result = export_package_inner(
+            runtime,
+            PROJECT_ID.to_string(),
+            dest.to_string_lossy().to_string(),
+            move || {
+                assert!(paused.is_intake_paused(), "export must pause intake before packaging");
+                Ok(db)
+            },
+        )
+        .await;
+
+        assert_eq!(result.unwrap_err(), RepositoryError::StorageFull);
+        assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c3").await;
+    }
+
+    #[tokio::test]
+    async fn export_resumes_intake_on_panic() {
+        let dir = temp_dir("panics");
+        let (runtime, _db) = open_runtime(&dir).await;
+        let paused = runtime.clone();
+        let check = runtime.clone();
+        let dest = dir.join("never.pmapp");
+
+        let join = tokio::spawn(export_package_inner(
+            runtime,
+            PROJECT_ID.to_string(),
+            dest.to_string_lossy().to_string(),
+            move || -> Result<PathBuf, RepositoryError> {
+                assert!(paused.is_intake_paused(), "export must pause intake before the panic");
+                panic!("simulated failure while intake is paused");
+            },
+        ));
+
+        let err = join.await.expect_err("the export task must unwind");
+        assert!(err.is_panic(), "expected a panic, got {err:?}");
+        assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c4").await;
+    }
+
+    #[tokio::test]
+    async fn export_resumes_intake_on_success() {
+        let dir = temp_dir("success");
+        let (runtime, db) = open_runtime(&dir).await;
+        let paused = runtime.clone();
+        let check = runtime.clone();
+        let dest = dir.join("valid.pmapp");
+
+        let result = export_package_inner(
+            runtime,
+            PROJECT_ID.to_string(),
+            dest.to_string_lossy().to_string(),
+            move || {
+                assert!(paused.is_intake_paused(), "export must pause intake before the snapshot");
+                Ok(db)
+            },
+        )
+        .await;
+
+        let json = result.expect("a healthy export must succeed");
+        assert_eq!(json["verified"], true);
+        assert!(dest.exists(), "the package must be written");
+        assert!(!check.is_intake_paused(), "the success path must resume intake before returning");
+        assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c5").await;
     }
 
     fn valid_package(dir: &Path) -> PathBuf {
