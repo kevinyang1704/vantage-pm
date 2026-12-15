@@ -26,17 +26,25 @@ fn snapshot_hash(snapshot: &Value) -> Result<String, RepositoryError>{
     let project=object.remove("projectId").ok_or_else(invalid)?;
     let name=object.remove("projectName").ok_or_else(invalid)?;
     object.remove("projectRevision");
-    object.insert("schemaVersion".into(), json!(9));
+    object.insert("schemaVersion".into(), json!(10));
     object.insert("exportedAt".into(), json!("2026-01-01T00:00:00.000Z"));
     object.insert("project".into(), json!({
         "id": project,"name": name
     }
     ));
     for key in ["nodes","phases","nodeCustomFields","typeTemplateFields","unlockEdges","findingDismissals","affectedReasons","openQuestions","forecastScenarios"] {
-        if let Some(Value::Array(rows))=object.get_mut(key){
-            let mut keyed=rows.iter().map(|row|Ok((digest(row)?, row.clone()))).collect::<Result<Vec<_>, RepositoryError>>()?;
-            keyed.sort_by(|a, b|a.0.cmp(&b.0));
-            *rows=keyed.into_iter().map(|(_, row)|row).collect();
+        // TypeScript `localSnapshotHash` normalizes absent optional collections to `[]` and never
+        // tolerates a present non-array value, so malformed rows cannot borrow a valid digest.
+        match object.get_mut(key){
+            Some(Value::Array(rows))=>{
+                let mut keyed=rows.iter().map(|row|Ok((digest(row)?, row.clone()))).collect::<Result<Vec<_>, RepositoryError>>()?;
+                keyed.sort_by(|a, b|a.0.cmp(&b.0));
+                *rows=keyed.into_iter().map(|(_, row)|row).collect();
+            }
+            None|Some(Value::Null)=>{
+                object.insert(key.into(), json!([]));
+            }
+            Some(_)=>return Err(invalid()),
         }
     }
     digest(&content)
@@ -225,7 +233,8 @@ fn graph(snapshot: &Value, revision: i64) -> Result<RecoveryGraph, RepositoryErr
         o.entry("planningLevel").or_insert(json!("Feature"));
         result["forecastPlans"]=json!([plan]);
     }
-    if let Some(scenarios)=snapshot.get("forecastScenarios").and_then(Value::as_array){
+    if let Some(scenarios)=snapshot.get("forecastScenarios").filter(|v|!v.is_null()){
+        let scenarios=scenarios.as_array().ok_or_else(invalid)?;
         let mut out=Vec::new();
         for scenario in scenarios{
             let mut row=scenario.clone();
@@ -451,6 +460,82 @@ mod tests {
     }
     fn title(conn: &Connection) -> String{
         conn.query_row("SELECT title FROM nodes WHERE id=?1", [N], |r|r.get(0)).unwrap()
+    }
+    /// TypeScript `validateLocalSnapshot` output shape for the synthetic project (`src/application/portable-file/local-merge.ts`).
+    const GOLDEN_V10: &str="271dc67f52ab2fd5631d47a92cd2d61ea1dec4f250580cdf1e63d2f6abb1aca2";
+    const LEGACY_V9: &str="4e24ce2151d035272cf44b4ce9c876890f2fb6c8122029633a710cf59961fb87";
+    const V10_WITHOUT_SCENARIOS: &str="f85da8cef2114acd97cf6ef0bce67ce7e0f3442c1616425b0214bb6711c9eb39";
+    fn ts_snapshot() -> Value{
+        json!({
+            "projectId": P,"projectName": "Synthetic","projectRevision": 1,
+            "nodes": [{
+                "id": N,"parentId": null,"title": "Before","bodyText": null,"position": "0",
+                "nodeType": null,"startDate": null,"endDate": null,"durationDays": null,
+                "scheduleSourceMode": null,"completed": false,"effortPoints": null,
+                "effortPointsDone": null,"strategicWeight": null,"phaseId": null,
+                "deliveryStatus": "not_started"
+            }
+            ],
+            "phases": [],"nodeCustomFields": [],"typeTemplateFields": [],"unlockEdges": [],
+            "findingDismissals": [],"affectedReasons": [],"openQuestions": []
+        }
+        )
+    }
+    fn ts_state(snapshot: &Value, hash: &str) -> String{
+        json!({
+            "version": 1,"lineageId": P,"replicaId": P,
+            "checkpoints": [{
+                "hash": hash,"snapshot": snapshot
+            }
+            ],"decisions": {
+            }
+            ,"branches": {
+            }
+        }
+        ).to_string()
+    }
+    fn scenarios(value: Value) -> Value{
+        let mut snapshot=ts_snapshot();
+        snapshot["forecastScenarios"]=value;
+        snapshot
+    }
+    #[test]
+    fn snapshot_hash_and_validate_state_match_ts_v10_envelope(){
+        let snapshot=ts_snapshot();
+        assert_eq!(snapshot.get("forecastScenarios"),None);
+        assert_eq!(snapshot_hash(&snapshot).unwrap(),GOLDEN_V10);
+        assert_eq!(snapshot_hash(&scenarios(json!([]))).unwrap(),GOLDEN_V10);
+        assert_eq!(snapshot_hash(&scenarios(Value::Null)).unwrap(),GOLDEN_V10);
+        for variant in [snapshot.clone(), scenarios(json!([])), scenarios(Value::Null)]{
+            assert_eq!(validate_state(&ts_state(&variant,GOLDEN_V10),P),Ok(()));
+            assert_eq!(validate_snapshot(&variant),Ok(()));
+        }
+        let mut conn=setup();
+        operate(&mut conn,"write",json!({
+            "projectId": P,"expectedRevision": 1,"stateJson": ts_state(&snapshot,GOLDEN_V10)
+        }
+        )).unwrap();
+        assert_eq!(read(&conn,P).unwrap(),Some(ts_state(&snapshot,GOLDEN_V10)));
+        for legacy in [LEGACY_V9,V10_WITHOUT_SCENARIOS]{
+            assert!(matches!(validate_state(&ts_state(&snapshot,legacy),P),Err(RepositoryError::InvalidRequest)));
+        }
+        for malformed in [json!({
+        }
+        ), json!("bad"), json!(1), json!(true)]{
+            let variant=scenarios(malformed.clone());
+            assert!(matches!(snapshot_hash(&variant),Err(RepositoryError::InvalidRequest)),"hash accepted {malformed}");
+            assert!(matches!(validate_state(&ts_state(&variant,GOLDEN_V10),P),Err(RepositoryError::InvalidRequest)),"state accepted {malformed}");
+            assert!(matches!(validate_snapshot(&variant),Err(RepositoryError::InvalidRequest)),"snapshot accepted {malformed}");
+        }
+        let mut null_nodes=snapshot.clone();
+        null_nodes["nodes"]=Value::Null;
+        let mut empty_nodes=snapshot.clone();
+        empty_nodes["nodes"]=json!([]);
+        assert_eq!(snapshot_hash(&null_nodes).unwrap(),snapshot_hash(&empty_nodes).unwrap());
+        let mut missing_required=snapshot.clone();
+        missing_required.as_object_mut().unwrap().remove("phases");
+        assert!(matches!(validate_snapshot(&missing_required),Err(RepositoryError::InvalidRequest)));
+        assert!(matches!(validate_snapshot(&null_nodes),Err(RepositoryError::InvalidRequest)));
     }
     #[test]
     fn applies_once_and_recovers_graph_and_metadata_after_intervening_edits(){

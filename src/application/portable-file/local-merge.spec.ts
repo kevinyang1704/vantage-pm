@@ -90,5 +90,16 @@ describe('local file collaboration',()=>{
       expect(local.nodes[0].title).toBe(title);
     }
   });
+  it('matches Rust local_file::snapshot_hash golden v10 envelope digest',()=>{
+    // Golden vector mirrored by crates/pmapp-core/src/db/local_file.rs tests::snapshot_hash_and_validate_state_match_ts_v10_envelope.
+    const golden='271dc67f52ab2fd5631d47a92cd2d61ea1dec4f250580cdf1e63d2f6abb1aca2';
+    const base={projectId:'0198a000-0000-7000-8000-000000000001',projectName:'Synthetic',projectRevision:1,
+      nodes:[{id:'0198a000-0000-7000-8000-000000000002',parentId:null,title:'Before',bodyText:null,position:'0',nodeType:null,startDate:null,endDate:null,durationDays:null,scheduleSourceMode:null,completed:false,effortPoints:null,effortPointsDone:null,strategicWeight:null,phaseId:null,deliveryStatus:'not_started' as const}],
+      phases:[],nodeCustomFields:[],typeTemplateFields:[],unlockEdges:[],findingDismissals:[],affectedReasons:[],openQuestions:[]};
+    expect(localSnapshotHash(base)).toBe(golden);
+    expect(createLocalFileState(base).checkpoints[0].hash).toBe(golden);
+    expect(localSnapshotHash({...base,forecastScenarios:[]})).toBe(golden);
+    expect(createLocalFileState({...base,forecastScenarios:[]}).checkpoints[0].hash).toBe(golden);
+  });
   it('rejects cyclic or invalid snapshots',()=>{expect(()=>validateLocalSnapshot(snapshot([node(2,{parentId:id(2)})]))).toThrow('CycleDetected');});
 });
