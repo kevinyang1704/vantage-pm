@@ -16,7 +16,7 @@ import { useVirtualizer, defaultRangeExtractor } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
 import type { OutlineNodeReadModel, OutlineReadModel } from '../../../application/outline/outline-read-model';
 import { projectVisibleOutline } from '../../../application/outline/outline-visible.projection';
-import { resolveFocusTarget } from '../../../application/outline/outline-focus';
+import { findOutlineItemIndex, resolveFocusTarget } from '../../../application/outline/outline-focus';
 import { createUuidV7 } from '../../../../spikes/phase-0-durability/src/command-receipt';
 import {
   positionBetween,
@@ -452,6 +452,13 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
     rangeExtractor: defaultRangeExtractor,
   });
 
+  // Read the rendered range once per render: it is also the signal that a
+  // `scrollToIndex` mounted a previously off-screen target (see the pending
+  // focus effect below).
+  const virtualItems = virtualizer.getVirtualItems();
+  const virtualRangeStart = virtualItems.length > 0 ? virtualItems[0].index : -1;
+  const virtualRangeEnd = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : -1;
+
   // Imperative handle for Jump to Node and external programmatic focus
   const focusNodeByIdInner = useCallback(
     async (targetNodeId: string): Promise<boolean> => {
@@ -509,9 +516,9 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   useEffect(() => {
     if (!pendingFocusNodeId) return;
 
-    const rowIndex = rows.findIndex((r) => r.nodeId === pendingFocusNodeId);
-    if (rowIndex !== -1) {
-      virtualizer.scrollToIndex(rowIndex, { align: 'auto' });
+    const itemIndex = findOutlineItemIndex(items, pendingFocusNodeId);
+    if (itemIndex !== -1) {
+      virtualizer.scrollToIndex(itemIndex, { align: 'auto' });
       const el = parentRef.current?.querySelector<HTMLElement>(`[data-node-id="${pendingFocusNodeId}"]`);
       if (el && isPhone && sheetNodeId !== null) {
         // The phone detail sheet is modal and owns focus: bring the row into
@@ -539,9 +546,21 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
         setPendingFocusNodeId(null);
       }
       // Element not mounted yet: keep pendingFocusNodeId so this effect
-      // re-runs when the virtualizer's next render mounts the row.
+      // re-runs when the virtualizer's next render mounts the row. That render
+      // is what moves the range, so the range bounds are dependencies too — a
+      // `scrollToIndex` into an unmounted region re-enters here once the row
+      // exists and takes focus.
     }
-  }, [pendingFocusNodeId, rows, virtualizer, editingBodyNodeId, isPhone, sheetNodeId]);
+  }, [
+    pendingFocusNodeId,
+    items,
+    virtualizer,
+    virtualRangeStart,
+    virtualRangeEnd,
+    editingBodyNodeId,
+    isPhone,
+    sheetNodeId,
+  ]);
 
   // Focus and Selection handlers
   const handleRowFocus = useCallback(
@@ -1671,7 +1690,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
           role="presentation"
           style={{ height: `${virtualizer.getTotalSize()}px` }}
         >
-          {virtualizer.getVirtualItems().map((virtualRow) => {
+          {virtualItems.map((virtualRow) => {
             const item = items[virtualRow.index];
             if (!item) return null;
 

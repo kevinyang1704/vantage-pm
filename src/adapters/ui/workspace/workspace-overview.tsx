@@ -53,6 +53,13 @@ export interface WorkspaceOverviewProps {
    * project's Gantt.
    */
   onOpenGantt: (projectId: string) => void;
+  /**
+   * Open one Feature in the Outline through the same guarded project/view
+   * route, switching active project selection when the Feature belongs to a
+   * non-active project (FP-06230a88). The overview stays read-only: opening a
+   * Feature reads, never writes.
+   */
+  onOpenFeature: (projectId: string, featureId: string) => void;
   /** Injected local calendar date for deterministic runs (tests). */
   todayIso?: string | null;
 }
@@ -174,6 +181,7 @@ export function WorkspaceOverview({
   onDeleteProject,
   onOpenTheme,
   onOpenGantt,
+  onOpenFeature,
   todayIso = null,
 }: WorkspaceOverviewProps): React.ReactElement {
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -610,7 +618,12 @@ export function WorkspaceOverview({
                                 {theme.featureCount > 0 && (
                                   <tr className="pm-theme-details-row" hidden={!isOpen}>
                                     <td colSpan={SORT_COLUMNS.length}>
-                                      <ThemeDetailsPanel projectId={project.projectId} theme={theme} open={isOpen} />
+                                      <ThemeDetailsPanel
+                                        projectId={project.projectId}
+                                        theme={theme}
+                                        open={isOpen}
+                                        onOpenFeature={onOpenFeature}
+                                      />
                                     </td>
                                   </tr>
                                 )}

@@ -31,7 +31,7 @@ import {
   type ForecastMilestone,
   type MilestoneGroup,
 } from '../../../application/forecast/forecast-milestones';
-import { useSprintPlanActions } from './use-sprint-plan-actions';
+import { backlogItemPoints, useSprintPlanActions } from './use-sprint-plan-actions';
 import {
   addEngineersScenario,
   buildPriorityTree,
@@ -696,7 +696,7 @@ export function PhoneForecast(props: PhoneForecastProps): React.ReactElement {
                       {trying ? 'Apply or discard the preview to add it' : 'Not in the plan'}
                     </span>
                   </span>
-                  <span className="pm-phone-forecast__item-points">{pts(item.points)}</span>
+                  <span className="pm-phone-forecast__item-points">{pts(backlogItemPoints(item))}</span>
                 </button>
                 </div>
               ))}
@@ -761,7 +761,8 @@ export function PhoneForecast(props: PhoneForecastProps): React.ReactElement {
     const card = board.cards.get(sheet.id) ?? null;
     const item = card ? null : (backlogItems.find((candidate) => candidate.id === sheet.id) ?? null);
     const title = actions.titleOf(sheet.id);
-    const points = card ? (card.remainingPoints ?? card.effortPoints) : (item?.points ?? null);
+    // Weigh what is left of an unplanned item, like a placed card.
+    const points = card ? (card.remainingPoints ?? card.effortPoints) : backlogItemPoints(item);
     const note = card?.blocked
       ? 'Blocked. Clear the blocker before putting it in a sprint.'
       : card && card.dependsOn.length > 0

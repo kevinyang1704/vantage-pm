@@ -19,7 +19,7 @@
 
 import { renderGanttPptx } from './gantt-pptx.renderer';
 import { renderDocx } from './document-docx.renderer';
-import { buildGanttPptxSlidePlan } from '../../application/gantt/gantt-pptx.projection';
+import { buildGanttPptxSlidePlans } from '../../application/gantt/gantt-pptx.projection';
 import type { ExportWorkerRequest, ExportWorkerResponse } from '../../contracts/export-protocol';
 
 export type ExportResultCallback = (res: Extract<ExportWorkerResponse, { type: 'ExportGanttPptxResult' | 'ExportDocxResult' }>) => void;
@@ -157,8 +157,8 @@ export class ExportWorkerClient {
         void (async () => {
           try {
             if (req.type === 'ExportGanttPptx') {
-              const plan = buildGanttPptxSlidePlan(req.planInput);
-              const bytes = await renderGanttPptx(plan);
+              const plans = buildGanttPptxSlidePlans(req.planInput);
+              const bytes = await renderGanttPptx(plans);
               const resp: ExportWorkerResponse = {
                 type: 'ExportGanttPptxResult',
                 requestId: req.requestId,

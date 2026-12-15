@@ -81,6 +81,67 @@ export function ThemeDetailsToggle({ projectId, theme, open, onToggle }: ThemeDe
   );
 }
 
+export interface ThemeDetailsTableProps {
+  readonly projectId: string;
+  readonly themeName: string;
+  /** The rows to render; already paged by the caller. */
+  readonly rows: readonly WorkspaceFeatureRow[];
+  readonly onOpenFeature: (projectId: string, featureId: string) => void;
+}
+
+/**
+ * The read-only Feature table. A Feature title is a button because it is the
+ * one action here — open that Feature in Outline — while the row's other cells
+ * stay static text (FP-06230a88). Pure: state, paging and focus live in
+ * `ThemeDetailsPanel`.
+ */
+export function ThemeDetailsTable({
+  projectId,
+  themeName,
+  rows,
+  onOpenFeature,
+}: ThemeDetailsTableProps): React.ReactElement {
+  return (
+    <table className="pm-theme-details__table">
+      <caption className="pm-theme-details__caption">
+        Feature titles and existing delivery statuses for {themeName}
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col" className="pm-theme-details__th pm-theme-details__th--feature">Feature</th>
+          <th scope="col" className="pm-theme-details__th pm-theme-details__th--status">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((feature) => {
+          const label = untitledFeature(feature.title);
+          return (
+            <tr key={feature.featureId} className="pm-theme-details__row" data-feature-id={feature.featureId}>
+              <td className="pm-theme-details__cell pm-theme-details__feature">
+                <button
+                  type="button"
+                  className="pm-theme-details__feature-btn"
+                  aria-label={`Open ${label} in Outline`}
+                  onClick={() => onOpenFeature(projectId, feature.featureId)}
+                >
+                  {label}
+                </button>
+              </td>
+              <td className="pm-theme-details__cell pm-theme-details__status">
+                <span
+                  className={`pm-theme-details__status-dot pm-theme-details__status-dot--${deliveryStatusModifier(feature.deliveryStatus)}`}
+                  aria-hidden="true"
+                />
+                {deliveryStatusLabel(feature.deliveryStatus)}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 export interface ThemeDetailsPanelProps {
   readonly projectId: string;
   readonly theme: WorkspaceThemeRow;
@@ -91,10 +152,12 @@ export interface ThemeDetailsPanelProps {
    * eagerly renders Features (AC 24.3-6).
    */
   readonly open: boolean;
+  /** Open one Feature in the Outline, switching project first if needed. */
+  readonly onOpenFeature: (projectId: string, featureId: string) => void;
 }
 
 /** The read-only detail section, rendered below the summary table. */
-export function ThemeDetailsPanel({ projectId, theme, open }: ThemeDetailsPanelProps): React.ReactElement | null {
+export function ThemeDetailsPanel({ projectId, theme, open, onOpenFeature }: ThemeDetailsPanelProps): React.ReactElement | null {
   const [page, setPage] = useState(0);
   const paged = useMemo(() => paginateFeatures(theme.features, page), [theme.features, page]);
   const prevRef = useRef<HTMLButtonElement | null>(null);
@@ -146,33 +209,12 @@ export function ThemeDetailsPanel({ projectId, theme, open }: ThemeDetailsPanelP
             <strong className="pm-theme-details__title">{theme.themeName} / Features</strong>
             <span className="pm-theme-details__count">{itemCountPhrase(theme.featureCount)}</span>
           </div>
-          <table className="pm-theme-details__table">
-            <caption className="pm-theme-details__caption">
-              Feature titles and existing delivery statuses for {theme.themeName}
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col" className="pm-theme-details__th pm-theme-details__th--feature">Feature</th>
-                <th scope="col" className="pm-theme-details__th pm-theme-details__th--status">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paged.rows.map((feature) => (
-                <tr key={feature.featureId} className="pm-theme-details__row">
-                  <td className="pm-theme-details__cell pm-theme-details__feature">
-                    {untitledFeature(feature.title)}
-                  </td>
-                  <td className="pm-theme-details__cell pm-theme-details__status">
-                    <span
-                      className={`pm-theme-details__status-dot pm-theme-details__status-dot--${deliveryStatusModifier(feature.deliveryStatus)}`}
-                      aria-hidden="true"
-                    />
-                    {deliveryStatusLabel(feature.deliveryStatus)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ThemeDetailsTable
+            projectId={projectId}
+            themeName={theme.themeName}
+            rows={paged.rows}
+            onOpenFeature={onOpenFeature}
+          />
 
           {paged.pageCount > 1 && (
             <nav className="pm-theme-details__pager" aria-label={`${theme.themeName} feature pages`}>

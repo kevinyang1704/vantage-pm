@@ -39,7 +39,14 @@ import {
 export interface BacklogItem {
   readonly id: string;
   readonly title: string;
+  /** Total estimate, as edited in this pane. */
   readonly points: number | null;
+  /**
+   * Points still to spend (`effortPoints - effortPointsDone` while the item is
+   * in progress). Only used where a Backlog row is weighed against sprint
+   * capacity; the points input above always edits the total estimate.
+   */
+  readonly remainingPoints?: number | null;
   /** True when this item is already ranked in the Priority list. */
   readonly inPlan: boolean;
   /** Adding would overlap an already-selected ancestor/descendant (AC 18.6-4). */

@@ -156,6 +156,31 @@
   color: var(--pm-text-muted);
 }
 
+/* The Feature title is the row's one action (FP-06230a88): a quiet text
+   button, never an outlined box, so the table keeps reading as a table. */
+.pm-theme-details__feature-btn {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pm-text-primary);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: color var(--pm-motion-fast) var(--pm-ease-out);
+}
+
+.pm-theme-details__feature-btn:hover {
+  color: var(--pm-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* ── Phone layout (mobile browser release) ──────────────────────────────
    Mirrors `PHONE_BREAKPOINT_PX` (768) in ../shell/responsive.ts. The overview's
    theme rows stack below the breakpoint (workspace-overview.css), so the
@@ -187,6 +212,10 @@
   .pm-theme-details__pager {
     flex-wrap: wrap;
     row-gap: var(--pm-space-1);
+  }
+
+  .pm-theme-details__feature-btn {
+    min-height: 44px;
   }
 
   .pm-theme-details__page-btn {

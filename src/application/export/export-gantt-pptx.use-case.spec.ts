@@ -8,8 +8,14 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import JSZip from 'jszip';
 import type { GanttVisibleScopeResult } from '../../contracts/gantt';
 import type { ExportDocxResult, ExportGanttPptxResult } from '../../contracts/export-protocol';
+import { validatePptx } from '../../../tests/support/oracles/office-package.oracle';
+import { projectGantt } from '../gantt/gantt.projection';
+import { resolveGanttVisibleScope } from '../gantt/gantt-scope';
+import { createNode, type Node } from '../../domain/tree/node.entity';
+import { computeMaxRowsPerSlide } from '../gantt/gantt-pptx.projection';
 import { ExportWorkerClient } from '../../adapters/export-worker/export-worker.client';
 import { PPTX_MIME } from '../../adapters/export-worker/gantt-pptx.renderer';
 import {
@@ -153,5 +159,121 @@ describe('exportGanttPptx worker ownership (BF-fef976c1)', () => {
     expect(prototypeRequestSpy).not.toHaveBeenCalled();
     expect(clientTerminateSpy).not.toHaveBeenCalled();
     expect(prototypeTerminateSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-slide pagination through the synchronous fallback (FP-516b6882)
+// ---------------------------------------------------------------------------
+
+const EMU_PER_INCH = 914_400;
+
+function toEmu(inches: number): number {
+  return Math.round(inches * EMU_PER_INCH);
+}
+
+/** Flat scope with exactly `rowCount` visible authored rows, in document order. */
+function buildFlatScope(rowCount: number): GanttVisibleScopeResult {
+  const features: Node[] = [];
+  for (let index = 0; index < rowCount; index += 1) {
+    const suffix = (index + 1).toString(16).padStart(12, '0');
+    features.push(
+      createNode({
+        id: `019ffe00-0000-7000-8000-${suffix}`,
+        projectId: PROJECT_ID,
+        position: BigInt(index),
+        title: `Row ${index}`,
+        nodeType: 'Feature',
+        startDate: '2026-01-01',
+        endDate: '2026-01-15',
+        durationDays: 15,
+        scheduleSourceMode: 'start_end',
+      }),
+    );
+  }
+  const projection = projectGantt({
+    projectId: PROJECT_ID,
+    projectRevision: PROJECT_REVISION,
+    nodes: features,
+  });
+  return resolveGanttVisibleScope({
+    projection,
+    window: {
+      dateWindowStart: '2026-01-01',
+      dateWindowEnd: '2026-01-31',
+      granularity: 'month',
+    },
+    collapsedNodeIds: [],
+  });
+}
+
+describe('exportGanttPptx multi-slide pagination (FP-516b6882)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders a multi-slide PPTX through the synchronous fallback and forwards geometry', async () => {
+    // No worker spy: this exercises the real client fallback path end to end.
+    const scope = buildFlatScope(25);
+    const nodes: Node[] = [];
+    const geometry = { slideHeightIn: 5, rowHeightIn: 0.2 };
+    // 5in slide with 0.2in rows: (5 - 0.5 - 0.4 - 0.18) / 0.2 = 19 rows per slide.
+    const perSlide = computeMaxRowsPerSlide(geometry);
+    expect(perSlide).toBe(19);
+    expect(25).toBeGreaterThan(perSlide);
+
+    const result = await exportGanttPptx(buildInput({ scope, nodes, geometry }));
+
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    expect(result.value.mimeType).toBe(PPTX_MIME);
+    expect(result.value.filename).toBe(buildGanttPptxFilename(PROJECT_NAME));
+
+    const bytes = result.value.bytes;
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    const validation = await validatePptx(bytes);
+    expect(validation.valid).toBe(true);
+
+    const zip = await JSZip.loadAsync(bytes);
+    const slideParts = Object.keys(zip.files)
+      .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+      .sort();
+    expect(slideParts).toEqual(['ppt/slides/slide1.xml', 'ppt/slides/slide2.xml']);
+
+    // Custom geometry reached the renderer (5in tall slide).
+    const presentationXml = await zip.file('ppt/presentation.xml')!.async('string');
+    expect(presentationXml).toContain(`cy="${toEmu(5)}"`);
+
+    const readSlide = async (n: number): Promise<string> => {
+      const xml = await zip.file(`ppt/slides/slide${n}.xml`)!.async('string');
+      return xml;
+    };
+    const extractTexts = (xml: string): ReadonlyArray<string> => {
+      const texts: string[] = [];
+      const re = /<a:t>([^<]*)<\/a:t>/g;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(xml)) !== null) texts.push(match[1]);
+      return texts;
+    };
+
+    for (const page of [1, 2]) {
+      const texts = extractTexts(await readSlide(page));
+      // Repeated header chrome + scale window on both slides.
+      expect(texts).toContain('Hierarchy');
+      expect(texts.some((t) => t.includes('1 Jan 2026 – 31 Jan 2026 (Month)'))).toBe(true);
+      // Page-numbered footer.
+      expect(texts.some((t) => t.includes(`${PROJECT_NAME} — Generated 24 Aug 2026 — Page ${page} of 2`))).toBe(
+        true,
+      );
+      // Its own rows only.
+      const firstOwn = (page - 1) * perSlide;
+      const lastOwn = Math.min(25, page * perSlide) - 1;
+      for (const title of [`Row ${firstOwn}`, `Row ${lastOwn}`]) expect(texts).toContain(title);
+    }
+
+    const page1Texts = extractTexts(await readSlide(1));
+    expect(page1Texts).not.toContain(`Row ${perSlide}`);
+    const page2Texts = extractTexts(await readSlide(2));
+    expect(page2Texts).not.toContain(`Row ${perSlide - 1}`);
   });
 });

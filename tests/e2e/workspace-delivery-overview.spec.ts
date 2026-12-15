@@ -418,6 +418,113 @@ test.describe('Epic 24.4: integrated journey', () => {
   });
 });
 
+/**
+ * FP-06230a88 — a Feature title in an expanded theme panel is the way into that
+ * Feature. The route is a guarded project switch plus `focusNodeById`, so the
+ * properties worth pinning in a browser are: the Outline really opens on that
+ * project (even when the clicked row belongs to a project that is not active),
+ * the requested row is scrolled into the viewport and focused, rows that start
+ * outside the virtualized window still get focus, and none of it writes.
+ */
+test.describe('FP-06230a88: open a Feature in the Outline from the overview', () => {
+  const MEASUREMENT_THEME_ID = '019ffea0-0001-7000-8000-000000000001';
+  const SEGMENT_FEATURE_ID = '019ffea0-0011-7000-8000-000000000004';
+
+  test('clicking a Feature title opens that project in Outline, focused, with no write', async ({ browser }) => {
+    const page = await openEpic24Workspace(browser, PRODUCT_APP_URL);
+
+    const card = page.locator('.pm-project-card', { hasText: 'Epic 24 Canonical' });
+    const revisionBefore = await card.locator('.pm-project-card-revision').textContent();
+
+    const row = card.locator(`.pm-theme-row[data-theme-id="${MEASUREMENT_THEME_ID}"]`);
+    await row.getByRole('button', { name: /View 5 features in Measurement at scale/ }).click();
+
+    const panel = card.locator('[id^="pm-theme-details-"]').first();
+    const featureButton = panel.getByRole('button', { name: 'Open Segment comparisons in Outline' });
+    await expect(featureButton).toBeVisible();
+    await featureButton.click();
+
+    // The Outline opens on the clicked project and focuses the clicked row.
+    const targetRow = page.locator(`[data-node-id="${SEGMENT_FEATURE_ID}"]`);
+    await expect(page.locator('.pm-outline-view').first()).toBeVisible({ timeout: 15_000 });
+    await expect(targetRow).toBeVisible();
+    await expect(targetRow.locator('input.pm-outline-row__title-input')).toBeFocused();
+
+    // Zero-write: no product command ran, so the revision the card read stands.
+    await page.getByRole('button', { name: 'Overview', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Workspace' })).toBeVisible();
+    await expect(
+      page.locator('.pm-project-card', { hasText: 'Epic 24 Canonical' }).locator('.pm-project-card-revision'),
+    ).toHaveText(revisionBefore ?? '');
+
+    await page.context().close();
+  });
+
+  test('Enter on a Feature in a non-active project card switches project and focuses it', async ({ browser }) => {
+    const page = await openEpic24Workspace(browser, PRODUCT_APP_URL);
+    await expect(page.locator('.pm-project-card')).toHaveCount(2);
+
+    // Boot picks the alphabetically first project, which is the imported
+    // Canonical one, so explicitly activate the other project on the shelf
+    // while the overview stays open. Navigating from the Canonical card then
+    // proves the switch happens before focus is handed over.
+    const otherProjectButton = page
+      .locator('.pm-side-nav__project')
+      .filter({ hasNotText: /Epic 24 Canonical/ })
+      .first();
+    await otherProjectButton.click();
+    await expect(otherProjectButton).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('.pm-side-nav__project[aria-current="true"]')).not.toHaveText(/Epic 24 Canonical/);
+    await expect(page.getByRole('heading', { name: 'Workspace' })).toBeVisible();
+
+    const card = page.locator('.pm-project-card', { hasText: 'Epic 24 Canonical' });
+    const row = card.locator(`.pm-theme-row[data-theme-id="${MEASUREMENT_THEME_ID}"]`);
+    await row.getByRole('button', { name: /View 5 features in Measurement at scale/ }).click();
+
+    const featureButton = card.getByRole('button', { name: 'Open Experiment event collection in Outline' });
+    await featureButton.focus();
+    await featureButton.press('Enter');
+
+    await expect(page.locator('.pm-outline-view').first()).toBeVisible({ timeout: 15_000 });
+    const targetRow = page.locator('[data-node-id="019ffea0-0011-7000-8000-000000000001"]');
+    await expect(targetRow).toBeVisible();
+    await expect(targetRow.locator('input.pm-outline-row__title-input')).toBeFocused();
+
+    // The side nav now marks the Feature's own project as current.
+    await expect(
+      page.locator('.pm-side-nav__project[aria-current="true"]'),
+    ).toHaveText(/Epic 24 Canonical/);
+
+    await page.context().close();
+  });
+
+  test('a Feature on page 3 of a 120-Feature theme is scrolled into view and focused', async ({ page }) => {
+    await page.goto(PRODUCT_APP_URL);
+    await importEpic24Project(page, largeThemeProject(120));
+    await expect(page.getByRole('heading', { name: 'Workspace' })).toBeVisible();
+
+    const card = page.locator('.pm-project-card', { hasText: 'Epic 24 Large' });
+    await card.getByRole('button', { name: /View 120 features/ }).click();
+    const panel = card.locator('[id^="pm-theme-details-"]').first();
+
+    await panel.getByRole('button', { name: 'Next' }).click();
+    await expect(panel.locator('.pm-theme-details__page-state')).toContainText('Page 2 of 3');
+    await panel.getByRole('button', { name: 'Next' }).click();
+    await expect(panel.locator('.pm-theme-details__page-state')).toContainText('Page 3 of 3');
+
+    // Row 115 of 120 sits far below the Outline's first virtualized window, so
+    // focus can only land once the range moved and mounted it.
+    const targetId = '019ffea0-0014-7000-8000-000000000073';
+    await panel.getByRole('button', { name: 'Open Paged Feature 115 in Outline' }).click();
+
+    const targetRow = page.locator(`[data-node-id="${targetId}"]`);
+    await expect(page.locator('.pm-outline-view').first()).toBeVisible({ timeout: 15_000 });
+    await expect(targetRow).toBeVisible();
+    await expect(targetRow).toBeInViewport();
+    await expect(targetRow.locator('input.pm-outline-row__title-input')).toBeFocused();
+  });
+});
+
 test.describe('Epic 25.4: focus after deletion', () => {
   test('AC 25.4-1: deleting a project moves focus to a surviving control, never <body>', async ({ page }) => {
     await page.goto(PRODUCT_APP_URL);

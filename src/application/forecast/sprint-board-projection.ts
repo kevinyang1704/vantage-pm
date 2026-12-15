@@ -126,7 +126,15 @@ export function sprintStartDate(plan: ForecastPlan, sprint: number): string | nu
   return addDays(startDate, (sprint - startSprintOrdinal) * sprintLengthDays);
 }
 
-function remainingOf(row: SprintBoardRow | undefined): number | null {
+/**
+ * Points still to spend on an item: the estimate minus what is done while it
+ * is in progress (never negative), the full estimate otherwise. Null when the
+ * item has no estimate or is not a live row. Exported so a Backlog row that is
+ * not on the board yet is weighed by exactly the same rule as a placed card.
+ */
+export function remainingOf(
+  row: Pick<SprintBoardRow, 'effortPoints' | 'effortPointsDone' | 'deliveryStatus' | 'invalid'> | undefined,
+): number | null {
   if (!row || row.invalid || row.effortPoints === null) return null;
   if (row.deliveryStatus === 'in_progress' && typeof row.effortPointsDone === 'number') {
     return Math.max(row.effortPoints - row.effortPointsDone, 0);

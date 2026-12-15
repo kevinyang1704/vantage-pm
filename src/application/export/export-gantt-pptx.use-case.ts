@@ -15,6 +15,7 @@ import type { Phase } from '../../domain/phase/phase.entity';
 import type { Node } from '../../domain/tree/node.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
 import { ExportWorkerClient } from '../../adapters/export-worker/export-worker.client';
+import type { GanttPptxGeometryConfig } from '../gantt/gantt-pptx.projection';
 import { PPTX_MIME } from '../../adapters/export-worker/gantt-pptx.renderer';
 import { createUuidV7 } from '../../../spikes/phase-0-durability/src/command-receipt';
 
@@ -31,6 +32,7 @@ export interface ExportGanttPptxUseCaseInput {
   readonly projectId: string;
   readonly projectRevision: number;
   readonly generatedAt: string; // injected clock, ISO instant
+  readonly geometry?: Partial<GanttPptxGeometryConfig>;
   readonly client?: ExportWorkerClient;
 }
 
@@ -60,6 +62,7 @@ export async function exportGanttPptx(
         unlockEdges: input.unlockEdges,
         projectName: input.projectName,
         generatedAt: input.generatedAt,
+        ...(input.geometry ? { geometry: input.geometry } : {}),
       },
       projectId: input.projectId,
       projectRevision: input.projectRevision,

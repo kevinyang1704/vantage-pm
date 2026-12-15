@@ -10,7 +10,7 @@
 
 import { renderGanttPptx } from './gantt-pptx.renderer';
 import { renderDocx } from './document-docx.renderer';
-import { buildGanttPptxSlidePlan } from '../../application/gantt/gantt-pptx.projection';
+import { buildGanttPptxSlidePlans } from '../../application/gantt/gantt-pptx.projection';
 import type {
   ExportWorkerRequest,
   ExportWorkerResponse,
@@ -22,8 +22,8 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
 
   try {
     if (msg.type === 'ExportGanttPptx') {
-      const plan = buildGanttPptxSlidePlan(msg.planInput);
-      const bytes = await renderGanttPptx(plan);
+      const plans = buildGanttPptxSlidePlans(msg.planInput);
+      const bytes = await renderGanttPptx(plans);
       const resp: ExportWorkerResponse = {
         type: 'ExportGanttPptxResult',
         requestId: msg.requestId,

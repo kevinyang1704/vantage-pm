@@ -174,7 +174,7 @@ import { projectCoherenceReview } from '../application/review/coherence-review.p
 import { CoherenceReviewPanel } from '../adapters/ui/review/coherence-review-panel';
 import { AffectedWorkPanel } from '../adapters/ui/review/affected-work-panel';
 import { sprintsForAffectedWork } from '../application/forecast/affected-work-sprints';
-import { buildSprintBoard } from '../application/forecast/sprint-board-projection';
+import { buildSprintBoard, remainingOf } from '../application/forecast/sprint-board-projection';
 import { localTodayIso } from '../adapters/ui/workspace/use-local-today';
 import type { ViewId } from '../contracts/view-state';
 import type { WorkspaceOverviewProjection } from '../contracts/workspace-overview';
@@ -185,7 +185,12 @@ import type { SyncState } from '../domain/collaboration/sync-state';
 import type { WorkspaceRegistry } from '../contracts/workspace';
 import { WorkspaceNameDialog } from '../adapters/ui/workspace/workspace-name-dialog';
 import { formatWorkspaceDeleteRefusal } from '../domain/workspace/workspace.policy';
-import { decideProjectSwitch } from '../application/workspace/decide-project-switch';
+import {
+  decideProjectSwitch,
+  loadAndCommitProjectSwitch,
+  resolveOutgoingSessionFocus,
+} from '../application/workspace/decide-project-switch';
+import { resolveZoomRootForFocusTarget } from '../application/outline/outline-focus';
 import {
   createDefaultSessionViewContext,
   sessionViewContextKey,
@@ -276,6 +281,17 @@ const toDomainNodes = outlineToDomainNodes;
  * the click whenever local storage was slow to acknowledge an edit.
  */
 const QUEUE_SETTLE_POLLS = 100;
+
+/**
+ * Where a guarded project switch should land (FP-06230a88). `focusNodeId`
+ * names the node the Outline must scroll to and focus once the switch commits;
+ * `targetView` chooses the view the switch opens. Both optional, so every
+ * existing caller keeps its "open whatever project state was saved" behaviour.
+ */
+type ProjectSwitchOptions = Readonly<{
+  targetView?: 'outline' | 'visual' | 'gantt' | 'forecast';
+  focusNodeId?: string;
+}>;
 
 /** BF-a6189eaf: a brief save still running when an export's wait budget ran out. */
 const SAVE_NOT_SETTLED_CAUSE = 'A brief is still saving. Try the export again in a moment.';
@@ -1482,7 +1498,10 @@ function PMAppRoot() {
   }, [projects, startupLoading, startupError]);
 
   const switchProjectInner = useCallback(
-    async (targetProjectId: string): Promise<
+    async (
+      targetProjectId: string,
+      options?: ProjectSwitchOptions,
+    ): Promise<
       | Readonly<{ kind: 'NoOp' }>
       | Readonly<{ kind: 'Blocked'; cause: string }>
       | Readonly<{ kind: 'Switched'; projectId: string; restoredFocusedNodeId: string | null; initialCollapsedNodeIds: readonly string[] }>
@@ -1503,7 +1522,16 @@ function PMAppRoot() {
         }
       }
 
-      if (targetProjectId === currentProjectId && viewMode === 'project' && outlineModel !== null) {
+      // A navigation request (open this Feature in Outline, switch to this
+      // view) is never a no-op: even for the project already open it has to
+      // retarget the view and hand focus to the requested node.
+      const isNavigationRequest = Boolean(options?.focusNodeId ?? options?.targetView);
+      if (
+        !isNavigationRequest &&
+        targetProjectId === currentProjectId &&
+        viewMode === 'project' &&
+        outlineModel !== null
+      ) {
         return Object.freeze({ kind: 'NoOp' });
       }
 
@@ -1544,61 +1572,115 @@ function PMAppRoot() {
         if (flushResult && flushResult.kind === 'Failed') {
           setStatusMessage('View state could not be saved before switching.');
         }
-
-        sessionContextRef.current.set(sessionViewContextKey(currentProjectId, 'outline'), {
-          focusedNodeId,
-          focusReturnNodeId: null,
-        });
       }
 
-      const model = await queryProjectNodes(targetProjectId);
-      const vs = await queryViewState(targetProjectId, 'outline');
+      // Every fallible read completes inside `loadProjectSwitchData` before the
+      // synchronous commit below runs. A rejected read therefore leaves view
+      // mode, selected project, outline model, zoom root, pending focus and the
+      // view-state lane exactly as they were — the caller surfaces the error and
+      // the user stays where they are (FP-06230a88).
+      const analysisClient = analysisClientRef.current;
+      const loaded = await loadAndCommitProjectSwitch(
+        targetProjectId,
+        {
+          queryProjectNodes,
+          queryViewState,
+          queryAffectedReasons,
+          queryAnalysisSnapshot: analysisClient ? queryAnalysisSnapshot : null,
+          queryProjects,
+        },
+        (data) => {
+          // Leaving a project: drop its retained refresh chain so the session
+          // does not hold one promise per visited project id forever. The next
+          // refresh after a return starts a fresh chain (Story 21.13 D1 AC 4).
+          if (currentProjectId) {
+            // Only save focus that belongs to the project being left: a shelf
+            // selection in Workspace Overview changes the selection without
+            // reloading the outline, so the focused node can be a foreign id.
+            const outgoingFocus = resolveOutgoingSessionFocus({
+              outgoingProjectId: currentProjectId,
+              loadedOutlineProjectId: outlineModel?.projectId ?? null,
+              loadedOutlineNodes: outlineModel?.nodes ?? [],
+              focusedNodeId,
+            });
+            if (outgoingFocus.shouldSave) {
+              sessionContextRef.current.set(sessionViewContextKey(currentProjectId, 'outline'), {
+                focusedNodeId: outgoingFocus.focusedNodeId,
+                focusReturnNodeId: null,
+              });
+            }
+            forecastRefreshChainRef.current.evict(currentProjectId);
+          }
 
-      // Leaving a project: drop its retained refresh chain so the session
-      // does not hold one promise per visited project id forever. The next
-      // refresh after a return starts a fresh chain (Story 21.13 D1 AC 4).
-      if (currentProjectId) {
-        forecastRefreshChainRef.current.evict(currentProjectId);
-      }
+          // A requested Feature may sit outside the saved zoom subtree, where
+          // the Outline could not focus it at all. Widen the zoom (view-state
+          // lane only: no product command, no project revision) just enough to
+          // make the target reachable.
+          const requestedFocusNodeId = options?.focusNodeId ?? null;
+          const savedZoomRootId = data.outlineViewState.fields.zoomRootId;
+          const effectiveZoomRootId = resolveZoomRootForFocusTarget(
+            data.model.nodes,
+            savedZoomRootId,
+            requestedFocusNodeId,
+          );
 
-      coalescer.setSnapshot(vs);
-      const vsVisual = await queryViewState(targetProjectId, 'visual');
-      coalescer.setSnapshot(vsVisual);
-      const vsGantt = await queryViewState(targetProjectId, 'gantt');
-      coalescer.setSnapshot(vsGantt);
+          coalescer.setSnapshot(data.outlineViewState);
+          coalescer.setSnapshot(data.visualViewState);
+          coalescer.setSnapshot(data.ganttViewState);
+          if (effectiveZoomRootId !== savedZoomRootId) {
+            coalescer.submitPatch(targetProjectId, 'outline', { zoomRootId: effectiveZoomRootId });
+          }
+
+          // Handed to the post-switch focus effect below. Cleared on every other
+          // switch so a stale target can never steal focus later.
+          pendingOutlineFocusRef.current = requestedFocusNodeId
+            ? { projectId: targetProjectId, nodeId: requestedFocusNodeId }
+            : null;
+
+          setViewMode('project');
+          if (options?.targetView) setActiveViewId(options.targetView);
+          setSelectedProjectId(targetProjectId);
+          applyOutlineModel(data.model);
+          setZoomRootId(effectiveZoomRootId);
+          setFocusedThemeId(data.outlineViewState.fields.focusedThemeId);
+          searchIndexRef.current.rebuildFromNodes(data.model.nodes);
+          setAffectedReasons(data.affectedReasons);
+          if (analysisClient && data.analysisSnapshot) {
+            analysisClient.sendSnapshot(data.analysisSnapshot);
+            requestForecastFromSnapshot(data.analysisSnapshot);
+          }
+          setProjects(data.projects);
+        },
+      );
 
       const restoredFocusedNodeId =
         sessionContextRef.current.get(sessionViewContextKey(targetProjectId, 'outline'))?.focusedNodeId ?? null;
-
-      setViewMode('project');
-      setSelectedProjectId(targetProjectId);
-      applyOutlineModel(model);
-      setZoomRootId(vs.fields.zoomRootId);
-      setFocusedThemeId(vs.fields.focusedThemeId);
-      searchIndexRef.current.rebuildFromNodes(model.nodes);
-      setAffectedReasons(await queryAffectedReasons(targetProjectId));
-      if (analysisClientRef.current) {
-        const snap = await queryAnalysisSnapshot(targetProjectId);
-        analysisClientRef.current.sendSnapshot(snap);
-        requestForecastFromSnapshot(snap);
-      }
-      setProjects(await queryProjects());
 
       return Object.freeze({
         kind: 'Switched',
         projectId: targetProjectId,
         restoredFocusedNodeId,
-        initialCollapsedNodeIds: vs.fields.collapsedNodeIds,
+        initialCollapsedNodeIds: loaded.outlineViewState.fields.collapsedNodeIds,
       });
     },
-    [selectedProjectId, focusedNodeId, outlineModel, viewMode, applyOutlineModel],
+    [selectedProjectId, focusedNodeId, outlineModel, viewMode, applyOutlineModel, requestForecastFromSnapshot],
   );
 
   /** The view to open once an in-progress entry from the workspace overview finishes. */
   const pendingEntryViewRef = useRef<'outline' | 'visual' | 'gantt' | 'forecast' | null>(null);
 
+  /**
+   * The node a just-committed switch must focus once the Outline has rendered
+   * it (FP-06230a88). Set inside the synchronous switch commit and consumed by
+   * the focus-restoration effect below, which runs after that commit paints.
+   */
+  const pendingOutlineFocusRef = useRef<{ projectId: string; nodeId: string } | null>(null);
+
   const switchProject = useCallback(
-    async (targetProjectId: string): Promise<
+    async (
+      targetProjectId: string,
+      options?: ProjectSwitchOptions,
+    ): Promise<
       | Readonly<{ kind: 'NoOp' }>
       | Readonly<{ kind: 'Blocked'; cause: string }>
       | Readonly<{ kind: 'Switched'; projectId: string; restoredFocusedNodeId: string | null; initialCollapsedNodeIds: readonly string[] }>
@@ -1614,7 +1696,7 @@ function PMAppRoot() {
         while (pendingBodySavesRef.current.size > 0) {
           await Promise.all([...pendingBodySavesRef.current.values()].map((save) => save.completion));
         }
-        return await switchProjectInner(targetProjectId);
+        return await switchProjectInner(targetProjectId, options);
       } finally {
         isSwitchingRef.current = false;
       }
@@ -1623,12 +1705,24 @@ function PMAppRoot() {
   );
 
   // Focus restoration after a switch commits (AC4).
-  // Fallback chain: restored focusedNodeId → zoomRootId → first visible row → tree container.
+  // Fallback chain: pending Feature target → restored focusedNodeId →
+  // zoomRootId → first visible row → tree container.
   useEffect(() => {
-    if (!selectedProjectId || !outlineModel) return;
+    if (viewMode !== 'project' || activeViewId !== 'outline') return;
+    if (!selectedProjectId || !outlineModel || outlineModel.projectId !== selectedProjectId) return;
+
+    // A pending target is the row the user just asked for from the overview; it
+    // is tried first and cleared so a later switch cannot replay it.
+    const pending =
+      pendingOutlineFocusRef.current?.projectId === selectedProjectId
+        ? pendingOutlineFocusRef.current.nodeId
+        : null;
+    if (pending !== null) pendingOutlineFocusRef.current = null;
+
     const session = sessionContextRef.current.get(sessionViewContextKey(selectedProjectId, 'outline'));
     const vs = coalescerRef.current?.getSnapshot(selectedProjectId, 'outline');
     const candidates = [
+      pending,
       session?.focusedNodeId ?? null,
       vs?.fields.zoomRootId ?? zoomRootId,
     ].filter((id): id is string => id !== null);
@@ -3442,6 +3536,8 @@ function PMAppRoot() {
         id: n.id,
         title: n.title,
         points: n.effortPoints,
+        // Capacity is weighed against what is left, as buildSprintBoard does.
+        remainingPoints: remainingOf(n),
         inPlan: selectedSet.has(n.id),
         overlap: blocker !== null,
         blockedBy: blocker,
@@ -4862,6 +4958,27 @@ function PMAppRoot() {
                 setViewMode('project');
               } else if (outcome.kind === 'Blocked') {
                 setStatusMessage(outcome.cause);
+              }
+            })();
+          },
+          onOpenFeature: (projectId, featureId) => {
+            void (async () => {
+              // One guarded route for both cases: the feature's own project and
+              // a non-active project. All fallible reads complete before any
+              // navigation state changes, so a failure leaves the overview in
+              // place and surfaces why (FP-06230a88).
+              setStatusMessage(null);
+              try {
+                const outcome = await switchProject(projectId, {
+                  targetView: 'outline',
+                  focusNodeId: featureId,
+                });
+                if (outcome.kind === 'Blocked') {
+                  setStatusMessage(outcome.cause);
+                }
+              } catch (err) {
+                console.error('[workspace] open feature failed:', err);
+                setStatusMessage('The feature could not be opened. Your projects are safe; try again.');
               }
             })();
           },

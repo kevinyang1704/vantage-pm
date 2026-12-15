@@ -20,6 +20,19 @@ import {
 } from '../../../application/forecast/sprint-board-projection';
 import { evaluateSprintPlanChange, type SprintPlanVerdict } from '../../../domain/forecast/sprint-placement.policy';
 
+/**
+ * Placement points for a Backlog item: remaining points when known, else the
+ * total estimate. Kept separate from `points` so the Backlog's effort input
+ * keeps editing the total estimate, and spelled with `??` so an item with
+ * nothing left (`remainingPoints: 0`) is not silently treated as unestimated
+ * or as its full estimate.
+ */
+export function backlogItemPoints(
+  item: Pick<BacklogItem, 'points' | 'remainingPoints'> | null | undefined,
+): number | null {
+  return item?.remainingPoints ?? item?.points ?? null;
+}
+
 export type SprintPlanCommit = (sprintPlan: ForecastSprintPlan, success: string, addFeatureId?: string) => void;
 
 export interface SprintPlanActionsInput {
@@ -75,8 +88,9 @@ export function useSprintPlanActions(input: SprintPlanActionsInput): SprintPlanA
         blocked: card.blocked,
       };
     }
+    // Not on the board yet: weigh what is left of it, like a placed card.
     const item = backlogItems.find((candidate) => candidate.id === id);
-    return { id, points: item?.points ?? null, delivered: deliveredIds.has(id), blocked: false };
+    return { id, points: backlogItemPoints(item), delivered: deliveredIds.has(id), blocked: false };
   };
 
   const verdictFor = (id: string, sprint: number): SprintPlanVerdict => evaluateSprintDrop(board, dropItem(id), sprint);

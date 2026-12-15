@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createForecastConfiguration, createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
-import { buildSprintBoard, currentSprintOrdinal, evaluateSprintCapacity, evaluateSprintDrop } from './sprint-board-projection';
+import {
+  buildSprintBoard,
+  currentSprintOrdinal,
+  evaluateSprintCapacity,
+  evaluateSprintDrop,
+  remainingOf,
+} from './sprint-board-projection';
 
 const P = '019ffe00-0000-7000-8000-0000000000f1';
 const A = '019ffe00-0000-7000-8000-0000000000a1';
@@ -149,5 +155,21 @@ describe('buildSprintBoard', () => {
       asOfDate,
     })!;
     expect(evaluateSprintDrop(deliveredBoard, unplannedX, 1)).toMatchObject({ ok: true });
+  });
+});
+
+describe('remainingOf', () => {
+  it('counts only the points left on an in-progress item, and never guesses', () => {
+    expect(remainingOf({ effortPoints: 8, effortPointsDone: 5, deliveryStatus: 'in_progress' })).toBe(3);
+    expect(remainingOf({ effortPoints: 8, effortPointsDone: 8, deliveryStatus: 'in_progress' })).toBe(0);
+    // Over-reporting progress is clamped rather than going negative.
+    expect(remainingOf({ effortPoints: 8, effortPointsDone: 10, deliveryStatus: 'in_progress' })).toBe(0);
+    // Done points only count while the item is actually in progress.
+    expect(remainingOf({ effortPoints: 8, effortPointsDone: null, deliveryStatus: 'in_progress' })).toBe(8);
+    expect(remainingOf({ effortPoints: 8, effortPointsDone: 5, deliveryStatus: 'not_started' })).toBe(8);
+    expect(remainingOf({ effortPoints: 8, effortPointsDone: 5, deliveryStatus: 'delivered' })).toBe(8);
+    expect(remainingOf({ effortPoints: null, effortPointsDone: 5, deliveryStatus: 'in_progress' })).toBeNull();
+    expect(remainingOf({ effortPoints: 8, effortPointsDone: 5, deliveryStatus: 'in_progress', invalid: true })).toBeNull();
+    expect(remainingOf(undefined)).toBeNull();
   });
 });
