@@ -1,6 +1,6 @@
 import { boundHistoryFixture, envelopeFixture } from './recovery-fixtures.test-only';
 import { describe, expect, it, vi } from 'vitest';
-import { createCollaborationService, remoteTargets, type SyncRepository } from './collaboration-service';
+import { createCollaborationService, remoteTargets, type CollaborationService, type CollaborationTerminal, type SyncRepository } from './collaboration-service';
 import { CollaborationTransport, type WebSocketLike } from '../../adapters/platform/collaboration-transport';
 import { emptyOutbox, type OutboxState } from './sync-client';
 import type { ProductCommand, ProductCommandResult } from '../../contracts/repository-commands';
@@ -12,7 +12,7 @@ const commandId = '019ff100-0000-7000-8000-0000000000b0';
 const command: ProductCommand = { type: 'SetNodeTitle', protocolVersion: PROTOCOL_VERSION,
   commandId, projectId, baseRevision: 0, expectedRevision: 1, nodeId, title: 'Synthetic' };
 
-async function setup(initial: OutboxState = Object.freeze({ ...emptyOutbox(), streamEpoch: 1, resyncRequired: false }), extra: Partial<Pick<Parameters<typeof createCollaborationService>[0], 'setTimer' | 'clearTimer'>> = {}) {
+async function setup(initial: OutboxState = Object.freeze({ ...emptyOutbox(), streamEpoch: 1, resyncRequired: false }), extra: Partial<Pick<Parameters<typeof createCollaborationService>[0], 'setTimer' | 'clearTimer' | 'onStateChange'>> = {}) {
   const socket: WebSocketLike = { send: vi.fn(), close: vi.fn(), onmessage: null, onclose: null, onerror: null };
   const fetchPort = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
     streamEpoch: 1, revision: 1, result: { type: 'ProductCommandApplied' },
@@ -287,5 +287,97 @@ describe('collaboration service commit boundaries', () => {
     socket.onmessage?.({ data: JSON.stringify({ type: 'CatchUpReady', streamEpoch: 1, serverRevision: 0 }) });
     await vi.waitFor(() => expect(fetchPort).toHaveBeenCalledTimes(1));
     expect(service.getState().entries).toHaveLength(1);
+  });
+});
+
+function timerHarness() {
+  const pending = new Map<number, () => void>();
+  let next = 0;
+  return {
+    pending,
+    hooks: {
+      setTimer: (fn: () => void) => { const handle = ++next; pending.set(handle, fn); return handle; },
+      clearTimer: (handle: unknown) => { pending.delete(handle as number); },
+    },
+    fireAll: () => { const queued = [...pending.values()]; pending.clear(); for (const fn of queued) fn(); },
+  };
+}
+
+describe('terminal frames while not ready (H08)', () => {
+  const terminalFrames = [['AccessRevoked', 'revoked'], ['UpdateRequired', 'update-required']] as const;
+
+  it.each(terminalFrames)('emits onStateChange once when %s arrives before CatchUpReady', async (frameType, expectedTerminal) => {
+    const harness = timerHarness();
+    const observed: Array<{ terminal: CollaborationTerminal; connected: boolean }> = [];
+    let live: CollaborationService | undefined;
+    const onStateChange = vi.fn(() => { if (live) observed.push({ terminal: live.terminal(), connected: live.isConnected() }); });
+    const { service, socket } = await setup(undefined, { ...harness.hooks, onStateChange });
+    live = service;
+    expect(service.isConnected()).toBe(false);
+    expect(service.terminal()).toBeNull();
+    socket.onmessage?.({ data: JSON.stringify({ type: frameType }) });
+    await vi.waitFor(() => expect(onStateChange).toHaveBeenCalledTimes(1));
+    expect(onStateChange).toHaveBeenCalledTimes(1);
+    expect(service.terminal()).toBe(expectedTerminal);
+    expect(service.isConnected()).toBe(false);
+    expect(socket.close).toHaveBeenCalled();
+    expect(harness.pending.size).toBe(0);
+    expect(observed).toEqual([{ terminal: expectedTerminal, connected: false }]);
+    service.disconnect();
+  });
+
+  it.each(terminalFrames)('emits onStateChange once when %s arrives during reconnect before CatchUpReady', async (frameType, expectedTerminal) => {
+    const harness = timerHarness();
+    const observed: Array<{ terminal: CollaborationTerminal; connected: boolean }> = [];
+    let live: CollaborationService | undefined;
+    const onStateChange = vi.fn(() => { if (live) observed.push({ terminal: live.terminal(), connected: live.isConnected() }); });
+    const { service, socket, openSocket } = await setup(undefined, { ...harness.hooks, onStateChange });
+    live = service;
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CatchUpReady', streamEpoch: 1, serverRevision: 0 }) });
+    await vi.waitFor(() => expect(service.isConnected()).toBe(true));
+    const reconnectedSocket: WebSocketLike = { send: vi.fn(), close: vi.fn(), onmessage: null, onclose: null, onerror: null };
+    openSocket.mockReturnValueOnce(reconnectedSocket);
+    socket.onclose?.();
+    expect(service.isConnected()).toBe(false);
+    await vi.waitFor(() => expect(harness.pending.size).toBe(1));
+    harness.fireAll();
+    await vi.waitFor(() => expect(openSocket).toHaveBeenCalledTimes(2));
+    // The new stream is open but not ready yet: no ready cut arrived.
+    expect(service.isConnected()).toBe(false);
+    await vi.waitFor(() => expect(reconnectedSocket.onmessage).not.toBeNull());
+    onStateChange.mockClear();
+    observed.length = 0;
+    reconnectedSocket.onmessage?.({ data: JSON.stringify({ type: frameType }) });
+    await vi.waitFor(() => expect(onStateChange).toHaveBeenCalledTimes(1));
+    expect(onStateChange).toHaveBeenCalledTimes(1);
+    expect(service.terminal()).toBe(expectedTerminal);
+    expect(service.isConnected()).toBe(false);
+    expect(reconnectedSocket.close).toHaveBeenCalled();
+    expect(harness.pending.size).toBe(0);
+    expect(observed).toEqual([{ terminal: expectedTerminal, connected: false }]);
+    service.disconnect();
+  });
+
+  it.each(terminalFrames)('emits onStateChange once when %s arrives while connected', async (frameType, expectedTerminal) => {
+    const harness = timerHarness();
+    const observed: Array<{ terminal: CollaborationTerminal; connected: boolean }> = [];
+    let live: CollaborationService | undefined;
+    const onStateChange = vi.fn(() => { if (live) observed.push({ terminal: live.terminal(), connected: live.isConnected() }); });
+    const { service, socket } = await setup(undefined, { ...harness.hooks, onStateChange });
+    live = service;
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CatchUpReady', streamEpoch: 1, serverRevision: 0 }) });
+    await vi.waitFor(() => expect(service.isConnected()).toBe(true));
+    onStateChange.mockClear();
+    observed.length = 0;
+    socket.onmessage?.({ data: JSON.stringify({ type: frameType }) });
+    await vi.waitFor(() => expect(onStateChange).toHaveBeenCalledTimes(1));
+    // Exactly one notification, not two: the ready-to-stop transition is the only one.
+    expect(onStateChange).toHaveBeenCalledTimes(1);
+    expect(service.terminal()).toBe(expectedTerminal);
+    expect(service.isConnected()).toBe(false);
+    expect(socket.close).toHaveBeenCalled();
+    expect(harness.pending.size).toBe(0);
+    expect(observed).toEqual([{ terminal: expectedTerminal, connected: false }]);
+    service.disconnect();
   });
 });

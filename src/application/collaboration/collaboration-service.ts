@@ -459,8 +459,7 @@ export class CollaborationService {
       () => {
         if (generation !== this.streamGeneration) return;
         // Access was revoked (H06): stop for good; do not reconnect.
-        this.terminalStatus = 'revoked';
-        this.disconnect();
+        this.enterTerminal('revoked');
         this.deps.onRejected?.('', 'Your access to this project was removed.');
       },
       undefined,
@@ -481,12 +480,26 @@ export class CollaborationService {
       },
       () => {
         if (generation !== this.streamGeneration) return;
-        this.terminalStatus = 'update-required';
-        this.disconnect();
+        this.enterTerminal('update-required');
         this.deps.onRejected?.('', 'Update required to recover this shared project. Your pending edits are retained.');
       },
       (reason) => { if (generation === this.streamGeneration) this.requireManualRecovery(reason); },
     );
+  }
+
+  /**
+   * Record a terminal status and stop for good (H06/H08). `disconnect()` only
+   * notifies through the readiness setter, so a terminal frame that arrives
+   * while already disconnected (before `CatchUpReady`, or during a reconnect)
+   * would otherwise leave observers on the stale `offline` view. Notify once
+   * per actual status change, and never twice when `disconnect()` just did.
+   */
+  private enterTerminal(status: Exclude<CollaborationTerminal, null>): void {
+    const changed = this.terminalStatus !== status;
+    const wasReady = this.submissionReady;
+    this.terminalStatus = status;
+    this.disconnect();
+    if (changed && !wasReady) this.deps.onStateChange?.();
   }
 
   private requireManualRecovery(reason: string): void {

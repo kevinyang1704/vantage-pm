@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CollaborationError, createInvite, decideJoin, formatInviteLink, formatRecoveryLink, parseRecoveryLink, recoverOwner, setApprovalRequired, joinWithInvite, listMembership, openSharedSession, parseInviteLink, refreshJoinStatus, shareProject, stopSharing, syncStateFor, type CollaborationSessionPorts } from './collaboration-session';
 import type { SharedProjectRecord, SharedProjectRegistry } from './shared-project-registry';
 import { sha256Hex, type CredentialPort, type DeviceCredential } from './credential.port';
-import { CollaborationTransport } from '../../adapters/platform/collaboration-transport';
+import { CollaborationTransport, type WebSocketLike } from '../../adapters/platform/collaboration-transport';
 import { emptyOutbox } from './sync-client';
 import type { SyncRepository } from './collaboration-service';
 import { generateBrowserCredential } from '../../adapters/platform/browser-credential.adapter';
@@ -281,5 +281,35 @@ describe('approval setting (27.4-4)', () => {
     expect(p.calls[2].body).toEqual({ required: false });
     expect((await listMembership(p.value, record)).approvalRequired).toBe(true);
     expect((await listMembership(p.value, record)).approvalRequired).toBe(false);
+  });
+});
+
+describe('terminal frames before CatchUpReady (H08)', () => {
+  const terminalFrames = [['AccessRevoked', 'revoked'], ['UpdateRequired', 'update-required']] as const;
+
+  async function openWithSocket() {
+    const socket: WebSocketLike = { send: vi.fn(), close: vi.fn(), onmessage: null, onclose: null, onerror: null };
+    const fetchPort = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ status: 'shared' })));
+    const credentials = memoryCredentials();
+    await credentials.store('me', { kind: 'bearer-hash', bearer: 'synthetic-bearer-0123456789abcdefghijklmnop' });
+    const record: SharedProjectRecord = { projectId: PROJECT, origin: ORIGIN, deviceId: 'dev', actorId: 'me', displayName: 'Hera', role: 'owner', status: 'shared', shareOperationId: null, createdAtISO: '2026-10-06T00:00:00Z' };
+    const repository = { readOutbox: vi.fn().mockResolvedValue({ ...emptyOutbox(), streamEpoch: 1, resyncRequired: false }) } as unknown as SyncRepository;
+    const onChange = vi.fn();
+    const session = await openSharedSession({
+      origin: ORIGIN, fetch: fetchPort, transport: new CollaborationTransport(ORIGIN, { fetch: fetchPort, openSocket: () => socket }),
+      credentials, registry: memoryRegistry(), createCredential: bearer, readPortableSnapshot: async () => ({}), syncRepository: repository,
+      newId: () => 'x', nowISO: () => '2026-10-06T00:00:00Z', newRecoveryCode: () => 'R',
+    }, record, { onChange });
+    return { session, socket, onChange };
+  }
+
+  it.each(terminalFrames)('notifies onChange with %s before CatchUpReady', async (frameType, kind) => {
+    const { session, socket, onChange } = await openWithSocket();
+    expect(session.syncState().kind).toBe('offline');
+    // No CatchUpReady: this terminal frame arrives before the ready cut.
+    socket.onmessage?.({ data: JSON.stringify({ type: frameType }) });
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ kind }));
+    expect(session.syncState()).toEqual({ kind });
+    session.close();
   });
 });
