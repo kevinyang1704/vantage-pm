@@ -40,6 +40,13 @@ pub const ROTATED_BACKUP_COUNT: usize = 3;
 
 pub use pmapp_core::backup::{snapshot_to, verify_snapshot};
 
+// No-follow / no-clobber filesystem primitives shared with `pmapp-core`, where
+// their Unix symlink and inode behaviour is unit-tested.
+use pmapp_core::backup::{
+    clear_stale_regular_file, is_regular_file, path_is_absent, paths_alias, remove_if_owned_regular_file,
+    rename_no_clobber, sync_parent_dir, write_new_synced, FileIdentity, NoClobberError,
+};
+
 // ── Rotated recovery snapshots (E9-FR9) ────────────────────────────────────
 
 /// Maintains a bounded rotation of verified backups in `backup_dir`.
@@ -263,6 +270,11 @@ pub async fn restore_package_with_hooks(
     if !is_valid_sha256_hex(expected_confirmation_digest) { return Err(RepositoryError::InvalidRequest); }
     let VerifiedCandidate { inspection, snapshot_bytes } = inspect_candidate_bytes(package_path)?;
     if inspection.confirmation_digest != expected_confirmation_digest { return Err(RepositoryError::InvalidRequest); }
+    // A package that *is* the staging file would be truncated when the approved
+    // bytes are staged over it, so refuse it before taking the restore lock.
+    if paths_alias(package_path, &backup_dir.join("restore-staging.sqlite")) {
+        return Err(RepositoryError::InvalidRequest);
+    }
     let permit = runtime.lock_restore().await;
     let (source, db, dir) = (RestoreSource::VerifiedBytes(snapshot_bytes), db_path.to_path_buf(), backup_dir.to_path_buf());
     let handle = tokio::spawn(run_restore_transaction(runtime.clone(), permit, source, db, dir, hooks));
@@ -277,6 +289,9 @@ pub enum RestoreStage {
     AfterPause,
     AfterSnapshot,
     AfterClose,
+    /// After the live database moved to the prior path, before the candidate
+    /// is promoted onto `db_path`.
+    BeforePromote,
     BeforeReopen,
     BeforeResume,
 }
@@ -325,6 +340,20 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// Reports whether `db_path` is a regular file, without following a symlink.
+///
+/// `Ok(true)`: a regular file. `Ok(false)`: nothing there at all. Anything else
+/// — a symlink, a directory, a device, or a metadata error such as `EACCES` —
+/// is `Err(Internal)`, because restore must never read, snapshot, or swap
+/// through an object it did not create.
+fn inspect_db_path(db_path: &Path) -> Result<bool, RepositoryError> {
+    match fs::symlink_metadata(db_path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(RepositoryError::Internal),
+    }
 }
 
 /// Owns the restore permit and mode; `Drop` is the panic fallback and resumes
@@ -414,17 +443,9 @@ fn sync_file(path: &Path) -> Result<(), RepositoryError> {
     file.and_then(|f| f.sync_all()).map_err(|_| RepositoryError::Internal)
 }
 
-#[cfg(unix)]
-fn sync_parent_dir(path: &Path) -> Result<(), RepositoryError> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|_| RepositoryError::Internal)
-}
-
-/// NTFS rejects unprivileged directory flushes; file `sync_all()` suffices.
-#[cfg(not(unix))]
-fn sync_parent_dir(_path: &Path) -> Result<(), RepositoryError> {
-    Ok(())
-}
+// `sync_parent_dir` lives in `pmapp-core` with the other filesystem
+// primitives: it flushes the parent directory on Unix and is a no-op on NTFS,
+// which rejects unprivileged directory flushes.
 
 /// An unlink whose directory sync fails puts the marker back.
 fn remove_recovery_marker(marker_path: &Path, fail_sync: bool) -> Result<(), RepositoryError> {
@@ -443,11 +464,25 @@ fn remove_file_best_effort(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-fn stage_candidate(source: &RestoreSource, staging: &Path) -> Result<(), RepositoryError> {
+/// Writes the candidate to `staging` and returns the identity of the file it
+/// created. The staging file is created exclusively (`create_new`), so an
+/// existing regular file is cleared only after the candidate is in hand and a
+/// symlink or directory parked at the name is refused, never followed.
+fn stage_candidate(source: &RestoreSource, staging: &Path) -> Result<FileIdentity, RepositoryError> {
     let package_path = match source {
-        RestoreSource::VerifiedBytes(bytes) => return write_synced(staging, bytes).inspect_err(|_| remove_file_best_effort(staging)),
+        RestoreSource::VerifiedBytes(bytes) => {
+            clear_stale_regular_file(staging)?;
+            return write_new_synced(staging, bytes);
+        }
         RestoreSource::PackagePath(path) => path,
     };
+    // A package path that *is* the staging path would be overwritten by the
+    // bytes it is supposed to provide.
+    if paths_alias(package_path, staging) {
+        return Err(RepositoryError::InvalidRequest);
+    }
+    // Extract before touching `staging`: an archive that fails to open or
+    // extract must leave any existing staging file exactly as it was.
     let file = fs::File::open(package_path).map_err(|_| RepositoryError::InvalidRequest)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| RepositoryError::InvalidRequest)?;
     let mut snapshot_bytes = Vec::new();
@@ -456,7 +491,8 @@ fn stage_candidate(source: &RestoreSource, staging: &Path) -> Result<(), Reposit
         .map_err(|_| RepositoryError::InvalidRequest)?
         .read_to_end(&mut snapshot_bytes)
         .map_err(|_| RepositoryError::InvalidRequest)?;
-    write_synced(staging, &snapshot_bytes).inspect_err(|_| remove_file_best_effort(staging))
+    clear_stale_regular_file(staging)?;
+    write_new_synced(staging, &snapshot_bytes)
 }
 
 async fn run_restore_transaction(
@@ -540,11 +576,16 @@ async fn run_restore_body(
     let was_open = ctx.was_open;
     let marked_retry = !was_open && ctx.had_marker;
 
+    // Validate `db_path` *before* snapshotting: a symlink or directory must
+    // never be read through. Nothing has been written yet, so an error here
+    // leaves the intake state and every file exactly as they were.
+    let db_present = inspect_db_path(db_path)?;
+
     fs::create_dir_all(backup_dir).map_err(|_| RepositoryError::Internal)?;
     let safety = backup_dir.join("restore-safety.sqlite");
-    if was_open && db_path.exists() {
+    if was_open && db_present {
         snapshot_to(db_path, &safety)?;
-    } else if !ctx.had_marker && db_path.exists() {
+    } else if !ctx.had_marker && db_present {
         // A corrupt leftover must not block the restore.
         let _ = snapshot_to(db_path, &safety);
     }
@@ -553,10 +594,10 @@ async fn run_restore_body(
     hooks.stage(RestoreStage::AfterSnapshot).await;
 
     let staging = backup_dir.join("restore-staging.sqlite");
-    stage_candidate(source, &staging)?;
+    let staging_id = stage_candidate(source, &staging)?;
 
     if let Err(err) = runtime.checkpoint_and_close().await {
-        remove_file_best_effort(&staging);
+        remove_if_owned_regular_file(&staging, &staging_id);
         return Err(err);
     }
     guard.armed = false;
@@ -566,10 +607,11 @@ async fn run_restore_body(
     // Any failure before the swap leaves db_path untouched.
     // A marked retry never displaces onto an earlier attempt's `.prior`.
     let prior_path = append_suffix(db_path, if marked_retry { ".retry-prior" } else { ".prior" });
-    let had_prior = db_path.exists();
-    let prior_cleared = || match fs::remove_file(&prior_path) {
-        Ok(()) => true,
-        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    // Re-inspect after the close: a replacement landing in between is still
+    // caught before the swap.
+    let (had_prior, db_path_valid) = match inspect_db_path(db_path) {
+        Ok(present) => (present, true),
+        Err(_) => (false, false),
     };
     let mut stashed = [false; 2];
     let isolated = if marked_retry {
@@ -578,30 +620,104 @@ async fn run_restore_body(
     } else {
         ensure_sidecars_isolated(db_path, true).is_ok() && write_recovery_marker(&ctx.marker_path).is_ok()
     };
-    if !isolated || (had_prior && !(prior_cleared() && fs::rename(db_path, &prior_path).is_ok())) {
+    // Validate every swap participant before touching any of them — including
+    // the prior path when `db_path` is absent, which the old `had_prior` guard
+    // skipped entirely, leaving a stale symlink or directory in the way of the
+    // swap.
+    let participants_ok = isolated
+        && db_path_valid
+        && staging_id.matches_symlink_path(&staging)
+        && clear_stale_regular_file(&prior_path).is_ok();
+    if !participants_ok {
         restore_stashed_sidecars(db_path, stashed);
-        remove_file_best_effort(&staging);
+        remove_if_owned_regular_file(&staging, &staging_id);
         return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
     }
 
-    if fs::rename(&staging, db_path).is_err() || sync_file(db_path).and(sync_parent_dir(db_path)).is_err() {
-        remove_file_best_effort(&staging);
-        return rollback_and_reopen(runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, RepositoryError::Internal)
+    if had_prior {
+        match rename_no_clobber(db_path, &prior_path, None) {
+            Ok(_) => {}
+            Err(NoClobberError::LinkFailed(_)) => {
+                restore_stashed_sidecars(db_path, stashed);
+                remove_if_owned_regular_file(&staging, &staging_id);
+                return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
+            }
+            Err(NoClobberError::SourceUnlinkFailed(_)) => {
+                // The link exists but the old name does not go away: both names
+                // are uncertain, so preserve them and require recovery.
+                restore_stashed_sidecars(db_path, stashed);
+                remove_if_owned_regular_file(&staging, &staging_id);
+                return Err(RepositoryError::restore_recovery_required());
+            }
+        }
+    }
+
+    hooks.stage(RestoreStage::BeforePromote).await;
+
+    let promoted_id = match rename_no_clobber(&staging, db_path, Some(&staging_id)) {
+        Ok(promoted_id) => promoted_id,
+        Err(NoClobberError::LinkFailed(_)) => {
+            remove_if_owned_regular_file(&staging, &staging_id);
+            return rollback_and_reopen(
+                runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, None, RepositoryError::Internal,
+            )
             .await;
+        }
+        Err(NoClobberError::SourceUnlinkFailed(_)) => {
+            // `db_path` holds the candidate and `staging` still exists: leave
+            // both alone, rollback decides what is safe.
+            return rollback_and_reopen(
+                runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, None, RepositoryError::Internal,
+            )
+            .await;
+        }
+    };
+    if !promoted_id.matches_symlink_path(db_path) || sync_file(db_path).and(sync_parent_dir(db_path)).is_err() {
+        return rollback_and_reopen(
+            runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id), RepositoryError::Internal,
+        )
+        .await;
     }
 
     hooks.stage(RestoreStage::BeforeReopen).await;
+    // An await point: revalidate the identity right before opening, so a
+    // replacement installed during `BeforeReopen` is rolled back (preserving
+    // both it and the prior) instead of being opened as the candidate.
+    if !promoted_id.matches_symlink_path(db_path) {
+        return rollback_and_reopen(
+            runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id), RepositoryError::Internal,
+        )
+        .await;
+    }
     match runtime.open_after_restore().await {
         Ok(_) => {
+            // The open is asynchronous too, so the file may have been swapped
+            // meanwhile: close it, keep the marker, and let the identity-aware
+            // rollback preserve both entries for recovery.
+            if !promoted_id.matches_symlink_path(db_path) {
+                if runtime.close_for_restore().await.is_err() {
+                    return Err(RepositoryError::restore_recovery_required());
+                }
+                return rollback_and_reopen(
+                    runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id),
+                    RepositoryError::Internal,
+                )
+                .await;
+            }
             clear_marker_and_arm(runtime, ctx, guard).await?;
+            // Inactive prior and retry names hold disposable leftovers: clear
+            // regular files, but never remove or follow a symlink or directory
+            // parked at one of them.
             for suffix in [".prior", ".prior-wal", ".prior-shm", ".retry-prior", ".retry-wal", ".retry-shm"] {
-                remove_file_best_effort(&append_suffix(db_path, suffix));
+                let _ = clear_stale_regular_file(&append_suffix(db_path, suffix));
             }
             Ok(())
         }
         Err(open_err) => {
-            rollback_and_reopen(runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, open_err)
-                .await
+            rollback_and_reopen(
+                runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id), open_err,
+            )
+            .await
         }
     }
 }
@@ -613,7 +729,9 @@ async fn reopen_untouched_before_swap(
     guard: &mut IntakePauseGuard,
     ctx: &mut RestoreContext,
 ) -> RepositoryError {
-    if ctx.was_open && db_path.exists() && runtime.open_after_restore().await.is_ok() {
+    // `is_regular_file`, not `exists()`: a symlink substituted at `db_path`
+    // must never be opened.
+    if ctx.was_open && is_regular_file(db_path) && runtime.open_after_restore().await.is_ok() {
         return clear_marker_and_arm(runtime, ctx, guard).await.err().unwrap_or(RepositoryError::Internal);
     }
 
@@ -653,6 +771,7 @@ async fn rollback_and_reopen(
     guard: &mut IntakePauseGuard,
     ctx: &mut RestoreContext,
     had_prior: bool,
+    promoted_candidate: Option<FileIdentity>,
     cause_err: RepositoryError,
 ) -> Result<(), RepositoryError> {
     let prior_path = append_suffix(db_path, ".prior");
@@ -662,8 +781,17 @@ async fn rollback_and_reopen(
         hook(&prior_path, &safety);
     }
 
-    remove_file_best_effort(db_path);
-    let _ = ensure_sidecars_isolated(db_path, false);
+    // Remove `db_path` only while it is still the candidate this restore
+    // promoted: an unexpected file, or a replacement written after the
+    // promotion, must survive.
+    if let Some(candidate_id) = promoted_candidate {
+        remove_if_owned_regular_file(db_path, &candidate_id);
+    }
+    // Never roll back on top of an occupied `db_path`. Both the colliding entry
+    // and the prior database stay untouched for recovery.
+    if !path_is_absent(db_path) {
+        return Err(RepositoryError::restore_recovery_required());
+    }
 
     if !ctx.was_open {
         // Recovery retry: no verified previous state to fall back to.
@@ -672,33 +800,61 @@ async fn rollback_and_reopen(
 
     // Source 1: the renamed previous database.
     if had_prior
-        && prior_path.exists()
-        && !db_path.exists()
+        && is_regular_file(&prior_path)
+        && path_is_absent(db_path)
         && ensure_sidecars_isolated(db_path, false).is_ok()
-        && fs::rename(&prior_path, db_path).is_ok()
     {
-        if let Some(result) = try_reopen_rollback(runtime, db_path, ctx, guard, &cause_err).await {
-            return result;
+        match rename_no_clobber(&prior_path, db_path, None) {
+            Ok(prior_id) => {
+                if let Some(result) = try_reopen_rollback(runtime, db_path, ctx, guard, &prior_id, &cause_err).await {
+                    return result;
+                }
+                if !path_is_absent(db_path) {
+                    return Err(RepositoryError::restore_recovery_required());
+                }
+            }
+            Err(NoClobberError::LinkFailed(_)) => {
+                if !path_is_absent(db_path) {
+                    return Err(RepositoryError::restore_recovery_required());
+                }
+            }
+            Err(NoClobberError::SourceUnlinkFailed(_)) => {
+                // `db_path` holds the previous database and `prior_path` still
+                // exists: preserve both rather than guessing which is current.
+                return Err(RepositoryError::restore_recovery_required());
+            }
         }
     }
 
-    // Source 2: the safety snapshot, verified before the atomic promote.
-    if safety.exists() {
+    // Source 2: the safety snapshot, staged with `create_new`, verified, then
+    // promoted without clobbering anything.
+    if is_regular_file(&safety) && path_is_absent(db_path) {
         let rollback_stage = append_suffix(db_path, ".rollback.tmp");
-        remove_file_best_effort(&rollback_stage);
-        let staged_ok = fs::copy(&safety, &rollback_stage).is_ok()
-            && verify_snapshot(&rollback_stage).is_ok()
-            && sync_file(&rollback_stage).is_ok();
-        if staged_ok
-            && !db_path.exists()
-            && ensure_sidecars_isolated(db_path, false).is_ok()
-            && fs::rename(&rollback_stage, db_path).is_ok()
-        {
-            if let Some(result) = try_reopen_rollback(runtime, db_path, ctx, guard, &cause_err).await {
-                return result;
+        let staged = clear_stale_regular_file(&rollback_stage)
+            .and_then(|()| fs::read(&safety).map_err(|_| RepositoryError::Internal))
+            .and_then(|bytes| write_new_synced(&rollback_stage, &bytes));
+        if let Ok(stage_id) = staged {
+            let staged_ok = stage_id.matches_symlink_path(&rollback_stage)
+                && verify_snapshot(&rollback_stage).is_ok()
+                && stage_id.matches_symlink_path(&rollback_stage)
+                && sync_file(&rollback_stage).is_ok();
+            if staged_ok && path_is_absent(db_path) && ensure_sidecars_isolated(db_path, false).is_ok() {
+                match rename_no_clobber(&rollback_stage, db_path, Some(&stage_id)) {
+                    Ok(promoted_stage_id) => {
+                        if let Some(result) =
+                            try_reopen_rollback(runtime, db_path, ctx, guard, &promoted_stage_id, &cause_err).await
+                        {
+                            return result;
+                        }
+                    }
+                    Err(NoClobberError::LinkFailed(_)) => {}
+                    Err(NoClobberError::SourceUnlinkFailed(_)) => {
+                        return Err(RepositoryError::restore_recovery_required());
+                    }
+                }
             }
+            remove_if_owned_regular_file(&rollback_stage, &stage_id);
         }
-        remove_file_best_effort(&rollback_stage);
     }
 
     Err(RepositoryError::restore_recovery_required())
@@ -710,13 +866,29 @@ async fn try_reopen_rollback(
     db_path: &Path,
     ctx: &RestoreContext,
     guard: &mut IntakePauseGuard,
+    promoted_id: &FileIdentity,
     cause_err: &RepositoryError,
 ) -> Option<Result<(), RepositoryError>> {
-    if sync_file(db_path).and(sync_parent_dir(db_path)).is_ok() && runtime.open_after_restore().await.is_ok() {
-        return Some(clear_marker_and_arm(runtime, ctx, guard).await.and(Err(cause_err.clone())));
+    // Only the file this rollback just promoted may be synced and opened.
+    let promoted_ok =
+        promoted_id.matches_symlink_path(db_path) && sync_file(db_path).and(sync_parent_dir(db_path)).is_ok();
+    if promoted_ok && runtime.open_after_restore().await.is_ok() {
+        // Same post-open recheck as `run_restore_body`: close a handle whose
+        // file was swapped, then fall through, which removes only the file this
+        // rollback created and leaves the replacement for the caller.
+        if promoted_id.matches_symlink_path(db_path) {
+            return Some(clear_marker_and_arm(runtime, ctx, guard).await.and(Err(cause_err.clone())));
+        }
+        if runtime.close_for_restore().await.is_err() {
+            return Some(Err(RepositoryError::restore_recovery_required()));
+        }
     }
-    remove_file_best_effort(db_path);
-    let _ = ensure_sidecars_isolated(db_path, false);
+    remove_if_owned_regular_file(db_path, promoted_id);
+    // Sidecars may only be dropped once nothing occupies `db_path`; otherwise a
+    // file we do not own keeps its own sidecars.
+    if path_is_absent(db_path) {
+        let _ = ensure_sidecars_isolated(db_path, false);
+    }
     None
 }
 
@@ -2869,6 +3041,509 @@ mod tests {
         assert!(runtime.is_open());
         assert!(!runtime.is_intake_paused());
         assert!(!marker_of(&db_path).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── No-follow / no-clobber restore paths (BF-87231376) ────────────────
+
+    /// Opens a database at `path` with one project named `name` and closes it,
+    /// so the file is a self-contained valid restore source.
+    fn seeded_external_db(path: &Path, project_id: &str, name: &str) {
+        seeded_runtime_db(path);
+        {
+            let conn = Connection::open(path).unwrap();
+            conn.execute(
+                "INSERT INTO projects(id, name, revision) VALUES(?1, ?2, 1)",
+                [project_id, name],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM projects WHERE name = 'Test'", []).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_fails_cleanly_when_prior_path_is_a_directory() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-directory").await;
+        let package = build_valid_package(&dir);
+        let prior = append_suffix(&db_path, ".prior");
+        fs::create_dir_all(&prior).unwrap();
+
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(runtime.is_open(), "a pre-swap failure must reopen the untouched database");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists(), "a recovered pre-swap failure clears the marker");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert!(prior.is_dir(), "the unexpected prior directory must be preserved");
+        assert!(path_is_absent(&backup_dir.join("restore-staging.sqlite")), "staging is cleaned up");
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_fails_when_db_absent_and_prior_is_directory() {
+        let dir = temp_dir("restore-absent-prior-directory");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let prior = append_suffix(&db_path, ".prior");
+        fs::create_dir_all(&prior).unwrap();
+        let package = build_valid_package(&dir);
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!runtime.is_open(), "an ordinary closed runtime must stay closed");
+        assert!(path_is_absent(&db_path), "no database may be created by a failed restore");
+        assert!(prior.is_dir(), "the prior directory must be preserved");
+        assert!(path_is_absent(&backup_dir.join("restore-staging.sqlite")));
+        assert!(!marker_of(&db_path).exists(), "the marker written before the swap must be removed");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_rejects_package_aliasing_staging_and_preserves_stale_staging_on_invalid_input() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-alias-staging").await;
+        let staging = backup_dir.join("restore-staging.sqlite");
+
+        // (a) The package path *is* the staging path: rejected before anything
+        // is written there, so the archive bytes survive untouched.
+        let package = build_valid_package(&dir);
+        fs::create_dir_all(&backup_dir).unwrap();
+        let archive_bytes = fs::read(&package).unwrap();
+        fs::write(&staging, &archive_bytes).unwrap();
+
+        let err = restore_from_candidate(&runtime, &staging, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::InvalidRequest);
+        assert_eq!(fs::read(&staging).unwrap(), archive_bytes, "the aliased package must not be modified");
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+
+        // (b) A package that fails to extract must not clear an existing
+        // regular staging file.
+        fs::write(&staging, b"stale-staging-bytes").unwrap();
+        let corrupt = dir.join("corrupt-again.pmapp");
+        fs::write(&corrupt, b"not a zip at all").unwrap();
+        let err = restore_from_candidate(&runtime, &corrupt, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::InvalidRequest);
+        assert_eq!(
+            fs::read(&staging).unwrap(),
+            b"stale-staging-bytes".to_vec(),
+            "a failed extraction must leave the staging file untouched"
+        );
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_preserves_unexpected_db_file_and_prior_on_promote_collision() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-promote-collision").await;
+        let package = build_valid_package(&dir);
+
+        let mut hooks = RestoreHooks::default();
+        let collided = db_path.clone();
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::BeforePromote {
+                return None;
+            }
+            // The live database has moved to `.prior`; a concurrent writer now
+            // occupies `db_path`. Promotion must refuse to clobber it.
+            let collided = collided.clone();
+            Some(Box::pin(async move {
+                fs::write(&collided, b"unexpected-db-file").unwrap();
+            }) as StageWork)
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open(), "an unresolvable collision must stay closed");
+        assert!(runtime.is_intake_paused());
+        assert!(marker_of(&db_path).exists(), "the recovery marker must stay on disk");
+        assert_eq!(fs::read(&db_path).unwrap(), b"unexpected-db-file".to_vec(), "the colliding file survives");
+        let prior = append_suffix(&db_path, ".prior");
+        assert!(prior.is_file(), "the live database must survive at the prior path");
+        assert!(path_is_absent(&backup_dir.join("restore-staging.sqlite")), "staging is cleaned up");
+
+        let prior_names = {
+            let conn = Connection::open(&prior).unwrap();
+            let mut stmt = conn.prepare("SELECT name FROM projects ORDER BY name").unwrap();
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            names
+        };
+        assert_eq!(prior_names, vec!["Live".to_string()], "the prior database must still hold the live data");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_fails_cleanly_when_prior_path_is_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-dangling").await;
+        let package = build_valid_package(&dir);
+        let prior = append_suffix(&db_path, ".prior");
+        let nowhere = dir.join("dir").join("nowhere");
+        symlink(&nowhere, &prior).unwrap();
+
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(runtime.is_open(), "the untouched live database must reopen");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert!(fs::symlink_metadata(&prior).unwrap().file_type().is_symlink(), "the symlink must survive");
+        assert!(path_is_absent(&nowhere), "nothing may be created through the dangling link");
+        assert!(path_is_absent(&backup_dir.join("restore-staging.sqlite")));
+        assert!(runtime
+            .apply(rename_project_cmd(
+                "0198b000-0000-7000-8000-0000000000b1",
+                RESTORE_LIVE_PROJECT,
+                1,
+                "Live after refused prior",
+            ))
+            .await
+            .is_ok());
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_fails_cleanly_when_staging_path_is_symlink() {
+        use std::os::unix::fs::symlink;
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-staging-symlink").await;
+        let package = build_valid_package(&dir);
+        fs::create_dir_all(&backup_dir).unwrap();
+        let outside = dir.join("dir").join("outside.sqlite");
+        let staging = backup_dir.join("restore-staging.sqlite");
+        symlink(&outside, &staging).unwrap();
+
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(path_is_absent(&outside), "no staging write may follow the symlink");
+        assert!(fs::symlink_metadata(&staging).unwrap().file_type().is_symlink(), "the symlink must survive");
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_rejects_staging_replaced_with_symlink_after_close() {
+        use std::os::unix::fs::symlink;
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-staging-swapped").await;
+        let package = build_valid_package(&dir);
+        let external_db = dir.join("external.sqlite");
+        seeded_external_db(&external_db, "0198b000-0000-7000-8000-0000000000b2", "External");
+        let external_bytes = fs::read(&external_db).unwrap();
+
+        fs::create_dir_all(&backup_dir).unwrap();
+        let staging = backup_dir.join("restore-staging.sqlite");
+        let mut hooks = RestoreHooks::default();
+        let (hook_staging, hook_external) = (staging.clone(), external_db.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::AfterClose {
+                return None;
+            }
+            // The candidate file is replaced with a symlink to another
+            // database; promoting it would install (and open) the wrong file.
+            let (staging, external) = (hook_staging.clone(), hook_external.clone());
+            Some(Box::pin(async move {
+                let _ = fs::remove_file(&staging);
+                symlink(&external, &staging).unwrap();
+            }) as StageWork)
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(runtime.is_open(), "the live database must be reopened");
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert!(fs::symlink_metadata(&staging).unwrap().file_type().is_symlink(), "the symlink must survive");
+        assert_eq!(fs::read(&external_db).unwrap(), external_bytes, "the symlink target must be untouched");
+        assert!(
+            path_is_absent(&append_suffix(&external_db, "-wal")),
+            "the linked database must never be opened"
+        );
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_rejects_prior_replaced_with_symlink_before_rollback() {
+        use std::os::unix::fs::symlink;
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-swapped").await;
+        let package = build_future_schema_package(&dir);
+        let external_db = dir.join("external.sqlite");
+        seeded_external_db(&external_db, "0198b000-0000-7000-8000-0000000000b3", "External");
+        let external_bytes = fs::read(&external_db).unwrap();
+
+        let mut hooks = RestoreHooks::default();
+        let (hook_prior, hook_external) = (append_suffix(&db_path, ".prior"), external_db.clone());
+        hooks.before_rollback = Some(Box::new(move |prior: &Path, safety: &Path| {
+            let _ = fs::remove_file(safety);
+            let _ = fs::remove_file(prior);
+            let _ = fs::remove_file(&hook_prior);
+            symlink(&hook_external, &hook_prior).unwrap();
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open(), "an unrecoverable rollback must stay closed");
+        assert!(runtime.is_intake_paused());
+        assert!(path_is_absent(&db_path), "the rejected candidate must not be left behind");
+        let prior = append_suffix(&db_path, ".prior");
+        assert!(fs::symlink_metadata(&prior).unwrap().file_type().is_symlink(), "the symlink must survive");
+        assert_eq!(fs::read(&external_db).unwrap(), external_bytes, "the symlink target must be untouched");
+        assert!(
+            path_is_absent(&append_suffix(&external_db, "-wal")),
+            "the linked database must never be opened by rollback"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_fails_when_db_absent_and_prior_is_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("restore-absent-prior-dangling");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let prior = append_suffix(&db_path, ".prior");
+        let nowhere = dir.join("dir").join("nowhere");
+        symlink(&nowhere, &prior).unwrap();
+        let package = build_valid_package(&dir);
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!runtime.is_open());
+        assert!(path_is_absent(&db_path));
+        assert!(fs::symlink_metadata(&prior).unwrap().file_type().is_symlink(), "the symlink must survive");
+        assert!(path_is_absent(&nowhere));
+        assert!(path_is_absent(&backup_dir.join("restore-staging.sqlite")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_marked_retry_preserves_symlink_at_inactive_prior() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("restore-marked-retry-symlink-prior");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        // An interrupted earlier restore: no database, marker left behind.
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        // `.prior` is inactive for a marked retry (which uses `.retry-prior`).
+        let prior = append_suffix(&db_path, ".prior");
+        let outside = dir.join("dir").join("outside");
+        symlink(&outside, &prior).unwrap();
+        let package = build_valid_package(&dir);
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+
+        restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open());
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Restored".to_string()]);
+        assert!(!marker_of(&db_path).exists(), "a successful restore clears the marker");
+        assert!(
+            fs::symlink_metadata(&prior).unwrap().file_type().is_symlink(),
+            "post-success cleanup must not remove a symlink at an inactive prior name"
+        );
+        assert!(path_is_absent(&outside), "the inactive symlink must not be followed");
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn restore_from_candidate_fails_before_snapshot_when_db_path_is_directory() {
+        let dir = temp_dir("restore-db-directory");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        // A directory is not a database: restore must refuse it *before* taking
+        // a safety snapshot, so nothing is read through it.
+        fs::create_dir_all(&db_path).unwrap();
+        let package = build_valid_package(&dir);
+
+        let snapshot_reached = Arc::new(AtomicBool::new(false));
+        let mut hooks = RestoreHooks::default();
+        let reached = snapshot_reached.clone();
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage == RestoreStage::AfterSnapshot {
+                reached.store(true, Ordering::SeqCst);
+            }
+            None
+        }));
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!snapshot_reached.load(Ordering::SeqCst), "the safety snapshot must never be attempted");
+        assert!(!runtime.is_open(), "an ordinary closed runtime must stay closed");
+        assert!(db_path.is_dir(), "the unexpected directory must be preserved");
+        assert!(path_is_absent(&backup_dir.join("restore-safety.sqlite")), "no safety copy may be created");
+        assert!(path_is_absent(&backup_dir.join("restore-staging.sqlite")), "no staging file may be created");
+        assert!(!marker_of(&db_path).exists(), "no recovery marker may be written");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_fails_before_snapshot_when_db_path_is_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("restore-db-symlink");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let external_db = dir.join("external.sqlite");
+        seeded_external_db(&external_db, "0198b000-0000-7000-8000-0000000000b4", "External");
+        let external_bytes = fs::read(&external_db).unwrap();
+        symlink(&external_db, &db_path).unwrap();
+        let package = build_valid_package(&dir);
+
+        // (a) No safety copy yet: the symlink is refused before it is followed,
+        // so no snapshot is written anywhere.
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        let safety = backup_dir.join("restore-safety.sqlite");
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!runtime.is_open(), "a closed runtime must stay closed");
+        assert!(path_is_absent(&safety), "no safety copy may be created through the link");
+        assert!(path_is_absent(&backup_dir.join("restore-staging.sqlite")));
+        assert!(!marker_of(&db_path).exists(), "no recovery marker may be written");
+        assert!(
+            fs::symlink_metadata(&db_path).unwrap().file_type().is_symlink(),
+            "the symlink must survive"
+        );
+        assert_eq!(fs::read(&external_db).unwrap(), external_bytes, "the link target must be untouched");
+        assert!(
+            path_is_absent(&append_suffix(&external_db, "-wal")),
+            "the linked database must never be opened"
+        );
+
+        // (b) A pre-existing safety copy must not be replaced either.
+        fs::write(&safety, b"existing-safety").unwrap();
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert_eq!(
+            fs::read(&safety).unwrap(),
+            b"existing-safety".to_vec(),
+            "an existing safety copy must not be replaced by a restore that never started"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Runs on every platform: the promoted candidate's identity is a Unix
+    // `(dev, ino)` or a Windows file id, so a swapped-in database is caught
+    // on the Windows CI runner too.
+    #[tokio::test]
+    async fn restore_from_candidate_preserves_replaced_db_and_prior_at_before_reopen() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-replaced-before-reopen").await;
+        let package = build_valid_package(&dir);
+        let replacement_db = dir.join("replacement.sqlite");
+        seeded_external_db(&replacement_db, "0198b000-0000-7000-8000-0000000000b5", "Replacement");
+        let replacement_bytes = fs::read(&replacement_db).unwrap();
+
+        let mut hooks = RestoreHooks::default();
+        let (hook_db, hook_replacement) = (db_path.clone(), replacement_db.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::BeforeReopen {
+                return None;
+            }
+            // The candidate is promoted; a concurrent writer now atomically
+            // swaps a *different* valid database onto `db_path`. Opening it and
+            // deleting `.prior` would silently destroy the live database.
+            let (db, replacement) = (hook_db.clone(), hook_replacement.clone());
+            Some(Box::pin(async move {
+                fs::rename(&replacement, &db).unwrap();
+            }) as StageWork)
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open(), "an occupied db_path must keep the runtime closed");
+        assert!(runtime.is_intake_paused());
+        assert!(marker_of(&db_path).exists(), "the recovery marker must stay on disk");
+        assert_eq!(
+            fs::read(&db_path).unwrap(),
+            replacement_bytes,
+            "the concurrent replacement must survive untouched"
+        );
+        assert!(
+            path_is_absent(&append_suffix(&db_path, "-wal")),
+            "the replacement must never be opened"
+        );
+
+        let prior = append_suffix(&db_path, ".prior");
+        assert!(prior.is_file(), "the live database must survive at the prior path");
+        let prior_names = {
+            let conn = Connection::open(&prior).unwrap();
+            let mut stmt = conn.prepare("SELECT name FROM projects ORDER BY name").unwrap();
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            names
+        };
+        assert_eq!(prior_names, vec!["Live".to_string()], "the prior database must still hold the live data");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
