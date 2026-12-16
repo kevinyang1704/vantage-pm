@@ -59,6 +59,13 @@ export interface NativeCustomFieldRow {
   readonly fieldValue: string | null;
 }
 
+export interface NativeTypeTemplateFieldRow {
+  readonly nodeType: string;
+  readonly fieldKey: string;
+  readonly fieldLabel: string;
+  readonly position: number;
+}
+
 export interface NativeDismissalRow {
   readonly projectId: string;
   readonly findingId: string;
@@ -92,10 +99,14 @@ export interface NativeNodeOpenQuestionRow {
   readonly createdAtISO: string;
 }
 
+export interface NativeForecastParallelGroupRow {
+  readonly featureIds: readonly string[];
+}
+
 export interface NativeForecastPlanRow {
   readonly planningLevel?: string | null;
   readonly selectedFeatureIds: readonly string[];
-  readonly parallelGroups: readonly Readonly<{ featureIds: readonly string[] }>[];
+  readonly parallelGroups: readonly NativeForecastParallelGroupRow[];
   /** Forecast-owned blocked Feature IDs (Epic 20, Story 20.1). Optional for
    * back-compat with a native build that predates the column. */
   readonly blockedFeatureIds?: readonly string[];
@@ -120,6 +131,7 @@ export interface NativeProjectSnapshot {
   readonly phases: readonly NativePhaseRow[];
   readonly unlockEdges: readonly NativeUnlockEdgeRow[];
   readonly customFields: readonly NativeCustomFieldRow[];
+  readonly typeTemplateFields?: readonly NativeTypeTemplateFieldRow[];
   readonly dismissals: readonly NativeDismissalRow[];
   readonly affectedReasons: readonly NativeAffectedReasonRow[];
   readonly openQuestions?: readonly NativeNodeOpenQuestionRow[];

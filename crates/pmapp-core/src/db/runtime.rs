@@ -2885,4 +2885,205 @@ mod tests {
         runtime.close().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // ── IPC contract: shared fixture parity (FP-2e49a973) ──────────────────
+    //
+    // `src/adapters/persistence/fixtures/native-ipc-contract.json` is the one
+    // canonical payload set that both languages assert against: Rust
+    // deserializes and re-serializes it here, and
+    // `src/adapters/persistence/native-ipc-contract.spec.ts` asserts the same
+    // wire keys against the TypeScript DTOs and the serde attributes below.
+    // Nothing else pins `#[serde(rename_all = "camelCase")]` to the TS
+    // read-model, which is how `panX`/`panY`/`scale` once drifted (7d8c1d47).
+
+    const IPC_CONTRACT_FIXTURE: &str =
+        include_str!("../../../../src/adapters/persistence/fixtures/native-ipc-contract.json");
+
+    fn ipc_contract_fixture() -> serde_json::Value {
+        serde_json::from_str(IPC_CONTRACT_FIXTURE).expect("native IPC contract fixture is valid JSON")
+    }
+
+    /// Assert a round trip preserves every key and value exactly: the
+    /// serialized form must equal the fixture object (not merely deserialize).
+    fn assert_round_trips_exactly<T>(fixture_value: &serde_json::Value, label: &str)
+    where
+        T: serde::de::DeserializeOwned + serde::Serialize,
+    {
+        let parsed: T = serde_json::from_value(fixture_value.clone())
+            .unwrap_or_else(|err| panic!("{label} must deserialize: {err}"));
+        let reserialized = serde_json::to_value(&parsed)
+            .unwrap_or_else(|err| panic!("{label} must serialize: {err}"));
+        assert_eq!(&reserialized, fixture_value, "{label} must round-trip byte-for-byte equal");
+        assert_same_object_keys(fixture_value, &reserialized, label);
+    }
+
+    /// Every object in the fixture keeps exactly the same key set after the
+    /// round trip, including nested row objects and JSON cells.
+    fn assert_same_object_keys(original: &serde_json::Value, round_tripped: &serde_json::Value, path: &str) {
+        match (original, round_tripped) {
+            (serde_json::Value::Object(left), serde_json::Value::Object(right)) => {
+                let mut left_keys: Vec<&String> = left.keys().collect();
+                let mut right_keys: Vec<&String> = right.keys().collect();
+                left_keys.sort();
+                right_keys.sort();
+                assert_eq!(left_keys, right_keys, "{path}: nested object keys must be unchanged");
+                for (key, value) in left {
+                    assert_same_object_keys(value, &right[key], &format!("{path}.{key}"));
+                }
+            }
+            (serde_json::Value::Array(left), serde_json::Value::Array(right)) => {
+                assert_eq!(left.len(), right.len(), "{path}: array length must be unchanged");
+                for (index, value) in left.iter().enumerate() {
+                    assert_same_object_keys(value, &right[index], &format!("{path}[{index}]"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn ipc_contract_project_row_round_trips_exact_keys_and_values() {
+        let fixture = ipc_contract_fixture();
+        let row = &fixture["projectRow"];
+        assert_round_trips_exactly::<ProjectRow>(row, "projectRow");
+
+        let mut keys: Vec<&str> = row.as_object().expect("projectRow is an object").keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["id", "name", "revision"], "projectRow wire keys");
+    }
+
+    #[test]
+    fn ipc_contract_view_state_row_round_trips_exact_keys_and_values() {
+        let fixture = ipc_contract_fixture();
+        let row = &fixture["viewStateRow"];
+        assert_round_trips_exactly::<ViewStateRow>(row, "viewStateRow");
+
+        let mut keys: Vec<&str> =
+            row.as_object().expect("viewStateRow is an object").keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "collapsedNodeIds",
+                "dateWindowEnd",
+                "dateWindowStart",
+                "focusedThemeId",
+                "granularity",
+                "navCollapsed",
+                "panX",
+                "panY",
+                "projectId",
+                "scale",
+                "scrollTop",
+                "viewId",
+                "viewStateRevision",
+                "zoomRootId",
+            ],
+            "viewStateRow wire keys (all 14 fields)"
+        );
+
+        let parsed: ViewStateRow = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(parsed.pan_x, -120.5);
+        assert_eq!(parsed.pan_y, 48.25);
+        assert_eq!(parsed.scale, 1.5);
+        assert!(parsed.nav_collapsed);
+    }
+
+    #[test]
+    fn ipc_contract_view_state_row_rejects_missing_or_mistyped_viewport_fields() {
+        let fixture = ipc_contract_fixture();
+        let row = fixture["viewStateRow"].clone();
+        serde_json::from_value::<ViewStateRow>(row.clone()).expect("the fixture row is valid");
+
+        for required in ["panX", "panY", "scale", "navCollapsed"] {
+            let mut without = row.clone();
+            without.as_object_mut().unwrap().remove(required);
+            assert!(
+                serde_json::from_value::<ViewStateRow>(without).is_err(),
+                "ViewStateRow must reject a payload omitting {required}"
+            );
+        }
+
+        let mut mistyped_pan_x = row.clone();
+        mistyped_pan_x["panX"] = serde_json::json!("not-a-number");
+        assert!(
+            serde_json::from_value::<ViewStateRow>(mistyped_pan_x).is_err(),
+            "ViewStateRow must reject a string panX"
+        );
+
+        let mut null_pan_y = row.clone();
+        null_pan_y["panY"] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<ViewStateRow>(null_pan_y).is_err(),
+            "ViewStateRow must reject a null panY (f64, not Option<f64>)"
+        );
+
+        let mut null_scale = row.clone();
+        null_scale["scale"] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<ViewStateRow>(null_scale).is_err(),
+            "ViewStateRow must reject a null scale"
+        );
+
+        let mut null_nav_collapsed = row.clone();
+        null_nav_collapsed["navCollapsed"] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<ViewStateRow>(null_nav_collapsed).is_err(),
+            "ViewStateRow must reject a null navCollapsed"
+        );
+    }
+
+    #[test]
+    fn ipc_contract_project_snapshot_rows_round_trips_all_nested_dtos() {
+        let fixture = ipc_contract_fixture();
+        let snapshot = &fixture["projectSnapshot"];
+        assert_round_trips_exactly::<ProjectSnapshotRows>(snapshot, "projectSnapshot");
+
+        let parsed: ProjectSnapshotRows = serde_json::from_value(snapshot.clone()).unwrap();
+        assert_eq!(parsed.type_template_fields.len(), 1, "typeTemplateFields is exercised");
+        assert_eq!(parsed.type_template_fields[0].node_type, "Feature");
+        assert_eq!(parsed.type_template_fields[0].position, 1);
+        assert_eq!(parsed.nodes[1].effort_points_done, Some(3));
+        assert_eq!(parsed.open_questions[0].resolved_at_iso.as_deref(), Some("2026-03-06T10:00:00.000Z"));
+        assert_eq!(parsed.open_questions[0].created_at_iso, "2026-03-05T10:00:00.000Z");
+
+        let plan = parsed.forecast_plan.expect("the healthy fixture carries a forecast plan");
+        assert_eq!(plan.parallel_groups[0].feature_ids, vec!["019ffea0-0003-7000-8000-000000000003"]);
+        assert_eq!(plan.roster[0].name, "Ada Lovelace");
+        assert_eq!(plan.roster[0].weight_units, 100);
+        assert_eq!(plan.planning_level, "Feature");
+        assert_eq!(parsed.forecast_scenarios.len(), 1, "a persisted scenario is exercised");
+        assert_eq!(
+            parsed.forecast_scenarios[0]["projectId"],
+            serde_json::json!("019ffea0-0000-7000-8000-000000000001"),
+            "the persisted scenario keeps its top-level projectId"
+        );
+        assert!(parsed.forecast_plan_error.is_none());
+    }
+
+    #[test]
+    fn ipc_contract_project_snapshot_omits_optional_forecast_fields_when_empty() {
+        let fixture = ipc_contract_fixture();
+        let snapshot = &fixture["projectSnapshotWithPlanError"];
+        assert_round_trips_exactly::<ProjectSnapshotRows>(snapshot, "projectSnapshotWithPlanError");
+
+        let reserialized = serde_json::to_value(
+            serde_json::from_value::<ProjectSnapshotRows>(snapshot.clone()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reserialized["forecastPlanError"], serde_json::json!("FORECAST_PLAN_CORRUPT: roster"));
+        assert!(reserialized.get("forecastPlan").is_none(), "forecastPlan must be skipped when None");
+        assert!(reserialized.get("forecastScenarios").is_none(), "forecastScenarios must be skipped when empty");
+
+        // All three optional forecast payloads absent: all three keys skipped.
+        let mut all_absent = snapshot.clone();
+        all_absent.as_object_mut().unwrap().remove("forecastPlanError");
+        let reserialized = serde_json::to_value(
+            serde_json::from_value::<ProjectSnapshotRows>(all_absent).unwrap(),
+        )
+        .unwrap();
+        for key in ["forecastPlan", "forecastPlanError", "forecastScenarios"] {
+            assert!(reserialized.get(key).is_none(), "{key} must be skipped when absent");
+        }
+    }
 }

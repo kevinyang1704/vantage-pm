@@ -46,6 +46,8 @@
     "test:acceptance": "playwright test --config=playwright.acceptance.config.ts",
     "verify:ci": "node scripts/verify-ci.mjs",
     "verify:ci:full": "node scripts/verify-ci.mjs --full",
+    "verify:rust": "node scripts/verify-rust.mjs",
+    "test:ipc-contracts": "npm run typecheck && vitest run --config vitest.config.ts src/adapters/persistence/native-ipc-contract.spec.ts",
     "test:acceptance:list": "playwright test --config=playwright.acceptance.config.ts --list",
     "test:perf": "vitest run --config vitest.perf.config.ts",
     "test:coverage": "vitest run --config vitest.config.ts --coverage",

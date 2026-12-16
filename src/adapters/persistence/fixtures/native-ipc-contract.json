@@ -1,0 +1,175 @@
+{
+  "projectRow": {"id": "019ffea0-0000-7000-8000-000000000001", "name": "Native IPC Contract", "revision": 7},
+  "viewStateRow": {
+    "projectId": "019ffea0-0000-7000-8000-000000000001",
+    "viewId": "visual",
+    "viewStateRevision": 3,
+    "collapsedNodeIds": "[\"019ffea0-0002-7000-8000-000000000002\"]",
+    "zoomRootId": "019ffea0-0002-7000-8000-000000000002",
+    "scrollTop": 42.75,
+    "focusedThemeId": null,
+    "dateWindowStart": "2026-03-01",
+    "dateWindowEnd": "2026-06-30",
+    "granularity": "month",
+    "panX": -120.5,
+    "panY": 48.25,
+    "scale": 1.5,
+    "navCollapsed": true
+  },
+  "projectSnapshot": {
+    "projectId": "019ffea0-0000-7000-8000-000000000001",
+    "projectName": "Native IPC Contract",
+    "revision": 7,
+    "nodes": [
+      {
+        "id": "019ffea0-0002-7000-8000-000000000002",
+        "parentId": null,
+        "title": "Contract Vision",
+        "bodyText": null,
+        "position": 4294967296,
+        "nodeType": "Vision",
+        "startDate": null,
+        "endDate": null,
+        "durationDays": null,
+        "scheduleSourceMode": null,
+        "completed": false,
+        "effortPoints": null,
+        "effortPointsDone": 0,
+        "strategicWeight": null,
+        "phaseId": null,
+        "deliveryStatus": "not_started"
+      },
+      {
+        "id": "019ffea0-0003-7000-8000-000000000003",
+        "parentId": "019ffea0-0002-7000-8000-000000000002",
+        "title": "Contract Feature",
+        "bodyText": "Synthetic fixture body.",
+        "position": 8589934592,
+        "nodeType": "Feature",
+        "startDate": "2026-03-02",
+        "endDate": "2026-03-27",
+        "durationDays": 20,
+        "scheduleSourceMode": "start_end",
+        "completed": false,
+        "effortPoints": 8,
+        "effortPointsDone": 3,
+        "strategicWeight": 2,
+        "phaseId": "019ffea0-0004-7000-8000-000000000004",
+        "deliveryStatus": "in_progress"
+      }
+    ],
+    "phases": [{"id": "019ffea0-0004-7000-8000-000000000004", "projectId": "019ffea0-0000-7000-8000-000000000001", "name": "Contract Phase", "position": 1}],
+    "unlockEdges": [
+      {
+        "id": "019ffea0-0005-7000-8000-000000000005",
+        "projectId": "019ffea0-0000-7000-8000-000000000001",
+        "sourceNodeId": "019ffea0-0002-7000-8000-000000000002",
+        "targetNodeId": "019ffea0-0003-7000-8000-000000000003"
+      }
+    ],
+    "customFields": [{"nodeId": "019ffea0-0003-7000-8000-000000000003", "fieldKey": "owner", "fieldValue": "Ada Lovelace"}],
+    "typeTemplateFields": [{"nodeType": "Feature", "fieldKey": "owner", "fieldLabel": "Owner", "position": 1}],
+    "dismissals": [
+      {
+        "projectId": "019ffea0-0000-7000-8000-000000000001",
+        "findingId": "orphaned-feature",
+        "findingKind": "OrphanedFeature",
+        "targetId": "019ffea0-0003-7000-8000-000000000003",
+        "fingerprint": "6f1c1a9b4c0f4f4e9b2f5a1d3c7e8b90",
+        "dismissedAt": "2026-03-04T08:30:00.000Z"
+      }
+    ],
+    "affectedReasons": [
+      {
+        "id": "019ffea0-0006-7000-8000-000000000006",
+        "projectId": "019ffea0-0000-7000-8000-000000000001",
+        "affectedNodeId": "019ffea0-0003-7000-8000-000000000003",
+        "causalNodeId": "019ffea0-0002-7000-8000-000000000002",
+        "causalNodeTitle": "Contract Vision",
+        "deltaDays": 5,
+        "causalDateSummary": "2026-03-02 \u2192 2026-03-27",
+        "createdAt": "2026-03-05T09:15:00.000Z",
+        "acknowledgedAt": null
+      }
+    ],
+    "openQuestions": [
+      {
+        "id": "019ffea0-0007-7000-8000-000000000007",
+        "projectId": "019ffea0-0000-7000-8000-000000000001",
+        "nodeId": "019ffea0-0003-7000-8000-000000000003",
+        "questionText": "Is the contract honoured?",
+        "status": "DECIDED",
+        "decisionText": "Yes.",
+        "position": 1,
+        "resolvedAtISO": "2026-03-06T10:00:00.000Z",
+        "createdAtISO": "2026-03-05T10:00:00.000Z"
+      }
+    ],
+    "forecastPlan": {
+      "selectedFeatureIds": ["019ffea0-0003-7000-8000-000000000003"],
+      "parallelGroups": [
+        {
+          "featureIds": ["019ffea0-0003-7000-8000-000000000003"]
+        }
+      ],
+      "blockedFeatureIds": [],
+      "pointsPerSprint": 12,
+      "sprintLengthDays": 10,
+      "cadence": "fixed-contiguous",
+      "startSprintOrdinal": 1,
+      "startDate": "2026-03-02",
+      "policyVersion": "staffed-capacity-v1",
+      "planningLevel": "Feature",
+      "roster": [{"id": "019ffea0-0008-7000-8000-000000000008", "name": "Ada Lovelace", "weightUnits": 100}],
+      "assignments": {
+        "019ffea0-0003-7000-8000-000000000003": ["019ffea0-0008-7000-8000-000000000008"]
+      },
+      "sprintPlan": {"placements": [], "capacities": {}}
+    },
+    "forecastScenarios": [
+      {
+        "scenarioId": "019ffea0-0009-7000-8000-000000000009",
+        "projectId": "019ffea0-0000-7000-8000-000000000001",
+        "label": "Contract baseline",
+        "baselineRevision": 7,
+        "baselineFingerprint": "0f1c1a9b4c0f4f4e9b2f5a1d3c7e8b906f1c1a9b4c0f4f4e9b2f5a1d3c7e8b90",
+        "policyVersion": "staffed-capacity-v1",
+        "createdAtISO": "2026-03-07T11:00:00.000Z",
+        "baseline": {
+          "planningLevel": "Feature",
+          "orderedScope": ["019ffea0-0003-7000-8000-000000000003"],
+          "parallelGroups": [],
+          "blockedFeatureIds": [],
+          "configuration": {"pointsPerSprint": 12, "sprintLengthDays": 10, "cadence": "fixed-contiguous", "startSprintOrdinal": 1, "startDate": "2026-03-02"},
+          "factMap": {
+            "019ffea0-0003-7000-8000-000000000003": {
+              "effortPoints": 8,
+              "nodeType": "Feature",
+              "projectId": "019ffea0-0000-7000-8000-000000000001",
+              "ancestorIds": ["019ffea0-0002-7000-8000-000000000002"]
+            }
+          },
+          "roster": [{"id": "019ffea0-0008-7000-8000-000000000008", "name": "Ada Lovelace", "weightUnits": 100}],
+          "assignments": {
+            "019ffea0-0003-7000-8000-000000000003": ["019ffea0-0008-7000-8000-000000000008"]
+          }
+        },
+        "patch": {"pointsPerSprint": 16}
+      }
+    ]
+  },
+  "projectSnapshotWithPlanError": {
+    "projectId": "019ffea0-0000-7000-8000-000000000001",
+    "projectName": "Native IPC Contract",
+    "revision": 8,
+    "nodes": [],
+    "phases": [],
+    "unlockEdges": [],
+    "customFields": [],
+    "typeTemplateFields": [],
+    "dismissals": [],
+    "affectedReasons": [],
+    "openQuestions": [],
+    "forecastPlanError": "FORECAST_PLAN_CORRUPT: roster"
+  }
+}
