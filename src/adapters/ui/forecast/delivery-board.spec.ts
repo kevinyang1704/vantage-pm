@@ -107,6 +107,28 @@ const baseProps: DeliveryBoardProps = {
   onSwitchView: vi.fn(),
 };
 
+/** The full `<span class="pm-delivery__ac ...">...</span>` element, spans balanced. */
+function badgeMarkup(markup: string, stateClass: string): string {
+  const start = markup.indexOf(`<span class="pm-delivery__ac ${stateClass}"`);
+  expect(start, `badge ${stateClass}`).toBeGreaterThan(-1);
+  let depth = 0;
+  let index = start;
+  while (index < markup.length) {
+    const open = markup.indexOf('<span', index);
+    const close = markup.indexOf('</span>', index);
+    if (close === -1) break;
+    if (open !== -1 && open < close) {
+      depth += 1;
+      index = open + '<span'.length;
+    } else {
+      depth -= 1;
+      index = close + '</span>'.length;
+      if (depth === 0) return markup.slice(start, index);
+    }
+  }
+  return markup.slice(start);
+}
+
 function html(props: DeliveryBoardProps): string {
   return renderToString(React.createElement(DeliveryBoard, props)).replace(/<!-- -->/g, '');
 }
@@ -188,6 +210,119 @@ describe('DeliveryBoard', () => {
     expect(markup).toContain('Finish the plan configuration');
     expect(markup.indexOf('empty-lanes-figure')).toBeGreaterThan(-1);
     expect(markup.indexOf('empty-lanes-figure')).toBeLessThan(markup.indexOf('Finish the plan configuration'));
+  });
+
+  it('shows read-only acceptance criteria readiness on sprint cards and every Backlog section', () => {
+    const backlogId = '019ffe00-0000-7000-8000-000000000004';
+    const heldId = '019ffe00-0000-7000-8000-000000000005';
+    const deliveredId = '019ffe00-0000-7000-8000-000000000006';
+    const placedPlan = createForecastPlan({
+      ...plan,
+      selectedFeatureIds: [A, B, deliveredId, heldId],
+      sprintPlan: { placements: [{ itemId: B, sprint: 10 }], capacities: {} },
+    });
+    const markup = html({
+      ...baseProps,
+      plan: placedPlan,
+      eligibleFeatures: [
+        // Delivered work with a complete count.
+        { id: deliveredId, title: 'Receipts', effortPoints: 2, included: true, deliveryStatus: 'delivered', acceptanceCriteria: { completed: 2, total: 2 } },
+        // Ready to schedule (in the plan, not yet in a sprint) with a partial count.
+        { id: A, title: 'Social login', effortPoints: 10, included: true, acceptanceCriteria: { completed: 2, total: 4 } },
+        // Placed in Sprint 10 with a complete count.
+        { id: B, title: 'Email and password', effortPoints: 10, included: true, acceptanceCriteria: { completed: 3, total: 3 } },
+        // Held back for its own reason (no estimate) and carrying no criteria.
+        { id: heldId, title: 'Wallet', effortPoints: null, included: true },
+      ],
+      backlogItems: [
+        { id: backlogId, title: 'Saved cards', points: 5, inPlan: false, acceptanceCriteria: { completed: 1, total: 2 } },
+      ],
+      onSetSprintPlan: vi.fn().mockResolvedValue(true),
+    });
+    // Placed card, unscheduled, held and unplanned rows all carry counts.
+    expect(markup).toContain('3/3 AC');
+    expect(markup).toContain('2/4 AC');
+    expect(markup).toContain('1/2 AC');
+    expect(markup).toContain('2/2 AC');
+    expect(markup).toContain('No AC');
+    expect(markup).toContain('2 of 4 acceptance criteria complete');
+    expect(markup).toContain('No acceptance criteria defined');
+    expect(markup).toContain('Ready to schedule');
+    expect(markup).toContain('Can&#x27;t schedule yet');
+    expect(markup).toContain('Not in the plan');
+    expect(markup).toContain('Delivered');
+    // Cards link to their readiness description.
+    expect(markup).toMatch(
+      /<span id="[^"]*-ac-sprint-019ffe00-0000-7000-8000-000000000003" class="pm-delivery__sr-only">3 of 3 acceptance criteria complete<\/span>/,
+    );
+    expect(markup).toMatch(/aria-describedby="[^"]*-ac-ready-019ffe00-0000-7000-8000-000000000002"/);
+    expect(markup).toMatch(/aria-describedby="[^"]*-ac-held-019ffe00-0000-7000-8000-000000000005"/);
+    expect(markup).toMatch(/aria-describedby="[^"]*-ac-unplanned-019ffe00-0000-7000-8000-000000000004"/);
+    expect(markup).toMatch(/aria-describedby="[^"]*-ac-delivered-019ffe00-0000-7000-8000-000000000006"/);
+    // Read-only: the badge itself exposes no controls.
+    const badge = badgeMarkup(markup, 'is-partial');
+    expect(badge).toContain('2/4 AC');
+    expect(badge).not.toMatch(/<(input|button|select|textarea)/);
+    // Scheduling maths is untouched by the badge.
+    expect(markup).toContain('Projected launch');
+    expect(markup).toContain('Sprint 11');
+  });
+
+  it('never blocks, gates or moves items just because they have no acceptance criteria', () => {
+    const eligible = '019ffe00-0000-7000-8000-000000000007';
+    const unestimated = '019ffe00-0000-7000-8000-000000000008';
+    const overlapping = '019ffe00-0000-7000-8000-000000000009';
+    const delivered = '019ffe00-0000-7000-8000-00000000000a';
+    const placedPlan = createForecastPlan({
+      ...plan,
+      selectedFeatureIds: [A, B, unestimated, delivered],
+      sprintPlan: { placements: [{ itemId: B, sprint: 10 }], capacities: {} },
+    });
+    const markup = html({
+      ...baseProps,
+      plan: placedPlan,
+      eligibleFeatures: [
+        { id: A, title: 'Social login', effortPoints: 10, included: true },
+        { id: B, title: 'Email and password', effortPoints: 10, included: true },
+        { id: unestimated, title: 'Wallet', effortPoints: null, included: true },
+        { id: delivered, title: 'Receipts', effortPoints: 2, included: true, deliveryStatus: 'delivered' },
+      ],
+      backlogItems: [
+        { id: eligible, title: 'Saved cards', points: 5, inPlan: false },
+        { id: overlapping, title: 'Checkout rewrite', points: 8, inPlan: false, overlap: true },
+      ],
+      onSetSprintPlan: vi.fn().mockResolvedValue(true),
+    });
+    const card = (title: string): string => {
+      const titleAt = markup.indexOf(`>${title}<`);
+      expect(titleAt, `backlog card for ${title}`).toBeGreaterThan(-1);
+      const start = markup.lastIndexOf('<div class="pm-delivery__backlog-card', titleAt);
+      expect(start, `card start for ${title}`).toBeGreaterThan(-1);
+      const candidates = [
+        markup.indexOf('<div class="pm-delivery__backlog-card', titleAt),
+        markup.indexOf('<div class="pm-delivery__backlog-section', titleAt),
+        markup.indexOf('<button type="button" class="pm-delivery__backlog-section', titleAt),
+        markup.indexOf('</div></section>', titleAt),
+      ].filter((index) => index > start);
+      const end = candidates.length > 0 ? Math.min(...candidates) : markup.length;
+      return markup.slice(start, end);
+    };
+    // An eligible item with no criteria stays addable and draggable.
+    const addable = card('Saved cards');
+    expect(addable).toContain('draggable="true"');
+    expect(addable).not.toMatch(/<button[^>]*pm-delivery__backlog-add[^>]*disabled/);
+    // Independently restricted items keep their existing restrictions.
+    const blocked = card('Checkout rewrite');
+    expect(blocked).not.toContain('draggable="true"');
+    expect(blocked).toMatch(/<button[^>]*pm-delivery__backlog-add[^>]*disabled/);
+    // Unestimated work is still held back for its own reason, not for its badge.
+    expect(markup).toContain('Can&#x27;t schedule yet');
+    expect(markup).toContain('Needs an estimate before it can go in a sprint.');
+    // Delivered work stays out of the drag and add affordances.
+    const deliveredCard = card('Receipts');
+    expect(deliveredCard).toContain('is-delivered');
+    expect(deliveredCard).not.toContain('draggable="true"');
+    expect(deliveredCard).not.toContain('pm-delivery__backlog-add');
   });
 
   it('shows the empty result without fabricating a date', () => {

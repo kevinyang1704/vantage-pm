@@ -6,8 +6,9 @@
  * without duplicating the pane's tree management.
  */
 
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { BacklogItem } from './backlog-pane';
+import { formatAcceptanceCriteriaReadiness } from '../../../application/forecast/sprint-board-projection';
 
 export interface DeliveryBacklogProps {
   readonly levelLabel: string;
@@ -40,6 +41,8 @@ export function DeliveryBacklog({
   onDragItemStart,
   onDragItemEnd,
 }: DeliveryBacklogProps): React.ReactElement {
+  /** Unique per-list prefix so card and description ids never collide. */
+  const idPrefix = useId();
   const [query, setQuery] = useState('');
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const filtered = useMemo(() => {
@@ -112,10 +115,15 @@ export function DeliveryBacklog({
         {filtered.map((item) => {
           const reason = blockedReason(item);
           const canDrag = Boolean(onDragItemStart) && !item.inPlan && !reason;
+          // Read-only criteria readiness: the visible count plus a description
+          // the row points at with `aria-describedby`. Never a gate.
+          const ac = formatAcceptanceCriteriaReadiness(item.acceptanceCriteria);
+          const acDescId = `${idPrefix}-ac-${item.id}`;
           return (
             <div
               key={item.id}
               className={`pm-delivery__backlog-card${item.inPlan ? ' is-in-plan' : ''}${canDrag ? ' is-draggable' : ''}`}
+              aria-describedby={acDescId}
             >
               <div
                 className="pm-delivery__backlog-main"
@@ -133,8 +141,16 @@ export function DeliveryBacklog({
                   : {})}
               >
                 <span className="pm-delivery__backlog-title">{item.title || 'Untitled work'}</span>
-                <span className="pm-delivery__backlog-meta">
-                  {item.inPlan ? 'In plan' : reason ?? 'Unplanned'}
+                <span className="pm-delivery__backlog-meta-row">
+                  <span className="pm-delivery__backlog-meta">
+                    {item.inPlan ? 'In plan' : reason ?? 'Unplanned'}
+                  </span>
+                  <span className={`pm-delivery__ac is-${ac.state}`} title={ac.ariaLabel}>
+                    <span aria-hidden="true">{ac.label}</span>
+                    <span id={acDescId} className="pm-delivery__sr-only">
+                      {ac.ariaLabel}
+                    </span>
+                  </span>
                 </span>
               </div>
               {onSetPoints && !item.inPlan ? (

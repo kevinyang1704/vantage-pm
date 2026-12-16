@@ -23,6 +23,7 @@
  * search input (AC 21.2-2, UX-DR3).
  */
 
+import type { AcceptanceCriteriaCount } from '../../../application/forecast/sprint-board-projection';
 import { useEffect, useMemo, useRef, useState, useId, useCallback } from 'react';
 import { useVirtualizer, defaultRangeExtractor } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
@@ -61,6 +62,8 @@ export interface BacklogItem {
   readonly parentId?: string | null;
   /** Nesting depth among Backlog rows — 0 for a root (indentation only). */
   readonly depth?: number;
+  /** Read-only acceptance-criteria readiness from the canonical node tree. */
+  readonly acceptanceCriteria?: AcceptanceCriteriaCount;
 }
 
 export interface BacklogPaneProps {

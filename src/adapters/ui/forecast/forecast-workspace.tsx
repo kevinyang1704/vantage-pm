@@ -24,6 +24,7 @@
  * (AC 18.5-2, AR-11).
  */
 
+import type { AcceptanceCriteriaCount } from '../../../application/forecast/sprint-board-projection';
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useVirtualizer, defaultRangeExtractor } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
@@ -101,6 +102,8 @@ export interface ForecastPlanningRow {
   readonly overlap?: boolean;
   /** A selected reference that no longer resolves to a Feature (AC 18.1-4). */
   readonly invalid?: boolean;
+  /** Read-only acceptance-criteria readiness from the canonical node tree. */
+  readonly acceptanceCriteria?: AcceptanceCriteriaCount;
 }
 
 export interface ForecastWorkspaceProps {

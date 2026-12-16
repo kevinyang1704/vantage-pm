@@ -306,6 +306,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
           deliveryStatus: feature.deliveryStatus,
           included: feature.included,
           invalid: feature.invalid,
+          acceptanceCriteria: feature.acceptanceCriteria,
         })),
         unlockEdges: unlockEdges ?? [],
         teamCapacity: teamCapacity ?? result?.arithmetic?.pointsPerSprint ?? null,
@@ -336,6 +337,7 @@ export function DeliveryBoard(props: DeliveryBoardProps): React.ReactElement {
         deliveryStatus: feature.deliveryStatus,
         included: feature.included,
         invalid: feature.invalid,
+        acceptanceCriteria: feature.acceptanceCriteria,
       })),
       unlockEdges: unlockEdges ?? [],
       // Same capacity the Team panel shows; a pending result keeps its last value.

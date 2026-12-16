@@ -12,13 +12,15 @@
  * Forecast (`phone-forecast.tsx`) instead of this board.
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import type { BacklogItem } from './backlog-pane';
 import type { ForecastPerson, ForecastSprintPlan } from '../../../domain/forecast/forecast-plan.entity';
 import {
   describeHold,
   evaluateSprintCapacity,
   evaluateSprintDrop,
+  formatAcceptanceCriteriaReadiness,
+  type AcceptanceCriteriaCount,
   type SprintBoardCard,
   type SprintBoardColumn,
   type SprintBoardProjection,
@@ -76,6 +78,23 @@ function pointsLabel(points: number): string {
   return `${points} pt${points === 1 ? '' : 's'}`;
 }
 
+/**
+ * Read-only acceptance-criteria readiness: the visible count plus a hidden
+ * description the card or row points at with `aria-describedby`, so the count
+ * is announced once without an `aria-label` on a role-less span.
+ */
+function acceptanceBadge(descriptionId: string, count: AcceptanceCriteriaCount | undefined): React.ReactElement {
+  const ac = formatAcceptanceCriteriaReadiness(count);
+  return (
+    <span className={`pm-delivery__ac is-${ac.state}`} title={ac.ariaLabel}>
+      <span aria-hidden="true">{ac.label}</span>
+      <span id={descriptionId} className="pm-delivery__sr-only">
+        {ac.ariaLabel}
+      </span>
+    </span>
+  );
+}
+
 export function SprintBoard(props: SprintBoardProps): React.ReactElement {
   const {
     board,
@@ -108,6 +127,9 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
   const refusedTargetRef = useRef<string | null>(null);
   /** When the pointer left that sprint; a cancelled drop leaves it just before dragend. */
   const refusedLeftAtRef = useRef<number | null>(null);
+
+  /** Unique per-board prefix so card and description ids never collide. */
+  const idPrefix = useId();
 
   const pageCount = Math.max(1, Math.ceil(board.columns.length / SPRINTS_PER_PAGE));
   const safePage = Math.min(page, pageCount - 1);
@@ -257,6 +279,7 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
         onDragStart={onDragStart(card.id)}
         onDragEnd={onDragEnd}
         aria-label={`${card.title}, in Sprint ${card.startSprint}`}
+        aria-describedby={`${idPrefix}-ac-sprint-${card.id}`}
       >
         <div className="pm-delivery__card-top">
           <span className="pm-delivery__drag" aria-hidden="true" title="Drag into a sprint">
@@ -272,6 +295,7 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
           {card.blocked && <span className="pm-delivery__card-status is-risk">Blocked</span>}
           {card.deliveryStatus === 'in_progress' && <span className="pm-delivery__card-status">In progress</span>}
           {spans > 1 && <span className="pm-delivery__span">through Sprint {card.finishSprint}</span>}
+          {acceptanceBadge(`${idPrefix}-ac-sprint-${card.id}`, card.acceptanceCriteria)}
         </div>
         {card.dependsOn.length > 0 && (
           <div className="pm-delivery__depends">After {card.dependsOn.join(', ')}</div>
@@ -484,10 +508,22 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
   const held = board.held.filter((card) => matches(card.title));
   const ready = board.unscheduled.filter((card) => matches(card.title));
   const deliveredAll = [
-    ...board.delivered.map((card) => ({ id: card.id, title: card.title, points: card.effortPoints, inPlan: true })),
+    ...board.delivered.map((card) => ({
+      id: card.id,
+      title: card.title,
+      points: card.effortPoints,
+      inPlan: true,
+      acceptanceCriteria: card.acceptanceCriteria,
+    })),
     ...backlogItems
       .filter((item) => !item.inPlan && deliveredIds.has(item.id))
-      .map((item) => ({ id: item.id, title: item.title || 'Untitled work', points: item.points, inPlan: false })),
+      .map((item) => ({
+        id: item.id,
+        title: item.title || 'Untitled work',
+        points: item.points,
+        inPlan: false,
+        acceptanceCriteria: item.acceptanceCriteria,
+      })),
   ];
   const delivered = deliveredAll.filter((item) => matches(item.title));
 
@@ -537,6 +573,7 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
                     draggable={Boolean(onSetSprintPlan)}
                     onDragStart={onDragStart(card.id)}
                     onDragEnd={onDragEnd}
+                    aria-describedby={`${idPrefix}-ac-ready-${card.id}`}
                   >
                     <div className="pm-delivery__backlog-main">
                       <span className="pm-delivery__backlog-title">
@@ -545,8 +582,11 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
                         </span>{' '}
                         {card.title}
                       </span>
-                      <span className="pm-delivery__backlog-meta">
-                        {card.dependsOn.length > 0 ? `After ${card.dependsOn.join(', ')}` : 'Drag into a sprint'}
+                      <span className="pm-delivery__backlog-meta-row">
+                        <span className="pm-delivery__backlog-meta">
+                          {card.dependsOn.length > 0 ? `After ${card.dependsOn.join(', ')}` : 'Drag into a sprint'}
+                        </span>
+                        {acceptanceBadge(`${idPrefix}-ac-ready-${card.id}`, card.acceptanceCriteria)}
                       </span>
                     </div>
                     {effortInput(card.id, card.title, card.effortPoints, true)}
@@ -578,10 +618,14 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
                     draggable={Boolean(onSetSprintPlan)}
                     onDragStart={onDragStart(card.id)}
                     onDragEnd={onDragEnd}
+                    aria-describedby={`${idPrefix}-ac-held-${card.id}`}
                   >
                     <div className="pm-delivery__backlog-main">
                       <span className="pm-delivery__backlog-title">{card.title}</span>
-                      <span className="pm-delivery__backlog-meta">{card.held}</span>
+                      <span className="pm-delivery__backlog-meta-row">
+                        <span className="pm-delivery__backlog-meta">{card.held}</span>
+                        {acceptanceBadge(`${idPrefix}-ac-held-${card.id}`, card.acceptanceCriteria)}
+                      </span>
                     </div>
                     {effortInput(card.id, card.title, card.effortPoints, true)}
                     {onSetBlocker && card.blocked ? (
@@ -625,11 +669,15 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
                   draggable={Boolean(onSetSprintPlan) && !reason}
                   onDragStart={onDragStart(item.id)}
                   onDragEnd={onDragEnd}
+                  aria-describedby={`${idPrefix}-ac-unplanned-${item.id}`}
                 >
                   <div className="pm-delivery__backlog-main">
                     <span className="pm-delivery__backlog-title">{item.title || 'Untitled work'}</span>
-                    <span className="pm-delivery__backlog-meta">
-                      {reason ?? (item.points === null ? 'Needs an estimate' : 'Drag into a sprint')}
+                    <span className="pm-delivery__backlog-meta-row">
+                      <span className="pm-delivery__backlog-meta">
+                        {reason ?? (item.points === null ? 'Needs an estimate' : 'Drag into a sprint')}
+                      </span>
+                      {acceptanceBadge(`${idPrefix}-ac-unplanned-${item.id}`, item.acceptanceCriteria)}
                     </span>
                   </div>
                   {effortInput(item.id, item.title || 'Untitled work', item.points, true)}
@@ -663,12 +711,19 @@ export function SprintBoard(props: SprintBoardProps): React.ReactElement {
                 </button>
                 {showDelivered &&
                   delivered.map((item) => (
-                    <div key={item.id} className="pm-delivery__backlog-card is-delivered">
+                    <div
+                      key={item.id}
+                      className="pm-delivery__backlog-card is-delivered"
+                      aria-describedby={`${idPrefix}-ac-delivered-${item.id}`}
+                    >
                       <span className="pm-delivery__delivered-mark" aria-hidden="true">&#x2713;</span>
                       <div className="pm-delivery__backlog-main">
                         <span className="pm-delivery__backlog-title">{item.title}</span>
-                        <span className="pm-delivery__backlog-meta">
-                          {item.inPlan ? 'Delivered \u00b7 in the plan' : 'Delivered'}
+                        <span className="pm-delivery__backlog-meta-row">
+                          <span className="pm-delivery__backlog-meta">
+                            {item.inPlan ? 'Delivered \u00b7 in the plan' : 'Delivered'}
+                          </span>
+                          {acceptanceBadge(`${idPrefix}-ac-delivered-${item.id}`, item.acceptanceCriteria)}
                         </span>
                       </div>
                       <span className="pm-delivery__backlog-points">

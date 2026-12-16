@@ -806,6 +806,42 @@
   font-size: var(--pm-font-section-label-size);
 }
 
+.pm-delivery__backlog-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 1px;
+}
+
+.pm-delivery__backlog-meta-row .pm-delivery__backlog-meta {
+  margin-top: 0;
+}
+
+/* Read-only acceptance-criteria readiness badge: `2/4 AC` or `No AC`. */
+.pm-delivery__ac {
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-sm);
+  background: var(--pm-canvas);
+  color: var(--pm-text-secondary);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 0 5px;
+  line-height: 1.4;
+}
+
+.pm-delivery__ac.is-complete {
+  border-color: color-mix(in srgb, var(--pm-success) 42%, transparent);
+  background: var(--pm-success-bg);
+  color: var(--pm-success);
+}
+
+.pm-delivery__ac.is-none {
+  color: var(--pm-text-muted);
+}
+
 .pm-delivery__backlog-points {
   color: var(--pm-text-secondary);
   font-size: var(--pm-font-control-size);
@@ -1131,6 +1167,7 @@
 .pm-delivery__card-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   margin-top: 4px;
   color: var(--pm-text-muted);

@@ -174,7 +174,13 @@ import { projectCoherenceReview } from '../application/review/coherence-review.p
 import { CoherenceReviewPanel } from '../adapters/ui/review/coherence-review-panel';
 import { AffectedWorkPanel } from '../adapters/ui/review/affected-work-panel';
 import { sprintsForAffectedWork } from '../application/forecast/affected-work-sprints';
-import { buildSprintBoard, remainingOf } from '../application/forecast/sprint-board-projection';
+import {
+  buildSprintBoard,
+  countAcceptanceCriteriaByNode,
+  EMPTY_ACCEPTANCE_CRITERIA,
+  normalizeAcceptanceCriteria,
+  remainingOf,
+} from '../application/forecast/sprint-board-projection';
 import { localTodayIso } from '../adapters/ui/workspace/use-local-today';
 import type { ViewId } from '../contracts/view-state';
 import type { WorkspaceOverviewProjection } from '../contracts/workspace-overview';
@@ -3352,6 +3358,14 @@ function PMAppRoot() {
 
   const domainNodes = useMemo(() => (outlineModel ? toDomainNodes(outlineModel) : []), [outlineModel]);
 
+  // Acceptance-criteria readiness per canonical node, derived once from the
+  // tree so the Forecast Backlog and Delivery Board can show it read-only.
+  const acceptanceCriteriaByNode = useMemo(() => countAcceptanceCriteriaByNode(domainNodes), [domainNodes]);
+  const acceptanceCriteriaOf = useCallback(
+    (nodeId: string) => normalizeAcceptanceCriteria(acceptanceCriteriaByNode.get(nodeId)),
+    [acceptanceCriteriaByNode],
+  );
+
   const projectThemes = useMemo(() => {
     return listThemesInOrdinalOrder(domainNodes);
   }, [domainNodes]);
@@ -3417,6 +3431,7 @@ function PMAppRoot() {
           included: true,
           overlap: false,
           invalid: false,
+          acceptanceCriteria: acceptanceCriteriaOf(node.id),
         });
       } else {
         selectedRows.push({
@@ -3426,6 +3441,8 @@ function PMAppRoot() {
           included: true,
           overlap: false,
           invalid: true,
+          // The reference no longer resolves: never show another node's counts.
+          acceptanceCriteria: EMPTY_ACCEPTANCE_CRITERIA,
         });
       }
     }
@@ -3442,10 +3459,11 @@ function PMAppRoot() {
         included: false,
         overlap: isOverlapping(n.id),
         invalid: false,
+        acceptanceCriteria: acceptanceCriteriaOf(n.id),
       }));
 
     return [...selectedRows, ...unselectedRows];
-  }, [domainNodes, forecastPlan, forecastChosenLevel]);
+  }, [domainNodes, forecastPlan, forecastChosenLevel, acceptanceCriteriaOf]);
 
   // Where each flagged downstream node sits in the sprint plan, for the
   // Downstream consequences panel. Built only while the panel is open.
@@ -3543,9 +3561,10 @@ function PMAppRoot() {
         blockedBy: blocker,
         parentId,
         depth,
+        acceptanceCriteria: acceptanceCriteriaOf(n.id),
       };
     });
-  }, [domainNodes, forecastPlan, forecastChosenLevel]);
+  }, [domainNodes, forecastPlan, forecastChosenLevel, acceptanceCriteriaOf]);
 
   const forecastGroupTitle = useMemo(() => {
     const byId = new Map(domainNodes.map((node) => [node.id, node] as const));

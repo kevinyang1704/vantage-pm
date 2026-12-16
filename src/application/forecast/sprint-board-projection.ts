@@ -19,7 +19,31 @@ import {
   type SprintPlacementInput,
   type SprintPlanVerdict,
 } from '../../domain/forecast/sprint-placement.policy';
+import {
+  calculateAcceptanceRatio,
+  type AcceptanceCriterionChild,
+} from '../../domain/tree/acceptance-criteria.policy';
 import { readableForecastDate } from './forecast-timeline';
+
+/** How many of a node's own acceptance criteria are met, and how many there are. */
+export type AcceptanceCriteriaCount = Readonly<{ completed: number; total: number }>;
+
+export const EMPTY_ACCEPTANCE_CRITERIA: AcceptanceCriteriaCount = Object.freeze({ completed: 0, total: 0 });
+
+/** The slice of a canonical node the criteria count needs. */
+export type AcceptanceCriteriaTreeNode = Readonly<{
+  id: string;
+  parentId: string | null;
+  nodeType: string | null;
+  completed: boolean;
+}>;
+
+/** Read-only wording for a criteria count, visible text plus its spoken description. */
+export type AcceptanceCriteriaDisplay = Readonly<{
+  label: string;
+  ariaLabel: string;
+  state: 'none' | 'partial' | 'complete';
+}>;
 
 export type SprintBoardRow = Readonly<{
   id: string;
@@ -30,6 +54,8 @@ export type SprintBoardRow = Readonly<{
   /** In the plan's scope. Rows outside it only matter as dependencies. */
   included: boolean;
   invalid?: boolean;
+  /** Read-only criteria readiness, projected from the canonical node tree. */
+  acceptanceCriteria?: AcceptanceCriteriaCount;
 }>;
 
 export type SprintBoardCard = Readonly<{
@@ -52,6 +78,8 @@ export type SprintBoardCard = Readonly<{
   dependsOn: readonly string[];
   held: string | null;
   assignedPersonIds: readonly string[];
+  /** Completed / total acceptance criteria on the canonical node; never a gate. */
+  acceptanceCriteria: AcceptanceCriteriaCount;
 }>;
 
 export type SprintBoardColumn = Readonly<{
@@ -174,6 +202,73 @@ export function describeHold(
   }
 }
 
+/**
+ * Safe, frozen counts: missing or nonsense values fall back to "no criteria".
+ * Exported so a caller holding a node's count (a Backlog row, for one) reads
+ * it the same way the board does.
+ */
+export function normalizeAcceptanceCriteria(
+  count: AcceptanceCriteriaCount | null | undefined,
+): AcceptanceCriteriaCount {
+  if (!count) return EMPTY_ACCEPTANCE_CRITERIA;
+  const { total } = count;
+  if (!Number.isSafeInteger(total) || total <= 0) return EMPTY_ACCEPTANCE_CRITERIA;
+  const completed = Number.isSafeInteger(count.completed)
+    ? Math.min(Math.max(count.completed, 0), total)
+    : 0;
+  return Object.freeze({ completed, total });
+}
+
+/**
+ * Acceptance-criteria counts per canonical node, in one pass over the tree.
+ * Only direct `AcceptanceCriterion` children count, exactly as the Outline and
+ * the Inspector derive them (`calculateAcceptanceRatio`). Nodes without direct
+ * criteria map to an empty count; ids that are not in the tree are not invented.
+ */
+export function countAcceptanceCriteriaByNode(
+  nodes: readonly AcceptanceCriteriaTreeNode[],
+): ReadonlyMap<string, AcceptanceCriteriaCount> {
+  const childrenByParent = new Map<string, AcceptanceCriterionChild[]>();
+  for (const node of nodes) {
+    if (node.nodeType !== 'AcceptanceCriterion' || node.parentId === null) continue;
+    const siblings = childrenByParent.get(node.parentId);
+    const child: AcceptanceCriterionChild = { id: node.id, nodeType: node.nodeType, completed: node.completed };
+    if (siblings) siblings.push(child);
+    else childrenByParent.set(node.parentId, [child]);
+  }
+  const counts = new Map<string, AcceptanceCriteriaCount>();
+  for (const node of nodes) {
+    if (counts.has(node.id)) continue;
+    const ratio = calculateAcceptanceRatio(childrenByParent.get(node.id) ?? []);
+    counts.set(
+      node.id,
+      ratio.total === 0
+        ? EMPTY_ACCEPTANCE_CRITERIA
+        : Object.freeze({ completed: ratio.completed, total: ratio.total }),
+    );
+  }
+  return counts;
+}
+
+/** Read-only badge wording for a criteria count. */
+export function formatAcceptanceCriteriaReadiness(
+  count: AcceptanceCriteriaCount | null | undefined,
+): AcceptanceCriteriaDisplay {
+  const { completed, total } = normalizeAcceptanceCriteria(count);
+  if (total === 0) {
+    return Object.freeze({
+      label: 'No AC',
+      ariaLabel: 'No acceptance criteria defined',
+      state: 'none',
+    });
+  }
+  return Object.freeze({
+    label: `${completed}/${total} AC`,
+    ariaLabel: `${completed} of ${total} acceptance ${total === 1 ? 'criterion' : 'criteria'} complete`,
+    state: completed === total ? 'complete' : 'partial',
+  });
+}
+
 export function buildSprintBoard(input: SprintBoardInput): SprintBoardProjection | null {
   const { plan, rows, unlockEdges, asOfDate } = input;
   const firstSprint = currentSprintOrdinal(plan, asOfDate);
@@ -244,6 +339,9 @@ export function buildSprintBoard(input: SprintBoardInput): SprintBoardProjection
         dependsOn: Object.freeze(dependencies.filter((edge) => edge.targetId === id).map((edge) => titleOf(edge.sourceId))),
         held: hold ? describeHold(hold, titleOf) : null,
         assignedPersonIds: Object.freeze([...(plan.assignments?.[id] ?? [])]),
+        // A stale or invalid selected reference never shows someone else's counts.
+        acceptanceCriteria:
+          row && !row.invalid ? normalizeAcceptanceCriteria(row.acceptanceCriteria) : EMPTY_ACCEPTANCE_CRITERIA,
       }),
     );
   });
