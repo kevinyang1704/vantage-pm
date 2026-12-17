@@ -4,6 +4,7 @@ import {
   buildGanttPptxSlidePlans,
   computeMaxRowsPerSlide,
   DEFAULT_GANTT_PPTX_GEOMETRY,
+  MIN_HIERARCHY_COL_WIDTH_IN,
   MIN_ROW_HEIGHT_IN,
   normalizeGanttPptxGeometry,
   type GanttPptxGeometryConfig,
@@ -271,6 +272,42 @@ describe('normalizeGanttPptxGeometry / computeMaxRowsPerSlide', () => {
     expect(narrow.hierarchyColWidthIn).toBeCloseTo(0.7, 10);
     expect(narrow.slideWidthIn).toBe(2);
   });
+
+  it('clamps tiny positive hierarchy column widths up to MIN_HIERARCHY_COL_WIDTH_IN', () => {
+    expect(MIN_HIERARCHY_COL_WIDTH_IN).toBe(0.5);
+    for (const hierarchyColWidthIn of [0.05, 0.09, 0.49]) {
+      expect(normalizeGanttPptxGeometry({ hierarchyColWidthIn }).hierarchyColWidthIn).toBe(
+        MIN_HIERARCHY_COL_WIDTH_IN,
+      );
+    }
+    // The bound itself and values above it inside the slide width are preserved.
+    expect(
+      normalizeGanttPptxGeometry({ hierarchyColWidthIn: MIN_HIERARCHY_COL_WIDTH_IN }).hierarchyColWidthIn,
+    ).toBe(MIN_HIERARCHY_COL_WIDTH_IN);
+    expect(normalizeGanttPptxGeometry({ hierarchyColWidthIn: 0.6 }).hierarchyColWidthIn).toBeCloseTo(0.6, 10);
+    // A narrow slide paired with a tiny hierarchy width keeps the floor and never inverts the bounds.
+    expect(normalizeGanttPptxGeometry({ slideWidthIn: 1.5, hierarchyColWidthIn: 0.05 }).hierarchyColWidthIn).toBe(
+      MIN_HIERARCHY_COL_WIDTH_IN,
+    );
+  });
+
+  it('substitutes the default hierarchy width for invalid widths before the slide-dependent clamp', () => {
+    for (const hierarchyColWidthIn of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      // Default 3.5 clamps down to slideWidthIn - 1.3 on a 2-inch slide...
+      expect(normalizeGanttPptxGeometry({ slideWidthIn: 2, hierarchyColWidthIn }).hierarchyColWidthIn).toBeCloseTo(
+        0.7,
+        10,
+      );
+      // ...and to MIN_HIERARCHY_COL_WIDTH_IN once slideWidthIn - 1.3 drops below the floor.
+      expect(normalizeGanttPptxGeometry({ slideWidthIn: 1.5, hierarchyColWidthIn }).hierarchyColWidthIn).toBe(
+        MIN_HIERARCHY_COL_WIDTH_IN,
+      );
+      // On the default slide width the invalid input falls back to 3.5 verbatim.
+      expect(normalizeGanttPptxGeometry({ hierarchyColWidthIn }).hierarchyColWidthIn).toBe(
+        DEFAULT_GANTT_PPTX_GEOMETRY.hierarchyColWidthIn,
+      );
+    }
+  });
 });
 
 describe('geometry consistency across capacity, labels, bars and dependency routing', () => {
@@ -341,6 +378,65 @@ describe('geometry consistency across capacity, labels, bars and dependency rout
       expect(point.xIn).toBeLessThanOrEqual(layout.slideWidthIn);
       expect(point.yIn).toBeGreaterThanOrEqual(upper);
       expect(point.yIn).toBeLessThanOrEqual(lower);
+    }
+  });
+
+  it('routes overlapping dependencies on-slide when a narrow hierarchy column was requested', () => {
+    const scope = buildLargeScope(2);
+    const input: GanttPptxSlidePlanInput = {
+      scope,
+      phases: [],
+      nodes: [],
+      unlockEdges: [
+        {
+          id: 'edge-narrow',
+          projectId: PAGE_PROJECT_ID,
+          sourceNodeId: scope.visibleRows[0].nodeId,
+          targetNodeId: scope.visibleRows[1].nodeId,
+        },
+      ],
+      projectName: 'Sample',
+      generatedAt: '2026-08-16T12:00:00Z',
+      geometry: { hierarchyColWidthIn: 0.05 },
+    };
+
+    const plans = buildGanttPptxSlidePlans(input);
+    expect(plans).toHaveLength(1);
+
+    for (const plan of [buildGanttPptxSlidePlan(input), ...plans]) {
+      const layout = plan.layout!;
+      expect(plan.dependencyLines).toHaveLength(1);
+      const [line] = plan.dependencyLines;
+      expect(line.isViolating).toBe(true);
+      // Overlapping/backward branch: right -> down -> left -> down -> right.
+      expect(line.points).toHaveLength(6);
+
+      const targetBar = plan.bars.find((bar) => bar.nodeId === scope.visibleRows[1].nodeId)!;
+      // The 0.05-inch request clamps up to the minimum hierarchy column width.
+      expect(targetBar.xIn).toBe(MIN_HIERARCHY_COL_WIDTH_IN);
+
+      const minXIn = Math.min(...line.points.map((point) => point.xIn));
+      // The connector jogs the router's 0.10-inch buffer left of the target bar...
+      expect(line.points.some((point) => point.xIn < targetBar.xIn)).toBe(true);
+      // ...and the clamp keeps that jog inside the slide instead of going negative.
+      expect(minXIn).toBeCloseTo(MIN_HIERARCHY_COL_WIDTH_IN - 0.1, 10);
+      expect(minXIn).toBeGreaterThanOrEqual(0);
+
+      const upper = layout.headerHeightIn;
+      const lower = layout.slideHeightIn - layout.footerHeightIn - 0.18;
+      line.points.forEach((point, index) => {
+        expect(Number.isFinite(point.xIn)).toBe(true);
+        expect(Number.isFinite(point.yIn)).toBe(true);
+        expect(point.xIn).toBeGreaterThanOrEqual(0);
+        expect(point.xIn).toBeLessThanOrEqual(layout.slideWidthIn);
+        expect(point.yIn).toBeGreaterThanOrEqual(upper);
+        expect(point.yIn).toBeLessThanOrEqual(lower);
+        if (index > 0) {
+          const previous = line.points[index - 1];
+          // Orthogonal step routing: every segment is purely horizontal or vertical.
+          expect(point.xIn === previous.xIn || point.yIn === previous.yIn).toBe(true);
+        }
+      });
     }
   });
 });

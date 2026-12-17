@@ -52,6 +52,14 @@ export const DEFAULT_GANTT_PPTX_GEOMETRY: GanttPptxGeometryConfig = Object.freez
 /** Smallest row pitch the projection will honour (keeps bars/labels legible). */
 export const MIN_ROW_HEIGHT_IN = 0.05;
 
+/**
+ * Smallest hierarchy column width the projection will honour. Keeps hierarchy
+ * labels legible and leaves room for the dependency router's 0.10-inch
+ * leftward buffer (`10 / DEPENDENCY_ROUTING_UNITS_PER_INCH`) so connectors
+ * targeting the first day of the window never cross `xIn = 0`.
+ */
+export const MIN_HIERARCHY_COL_WIDTH_IN = 0.5;
+
 /** Height reserved at the bottom of the row stack for the phase rail band. */
 const PHASE_BAND_HEIGHT_IN = 0.18;
 
@@ -216,9 +224,16 @@ export function normalizeGanttPptxGeometry(
   const slideHeightIn = positiveFiniteOr(geometry?.slideHeightIn, DEFAULT_GANTT_PPTX_GEOMETRY.slideHeightIn);
   const headerHeightIn = positiveFiniteOr(geometry?.headerHeightIn, DEFAULT_GANTT_PPTX_GEOMETRY.headerHeightIn);
   const footerHeightIn = positiveFiniteOr(geometry?.footerHeightIn, DEFAULT_GANTT_PPTX_GEOMETRY.footerHeightIn);
+  // Fall back to the default width for omitted/non-positive/non-finite input, then
+  // clamp into [MIN_HIERARCHY_COL_WIDTH_IN, slideWidth - 1.3] so the upper bound is
+  // never smaller than the lower bound and dependency routing keeps an on-slide jog.
+  const maxHierarchyColWidthIn = Math.max(MIN_HIERARCHY_COL_WIDTH_IN, slideWidthIn - 1.3);
   const hierarchyColWidthIn = Math.min(
-    positiveFiniteOr(geometry?.hierarchyColWidthIn, DEFAULT_GANTT_PPTX_GEOMETRY.hierarchyColWidthIn),
-    Math.max(0.5, slideWidthIn - 1.3),
+    Math.max(
+      MIN_HIERARCHY_COL_WIDTH_IN,
+      positiveFiniteOr(geometry?.hierarchyColWidthIn, DEFAULT_GANTT_PPTX_GEOMETRY.hierarchyColWidthIn),
+    ),
+    maxHierarchyColWidthIn,
   );
   const rowHeightIn = Math.max(
     MIN_ROW_HEIGHT_IN,
