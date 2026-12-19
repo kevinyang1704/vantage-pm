@@ -128,3 +128,95 @@ export function findOutlineItemIndex(items: readonly OutlineListItem[], targetNo
   }
   return -1;
 }
+
+/* ── "Open in Outline" navigation handoff ──────────────────────────────── */
+
+/** A node the Outline should focus once its project is on screen; newer `requestId`s win. */
+export type PendingOutlineFocusTarget = Readonly<{ projectId: string; nodeId: string; requestId?: number }>;
+
+export type OutlineJumpOutcome =
+  | Readonly<{ kind: 'Switched'; nodeId: string; zoomWidened: boolean }>
+  | Readonly<{ kind: 'Blocked'; cause: string | null }>
+  | Readonly<{ kind: 'Superseded' }>;
+
+export type QueueSettleOutcome = Readonly<{ ok: true }> | Readonly<{ ok: false; cause: string | null }>;
+
+export type ExecuteOutlineJumpInput = Readonly<{
+  originatingProjectId: string;
+  requestId: number;
+  targetNodeId: string;
+  getLatestRequestId: () => number;
+  getCurrentProjectId: () => string;
+  getCurrentViewMode: () => string;
+  settleQueue: (projectId: string) => Promise<QueueSettleOutcome>;
+  getNodes: () => readonly FocusTreeRef[];
+  getSavedZoomRootId: () => string | null;
+  applyZoomRoot: (zoomRootId: string | null) => void;
+  setPendingFocus: (target: PendingOutlineFocusTarget) => void;
+  setFocusedNode: (nodeId: string) => void;
+  commitOutlineView: () => void;
+  onBlocked: (cause: string | null) => void;
+}>;
+
+/** Jumps to a node in Outline after the queue settles; blocked jumps touch nothing, stale ones exit silently. */
+export async function executeOutlineJump(input: ExecuteOutlineJumpInput): Promise<OutlineJumpOutcome> {
+  const { originatingProjectId: projectId, requestId, targetNodeId: nodeId } = input;
+  const isStale = (): boolean => input.getLatestRequestId() !== requestId || input.getCurrentProjectId() !== projectId || input.getCurrentViewMode() !== 'project';
+  if (isStale()) return Object.freeze({ kind: 'Superseded' });
+  const settlement = await input.settleQueue(projectId);
+  if (isStale()) return Object.freeze({ kind: 'Superseded' });
+  if (!settlement.ok) {
+    input.onBlocked(settlement.cause);
+    return Object.freeze({ kind: 'Blocked', cause: settlement.cause });
+  }
+  const savedZoomRootId = input.getSavedZoomRootId();
+  const nextZoomRootId = resolveZoomRootForFocusTarget(input.getNodes(), savedZoomRootId, nodeId);
+  const zoomWidened = nextZoomRootId !== savedZoomRootId;
+  if (zoomWidened) input.applyZoomRoot(nextZoomRootId);
+  input.setPendingFocus({ projectId, nodeId, requestId });
+  input.setFocusedNode(nodeId);
+  input.commitOutlineView();
+  return Object.freeze({ kind: 'Switched', nodeId, zoomWidened });
+}
+
+/* ── Guarded project-view switches (Forecast, Visual, Outline, Gantt) ────── */
+
+export type GuardedViewSwitchOutcome =
+  | Readonly<{ kind: 'Switched' }>
+  | Readonly<{ kind: 'Blocked'; cause: string | null }>
+  | Readonly<{ kind: 'Superseded' }>;
+
+export type ExecuteGuardedViewSwitchInput = Readonly<{
+  originatingProjectId: string | null;
+  requestId: number;
+  getLatestRequestId: () => number;
+  getCurrentProjectId: () => string | null;
+  getCurrentViewMode: () => string;
+  settleQueue: (projectId: string) => Promise<QueueSettleOutcome>;
+  commitView: () => void;
+  onBlocked: (cause: string | null) => void;
+}>;
+
+/**
+ * A project-view switch sharing `executeOutlineJump`'s settlement and
+ * request-ID contract, so a newer navigation (Forecast, workspace, another
+ * view) always supersedes a jump still waiting on the command queue.
+ */
+export async function executeGuardedViewSwitch(
+  input: ExecuteGuardedViewSwitchInput,
+): Promise<GuardedViewSwitchOutcome> {
+  const projectId = input.originatingProjectId;
+  const isStale = (): boolean => input.getLatestRequestId() !== input.requestId
+    || input.getCurrentProjectId() !== projectId || input.getCurrentViewMode() !== 'project';
+  if (projectId !== null) {
+    const settlement = await input.settleQueue(projectId);
+    if (isStale()) return Object.freeze({ kind: 'Superseded' });
+    if (!settlement.ok) {
+      input.onBlocked(settlement.cause);
+      return Object.freeze({ kind: 'Blocked', cause: settlement.cause });
+    }
+  }
+  if (isStale()) return Object.freeze({ kind: 'Superseded' });
+  input.commitView();
+  return Object.freeze({ kind: 'Switched' });
+}

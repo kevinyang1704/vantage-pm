@@ -9,21 +9,23 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { Node } from '../../../domain/tree/node.entity';
 import type { UnlockEdge } from '../../../domain/edge/unlock-edge.entity';
 import type { Phase } from '../../../domain/phase/phase.entity';
-import type { GanttGranularity, GanttRow } from '../../../contracts/gantt';
+import type { GanttExcludedItem, GanttExcludedThemeGroup, GanttGranularity, GanttRow } from '../../../contracts/gantt';
 import { projectGantt } from '../../../application/gantt/gantt.projection';
 import {
   resolveGanttVisibleScope,
+  resolveGanttUndatedGroups,
+  resolveGanttOutOfWindowGroups,
   horizonGanttZoom,
   fitGanttZoom,
 } from '../../../application/gantt/gantt-scope';
-import { GanttControlBar } from './GanttControlBar';
+import { GanttControlBar, resolveExclusionFocusFallback, toggleExclusionPopoverKind, type GanttExclusionPopoverKind } from './GanttControlBar';
 import { GanttHierarchyColumn } from './GanttHierarchyColumn';
 import {
   GanttTimelineCanvas,
   GANTT_HEADER_HEIGHT_PX,
   GANTT_PHASE_FOOTER_HEIGHT_PX,
 } from './GanttTimelineCanvas';
-import { GanttDateEditorDialog } from './GanttDateEditorDialog';
+import { GanttDateEditorDialog, type GanttDateEditorTarget } from './GanttDateEditorDialog';
 import {
   clampGanttHierarchyWidth,
   GANTT_HIERARCHY_DEFAULT_WIDTH,
@@ -33,6 +35,36 @@ import {
 } from '../../../application/gantt/gantt-hierarchy-width';
 import { useShellMode } from '../../../adapters/ui/shell/responsive';
 import './GanttView.css';
+
+/** `canClear` only when the node carries authored schedule fields. */
+export function buildGanttDateEditorTarget(item: Pick<GanttDateEditorTarget, 'nodeId' | 'title' | 'startDate' | 'endDate'>, nodes: readonly Node[]): GanttDateEditorTarget {
+  const node = nodes.find((n) => n.id === item.nodeId);
+  return Object.freeze({ nodeId: item.nodeId, title: item.title, startDate: item.startDate, endDate: item.endDate, canClear: Boolean(node?.startDate || node?.endDate || node?.durationDays) });
+}
+
+/** The outside-window list closes itself once its badge disappears at zero. */
+export const resolveGanttDisclosureStateAfterScopeChange = (openKind: GanttExclusionPopoverKind | null, outOfWindowCount: number): GanttExclusionPopoverKind | null =>
+  openKind === 'out-of-window' && outOfWindowCount === 0 ? null : openKind;
+export const isNodeListedInExclusionKind = (kind: GanttExclusionPopoverKind, nodeId: string, undatedGroups: readonly GanttExcludedThemeGroup[], outOfWindowGroups: readonly GanttExcludedThemeGroup[]): boolean =>
+  (kind === 'undated' ? undatedGroups : outOfWindowGroups).some((group) => group.items.some((item) => item.nodeId === nodeId));
+
+/** Where a disclosure-triggered edit came from, kept until its command lands. */
+export type PendingExclusionFocusRestore = Readonly<{ originatingKind: GanttExclusionPopoverKind; nodeId: string; trigger: HTMLElement | null }>;
+
+export type PendingExclusionFocusDecision = Readonly<{ action: 'keep' }> | Readonly<{ action: 'clear' }> | Readonly<{ action: 'restore'; target: HTMLElement | null }>;
+
+/** A schedule command updates the projection asynchronously, so the originating trigger can stay mounted when the dialog closes: keep waiting until the item leaves the lists, clear when focus moved elsewhere, and restore to a surviving badge once it is gone. */
+export function evaluatePendingExclusionFocusRestore(params: { pending: PendingExclusionFocusRestore; isDialogOpen: boolean; itemStillListed: boolean; activeElement: Element | null; bodyElement: Element | null; outOfWindowBadge: HTMLElement | null; undatedBadge: HTMLElement | null }): PendingExclusionFocusDecision {
+  const { pending, isDialogOpen, itemStillListed, activeElement, bodyElement } = params;
+  if (isDialogOpen) return Object.freeze({ action: 'keep' as const });   // the dialog still owns focus
+  const originatingBadge = pending.originatingKind === 'out-of-window' ? params.outOfWindowBadge : params.undatedBadge;
+  const focusOnOrigin = (pending.trigger !== null && activeElement === pending.trigger) || (originatingBadge !== null && activeElement === originatingBadge);
+  if (activeElement !== null && activeElement !== bodyElement && !focusOnOrigin) return Object.freeze({ action: 'clear' as const });
+  const triggerGone = pending.trigger !== null && !pending.trigger.isConnected;
+  if (itemStillListed && !triggerGone) return Object.freeze({ action: 'keep' as const });
+  const target = resolveExclusionFocusFallback({ trigger: null, originatingKind: pending.originatingKind, outOfWindowBadge: params.outOfWindowBadge, undatedBadge: params.undatedBadge });
+  return Object.freeze({ action: 'restore' as const, target });
+}
 
 export interface GanttViewProps {
   readonly projectId: string;
@@ -59,8 +91,10 @@ export interface GanttViewProps {
       durationDays: number;
       scheduleSourceMode: 'start_end';
     },
-  ) => void;
+  ) => void | Promise<boolean | void>;
   readonly onSetExplicitOverride?: (nodeId: string) => void;
+  readonly onClearSchedule?: (nodeId: string) => void | Promise<boolean | void>;
+  readonly onJumpToOutline?: (nodeId: string) => void;
   readonly onViewStateChange?: (patch: {
     collapsedNodeIds?: readonly string[];
     dateWindowStart?: string | null;
@@ -86,13 +120,21 @@ export function GanttView({
   onToggleCollapse,
   onCommitSchedule,
   onSetExplicitOverride,
+  onClearSchedule,
+  onJumpToOutline,
   onViewStateChange,
 }: GanttViewProps): React.JSX.Element {
   // The one phone/desktop breakpoint (src/adapters/ui/shell/responsive.ts).
   // Only activation behaviour below reads it: the pinned column's compact width
   // and every other phone rule live in the stylesheets.
   const shellMode = useShellMode();
-  const [editingRow, setEditingRow] = useState<GanttRow | null>(null);
+  const [editingRow, setEditingRow] = useState<GanttDateEditorTarget | null>(null);
+  const [openExclusionKind, setOpenExclusionKind] = useState<GanttExclusionPopoverKind | null>(null);
+  // Refs, so a focus fallback reads the badges that exist at close time.
+  const undatedBadgeRef = useRef<HTMLButtonElement | null>(null);
+  const outOfWindowBadgeRef = useRef<HTMLButtonElement | null>(null);
+  const editorOriginRef = useRef<PendingExclusionFocusRestore | null>(null);
+  const pendingFocusRestoreRef = useRef<PendingExclusionFocusRestore | null>(null);
   const [localGranularity, setLocalGranularity] = useState<GanttGranularity | null>(granularity ?? null);
   const [localDateWindowStart, setLocalDateWindowStart] = useState<string | null>(dateWindowStart ?? null);
   const [localDateWindowEnd, setLocalDateWindowEnd] = useState<string | null>(dateWindowEnd ?? null);
@@ -242,6 +284,8 @@ export function GanttView({
   useEffect(() => {
     setFitted(false);
     setEditingRow(null);
+    setOpenExclusionKind(null);
+    editorOriginRef.current = pendingFocusRestoreRef.current = null;
   }, [projectId]);
 
   // 2. Resolve visible scope (window bounds, clipping, collapse, exclusions)
@@ -319,6 +363,51 @@ export function GanttView({
     return orphans;
   }, [scopedResult.visibleRows, unlockEdges]);
 
+  // 5. Exclusion disclosures, grouped by theme; totals match the scope's counts.
+  const undatedGroups = useMemo(() => resolveGanttUndatedGroups(nodes), [nodes]);
+  const outOfWindowGroups = useMemo(() => resolveGanttOutOfWindowGroups(scopedResult.outOfWindowRows ?? [], nodes), [scopedResult.outOfWindowRows, nodes]);
+
+  useEffect(() => { setOpenExclusionKind((current) => resolveGanttDisclosureStateAfterScopeChange(current, scopedResult.outOfWindowCount)); }, [scopedResult.outOfWindowCount]);
+
+  // A save/clear removes its trigger only once the async command updates the projection, so keep the origin until then and fall back to a live badge.
+  useEffect(() => {
+    const pending = pendingFocusRestoreRef.current;
+    if (pending === null) return;
+    const decision = evaluatePendingExclusionFocusRestore({ pending, isDialogOpen: editingRow !== null, outOfWindowBadge: outOfWindowBadgeRef.current, undatedBadge: undatedBadgeRef.current,
+      itemStillListed: isNodeListedInExclusionKind(pending.originatingKind, pending.nodeId, undatedGroups, outOfWindowGroups), activeElement: typeof document === 'undefined' ? null : document.activeElement, bodyElement: typeof document === 'undefined' ? null : document.body });
+    if (decision.action === 'keep') return;
+    pendingFocusRestoreRef.current = null;
+    if (decision.action === 'restore') decision.target?.focus({ preventScroll: true });
+  }, [undatedGroups, outOfWindowGroups, scopedResult.outOfWindowCount, openExclusionKind, editingRow]);
+
+  function openEditor(item: Pick<GanttDateEditorTarget, 'nodeId' | 'title' | 'startDate' | 'endDate'>, originKind: GanttExclusionPopoverKind | null, triggerElement?: HTMLElement | null): void {
+    pendingFocusRestoreRef.current = null; const active = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    editorOriginRef.current = originKind === null ? null : Object.freeze({ originatingKind: originKind, nodeId: item.nodeId, trigger: triggerElement ?? active });
+    setEditingRow(buildGanttDateEditorTarget(item, nodes));
+  }
+
+  /** Arms the fallback on dialog close; stop waiting if the command did not apply (or rejects) — nothing will unmount the trigger. */
+  function settleEditorFocus(pendingResult?: void | Promise<boolean | void>): void {
+    const origin = editorOriginRef.current; pendingFocusRestoreRef.current = origin;
+    if (origin !== null && pendingResult && typeof (pendingResult as Promise<unknown>).then === 'function') {
+      const clearIfCurrent = (): void => { if (pendingFocusRestoreRef.current === origin) pendingFocusRestoreRef.current = null; };
+      pendingResult.then((applied) => { if (applied === false) clearIfCurrent(); }, clearIfCurrent);
+    }
+  }
+
+  const exclusionBarProps = {
+    undatedGroups, outOfWindowGroups, focusedNodeId, openExclusionKind, onJumpToOutline, undatedBadgeRef, outOfWindowBadgeRef,
+    onToggleExclusionKind: (kind: GanttExclusionPopoverKind) => {
+      // Toggling a badge is not an edit: never arm a deferred focus restore.
+      pendingFocusRestoreRef.current = null; editorOriginRef.current = Object.freeze({ originatingKind: kind, nodeId: '', trigger: null });
+      setOpenExclusionKind((current) => toggleExclusionPopoverKind(current, kind));
+    },
+    onSelectExcludedItem: (item: GanttExcludedItem) => onSelectNode(item.nodeId), onScheduleExcludedItem: (item: GanttExcludedItem, trigger?: HTMLElement | null) => openEditor(item, openExclusionKind ?? 'undated', trigger),
+  };
+
+  const onClear = onClearSchedule && editingRow ? () => { settleEditorFocus(onClearSchedule(editingRow.nodeId)); } : undefined;
+  const resolveFallbackFocus = () => resolveExclusionFocusFallback({ trigger: editorOriginRef.current?.trigger ?? null, originatingKind: editorOriginRef.current?.originatingKind ?? 'undated', outOfWindowBadge: outOfWindowBadgeRef.current, undatedBadge: undatedBadgeRef.current });
+
   if (baseProjection.rows.length === 0) {
     return (
       <div
@@ -326,6 +415,7 @@ export function GanttView({
         aria-label="Gantt View"
         className="pm-gantt-view pm-gantt-view--empty"
       >
+        <GanttControlBar dateWindowStart={axisStart} dateWindowEnd={axisEnd} granularity={effectiveGranularity} fitted={fitted} undatedCount={scopedResult.undatedCount} outOfWindowCount={scopedResult.outOfWindowCount} onChangeWindow={handleChangeWindow} {...exclusionBarProps} />
         <div className="pm-gantt-view__empty-title">
           No Scheduled Work in Timeline
         </div>
@@ -334,15 +424,17 @@ export function GanttView({
             ? `All ${baseProjection.totalProjectNodes} items in this project are undated. Set start and end dates in the Outline view to project them onto the Gantt timeline.`
             : 'Add items with dates to project your canonical plan onto the Gantt timeline.'}
         </div>
+        {editingRow && <GanttDateEditorDialog row={editingRow} isOpen={true} onClose={() => setEditingRow(null)} onClear={onClear} resolveFallbackFocus={resolveFallbackFocus}
+          onSave={(patch) => { settleEditorFocus(onCommitSchedule?.(editingRow.nodeId, { ...patch, scheduleSourceMode: 'start_end' })); }} />}
       </div>
     );
   }
 
-  const handleChangeWindow = (patch: {
+  function handleChangeWindow(patch: {
     dateWindowStart?: string;
     dateWindowEnd?: string;
     granularity?: GanttGranularity;
-  }) => {
+  }): void {
     setFitted(patch.granularity === undefined);
     setFitRequest((n) => n + 1);
     if (patch.granularity !== undefined) {
@@ -360,7 +452,7 @@ export function GanttView({
     } else {
       onViewStateChange?.(patch);
     }
-  };
+  }
 
   const handleToggleCollapse = (nodeId: string) => {
     const next = localCollapsedNodeIds.includes(nodeId)
@@ -404,6 +496,7 @@ export function GanttView({
             });
           }
         }}
+        {...exclusionBarProps}
       />
 
       <div className="pm-gantt-legend" role="group" aria-label="Timeline line legend">
@@ -442,7 +535,7 @@ export function GanttView({
             onSelectNode(id);
             const found = scopedResult.visibleRows.find((r) => r.nodeId === id);
             if (found && focusedNodeId === id) {
-              setEditingRow(found);
+              openEditor(found, null);
             }
           }}
           onToggleCollapse={handleToggleCollapse}
@@ -490,7 +583,7 @@ export function GanttView({
             // tap hunting for the label. A phone-width click counts too, so the
             // behaviour holds on a desktop browser narrowed to a phone. On the
             // desktop shell a *mouse* click keeps its existing select-only path.
-            if (shellMode === 'phone' || activation === 'tap') setEditingRow(row);
+            if (shellMode === 'phone' || activation === 'tap') openEditor(row, null);
           }}
           onCommitSchedule={onCommitSchedule}
           onSetExplicitOverride={onSetExplicitOverride}
@@ -503,16 +596,9 @@ export function GanttView({
           row={editingRow}
           isOpen={true}
           onClose={() => setEditingRow(null)}
-          onSave={(patch) => {
-            if (onCommitSchedule) {
-              onCommitSchedule(editingRow.nodeId, {
-                startDate: patch.startDate,
-                endDate: patch.endDate,
-                durationDays: patch.durationDays,
-                scheduleSourceMode: 'start_end',
-              });
-            }
-          }}
+          onClear={onClear}
+          resolveFallbackFocus={resolveFallbackFocus}
+          onSave={(patch) => { settleEditorFocus(onCommitSchedule?.(editingRow.nodeId, { ...patch, scheduleSourceMode: 'start_end' })); }}
         />
       )}
     </div>

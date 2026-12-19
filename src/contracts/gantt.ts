@@ -74,6 +74,27 @@ export interface GanttVisibleScopeResult {
   readonly collapsedCount: number;
   readonly window: GanttWindowScope;
   readonly headerColumns: readonly GanttHeaderColumn[];
+  /** Dated rows the window filtered out (optional so existing fixtures stay valid). */
+  readonly outOfWindowRows?: readonly GanttRow[];
+}
+
+/** An item omitted from the timeline (undated, or outside the window). */
+export interface GanttExcludedItem {
+  readonly nodeId: string;
+  readonly title: string;
+  readonly nodeType: NodeType | null;
+  readonly themeId: string | null;
+  readonly themeTitle: string;
+  readonly startDate: string | null;
+  readonly endDate: string | null;
+  readonly canClear: boolean;
+}
+
+/** Excluded items grouped under their nearest Theme ancestor. */
+export interface GanttExcludedThemeGroup {
+  readonly themeId: string | null;
+  readonly themeTitle: string;
+  readonly items: readonly GanttExcludedItem[];
 }
 
 export interface GanttDependencyRoute {

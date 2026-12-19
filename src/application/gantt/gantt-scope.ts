@@ -12,7 +12,12 @@ import type {
   GanttVisibleScopeResult,
   GanttHeaderColumn,
   GanttGranularity,
+  GanttRow,
+  GanttExcludedItem,
+  GanttExcludedThemeGroup,
 } from '../../contracts/gantt';
+import type { Node } from '../../domain/tree/node.entity';
+import { deriveNodeSchedule } from '../../domain/tree/schedule.policy';
 
 export interface ResolveGanttScopeInput {
   readonly projection: GanttProjection;
@@ -240,6 +245,7 @@ export function resolveGanttVisibleScope(input: ResolveGanttScopeInput): GanttVi
 
   let collapsedCount = 0;
   let outOfWindowCount = 0;
+  const outOfWindowRows: GanttRow[] = [];
 
   const visibleRows = projection.rows.filter((row) => {
     // Check collapse exclusion
@@ -252,6 +258,7 @@ export function resolveGanttVisibleScope(input: ResolveGanttScopeInput): GanttVi
     const intersects = row.startDate <= window.dateWindowEnd && row.endDate >= window.dateWindowStart;
     if (!intersects) {
       outOfWindowCount++;
+      outOfWindowRows.push(row);
       return false;
     }
 
@@ -274,5 +281,78 @@ export function resolveGanttVisibleScope(input: ResolveGanttScopeInput): GanttVi
     collapsedCount,
     window,
     headerColumns,
+    outOfWindowRows: Object.freeze(outOfWindowRows),
   });
+}
+
+/* ── Exclusion disclosure selectors (pure) ─────────────────────────────── */
+
+type Buckets = Map<string | null, { themeId: string | null; themeTitle: string; items: GanttExcludedItem[] }>;
+
+const byPosition = (a: Node, b: Node): number =>
+  a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+
+function addToBucket(buckets: Buckets, item: GanttExcludedItem): void {
+  const existing = buckets.get(item.themeId);
+  if (existing) existing.items.push(item);
+  else buckets.set(item.themeId, { themeId: item.themeId, themeTitle: item.themeTitle, items: [item] });
+}
+
+/** First-seen document order, with the unthemed bucket pinned last. */
+function freezeGroups(buckets: Buckets): readonly GanttExcludedThemeGroup[] {
+  const ordered = [...buckets.values()].filter((b) => b.themeId !== null).concat(buckets.get(null) ?? []);
+  return Object.freeze(ordered.map((b) => Object.freeze({ ...b, items: Object.freeze([...b.items]) })));
+}
+
+/** Every undated node grouped under its nearest Theme; totals equal `undatedCount`. */
+export function resolveGanttUndatedGroups(nodes: readonly Node[]): readonly GanttExcludedThemeGroup[] {
+  const childrenMap = new Map<string | null, Node[]>();
+  for (const node of nodes) {
+    const siblings = childrenMap.get(node.parentId ?? null);
+    if (siblings) siblings.push(node);
+    else childrenMap.set(node.parentId ?? null, [node]);
+  }
+  for (const siblings of childrenMap.values()) siblings.sort(byPosition);
+  // Bottom-up datedness matching `projectGantt`, memoized and cycle-guarded.
+  const memo = new Map<string, boolean>();
+  const isDated = (node: Node): boolean => {
+    const cached = memo.get(node.id);
+    if (cached !== undefined) return cached;
+    memo.set(node.id, false);
+    const s = deriveNodeSchedule({ startDate: node.startDate, endDate: node.endDate, durationDays: node.durationDays, sourceMode: node.scheduleSourceMode });
+    const dated = (s.isValid && s.startDate !== null && s.endDate !== null) || (childrenMap.get(node.id) ?? []).some(isDated);
+    memo.set(node.id, dated);
+    return dated;
+  };
+  const buckets: Buckets = new Map();
+  const visited = new Set<string>();
+  const add = (node: Node, themeId: string | null, themeTitle: string): void =>
+    addToBucket(buckets, Object.freeze({ nodeId: node.id, title: node.title, nodeType: node.nodeType, themeId, themeTitle, startDate: null, endDate: null, canClear: false }));
+  const visit = (node: Node, nearest: { id: string; title: string } | null): void => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    const theme = node.nodeType === 'Theme' ? { id: node.id, title: node.title || 'Untitled Theme' } : nearest;
+    if (!isDated(node)) add(node, theme?.id ?? null, theme?.title ?? 'Ungrouped');
+    for (const child of childrenMap.get(node.id) ?? []) visit(child, theme);
+  };
+  for (const root of childrenMap.get(null) ?? []) visit(root, null);
+  // Unreachable nodes (missing parent or parent cycle) are undated in `projectGantt` too.
+  for (const node of nodes) if (!visited.has(node.id)) { visited.add(node.id); add(node, null, 'Ungrouped'); }
+  return freezeGroups(buckets);
+}
+
+/** The dated rows the window filtered out, grouped by workstream Theme. */
+export function resolveGanttOutOfWindowGroups(outOfWindowRows: readonly GanttRow[], nodes: readonly Node[]): readonly GanttExcludedThemeGroup[] {
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const buckets: Buckets = new Map();
+  for (const row of outOfWindowRows) {
+    const themeId = row.workstreamId;
+    const node = nodeById.get(row.nodeId);
+    addToBucket(buckets, Object.freeze({
+      nodeId: row.nodeId, title: row.title, nodeType: row.nodeType, themeId,
+      themeTitle: themeId === null ? 'Ungrouped' : nodeById.get(themeId)?.title || 'Untitled Theme',
+      startDate: row.startDate, endDate: row.endDate, canClear: Boolean(node?.startDate || node?.endDate || node?.durationDays),
+    }));
+  }
+  return freezeGroups(buckets);
 }

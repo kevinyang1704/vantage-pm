@@ -32,6 +32,7 @@ import { VisualTreeView } from '../adapters/ui/visual-tree/visual-tree-view';
 import type { ViewportTransform } from '../application/visual-tree/viewport-transform';
 import { ThemeChipRow } from '../adapters/ui/visual-tree/theme-chip-row';
 import { GanttView } from './ui/gantt/GanttView';
+import { executeGuardedViewSwitch, executeOutlineJump, type FocusTreeRef, type QueueSettleOutcome } from '../application/outline/outline-focus';
 import type { ForecastPlanningRow } from '../adapters/ui/forecast/forecast-workspace';
 import { ForecastSurface } from '../adapters/ui/forecast/forecast-surface';
 import { sortByTreeOrder } from '../adapters/ui/forecast/forecast-placement';
@@ -587,6 +588,16 @@ function PMAppRoot() {
   const outlineViewRef = useRef<OutlineViewHandle | null>(null);
   const sessionContextRef = useRef<Map<string, SessionViewContext>>(new Map());
   const isSwitchingRef = useRef(false);
+  // Every view switch / Outline jump takes the next id; a newer request supersedes a waiting one.
+  const viewSwitchRequestIdRef = useRef(0);
+  const selectedProjectIdRef = useRef<string | null>(selectedProjectId);
+  const viewModeRef = useRef<'workspace' | 'project'>(viewMode);
+  const outlineNodesRef = useRef<readonly FocusTreeRef[]>([]);
+  const zoomRootIdRef = useRef<string | null>(zoomRootId);
+  selectedProjectIdRef.current = selectedProjectId;
+  viewModeRef.current = viewMode;
+  outlineNodesRef.current = outlineModel?.nodes ?? [];
+  zoomRootIdRef.current = zoomRootId;
   const restoreMutationGateRef = useRef(false);
   const localFilesRef = useRef<{ hasPendingMutation: () => boolean; reset: () => void }>({ hasPendingMutation: () => false, reset: () => {} });
   const [pmappRestore, setPmappRestore] = useState<PmappRestoreState>({ kind: 'idle' });
@@ -1513,6 +1524,7 @@ function PMAppRoot() {
       | Readonly<{ kind: 'Switched'; projectId: string; restoredFocusedNodeId: string | null; initialCollapsedNodeIds: readonly string[] }>
     > => {
       const currentProjectId = selectedProjectId;
+      viewSwitchRequestIdRef.current += 1;
       let orchestrator = orchestratorRef.current;
       let coalescer = coalescerRef.current;
 
@@ -1680,7 +1692,7 @@ function PMAppRoot() {
    * it (FP-06230a88). Set inside the synchronous switch commit and consumed by
    * the focus-restoration effect below, which runs after that commit paints.
    */
-  const pendingOutlineFocusRef = useRef<{ projectId: string; nodeId: string } | null>(null);
+  const pendingOutlineFocusRef = useRef<{ projectId: string; nodeId: string; requestId?: number } | null>(null);
 
   const switchProject = useCallback(
     async (
@@ -1743,7 +1755,8 @@ function PMAppRoot() {
         outlineViewRef.current?.focusTreeContainer();
       }
     })();
-  }, [selectedProjectId, viewMode]);
+    // `activeViewId`: a Gantt jump mounts the Outline after the target is set.
+  }, [selectedProjectId, viewMode, activeViewId]);
 
   useEffect(() => {
     if (startupLoading || startupError) return;
@@ -2215,14 +2228,15 @@ function PMAppRoot() {
     await dispatchAndTrack(cmd);
   };
 
+  /** Returns whether the schedule command itself applied, so callers can stop waiting. */
   const handleSetNodeSchedule = async (params: {
     nodeId: string;
     startDate: string | null;
     endDate: string | null;
     durationDays: number | null;
     sourceMode: ScheduleSourceMode;
-  }) => {
-    if (!selectedProjectId || !outlineModel) return;
+  }): Promise<boolean> => {
+    if (!selectedProjectId || !outlineModel) return false;
 
     const existingNode = outlineModel.nodes.find((n) => n.id === params.nodeId);
     const priorStartDate = existingNode?.startDate ?? null;
@@ -2238,7 +2252,7 @@ function PMAppRoot() {
       durationDays: params.durationDays,
       sourceMode: params.sourceMode,
     });
-    await dispatchAndTrack(cmd);
+    const outcome = await dispatchAndTrack(cmd);
 
     // Story 4.8: If start date shifted, calculate and record downstream affected work
     if (params.startDate && priorStartDate && params.startDate !== priorStartDate) {
@@ -2277,6 +2291,7 @@ function PMAppRoot() {
       nodeId: params.nodeId,
     });
     await dispatchAndTrack(clearCmd);
+    return outcome?.type === 'CommandDispatched' && outcome.result.type === 'ProductCommandApplied';
   };
 
   const handleToggleNodeCompleted = async (params: { nodeId: string; completed: boolean }) => {
@@ -3144,26 +3159,50 @@ function PMAppRoot() {
     void refreshForecast(selectedProjectId);
   };
 
+  const settleProjectCommandQueue = useCallback(async (projectId: string): Promise<QueueSettleOutcome> => {
+    for (let i = 0; i < QUEUE_SETTLE_POLLS && orchestratorRef.current?.isQueueSettled(projectId) === false; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const latest = orchestratorRef.current;
+    if (!latest || latest.isQueueSettled(projectId)) return Object.freeze({ ok: true });
+    return Object.freeze({ ok: false, cause: latest.queueBlockingCause(projectId) });
+  }, []);
+
   const handleSwitchView = useCallback(async (targetView: 'outline' | 'visual' | 'gantt' | 'forecast') => {
     // Entering the project from the workspace overview is still finishing:
     // it opens this view when it completes, not the one first chosen.
     if (pendingEntryViewRef.current !== null) pendingEntryViewRef.current = targetView;
-    if (targetView === activeViewId) return;
-    if (selectedProjectId && orchestratorRef.current) {
-      if (!orchestratorRef.current.isQueueSettled(selectedProjectId)) {
-        for (let i = 0; i < QUEUE_SETTLE_POLLS; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          if (orchestratorRef.current.isQueueSettled(selectedProjectId)) break;
-        }
-      }
-      if (!orchestratorRef.current.isQueueSettled(selectedProjectId)) {
-        const cause = orchestratorRef.current.queueBlockingCause(selectedProjectId);
-        setStatusMessage(`View switch blocked: ${cause ?? 'Pending commands in flight'}`);
-        return;
-      }
-    }
-    setActiveViewId(targetView);
-  }, [activeViewId, selectedProjectId]);
+    // Re-selecting the active view still supersedes a jump waiting on the queue.
+    if (targetView === activeViewId) { viewSwitchRequestIdRef.current += 1; return; }
+    await executeGuardedViewSwitch({
+      originatingProjectId: selectedProjectIdRef.current,
+      requestId: ++viewSwitchRequestIdRef.current,
+      getLatestRequestId: () => viewSwitchRequestIdRef.current,
+      getCurrentProjectId: () => selectedProjectIdRef.current,
+      getCurrentViewMode: () => viewModeRef.current,
+      settleQueue: settleProjectCommandQueue,
+      commitView: () => setActiveViewId(targetView),
+      onBlocked: (cause) => setStatusMessage(`View switch blocked: ${cause ?? 'Pending commands in flight'}`),
+    });
+  }, [activeViewId, settleProjectCommandQueue]);
+
+  const handleJumpToOutline = useCallback(async (targetNodeId: string) => {
+    const originatingProjectId = selectedProjectIdRef.current;
+    if (!originatingProjectId) return;
+    await executeOutlineJump({
+      originatingProjectId, targetNodeId, requestId: ++viewSwitchRequestIdRef.current, settleQueue: settleProjectCommandQueue,
+      getLatestRequestId: () => viewSwitchRequestIdRef.current,
+      getCurrentProjectId: () => selectedProjectIdRef.current ?? '',
+      getCurrentViewMode: () => viewModeRef.current,
+      getNodes: () => outlineNodesRef.current,
+      getSavedZoomRootId: () => coalescerRef.current?.getSnapshot(originatingProjectId, 'outline')?.fields.zoomRootId ?? zoomRootIdRef.current,
+      applyZoomRoot: (id) => { setZoomRootId(id); coalescerRef.current?.submitPatch(originatingProjectId, 'outline', { zoomRootId: id }); },
+      setPendingFocus: (target) => { pendingOutlineFocusRef.current = { ...target }; },
+      setFocusedNode: setFocusedNodeId,
+      commitOutlineView: () => setActiveViewId('outline'),
+      onBlocked: (cause) => setStatusMessage(`Outline jump blocked: ${cause ?? 'Pending commands in flight'}`),
+    });
+  }, [settleProjectCommandQueue]);
 
   const handleViewStateChange = (
     viewIdOrPatch: ViewId | { collapsedNodeIds?: readonly string[]; zoomRootId?: string | null; focusedThemeId?: string | null; navCollapsed?: boolean },
@@ -3227,6 +3266,9 @@ function PMAppRoot() {
     }
     void handleSwitchView(nextViewId);
   };
+  // Command actions hold stable identities, so the guarded select lives in a ref.
+  const handleSelectViewRef = useRef(handleSelectView);
+  handleSelectViewRef.current = handleSelectView;
 
   // A phone navigation drawer is a destination picker: it closes as soon as
   // the place it navigated to changes, including a workspace switch.
@@ -4449,6 +4491,7 @@ function PMAppRoot() {
             handleViewStateChange('visual', { focusedThemeId });
             setVisualFocusedThemeId(focusedThemeId);
             setFocusedNodeId(focusedThemeId);
+            viewSwitchRequestIdRef.current += 1; // supersedes a waiting Outline jump
             setActiveViewId('visual');
             setViewMode('project');
           }
@@ -4468,8 +4511,8 @@ function PMAppRoot() {
             ? { kind: 'Available' as const }
             : { kind: 'Unavailable' as const, reason: 'No active project.' },
         run: () => {
-          setActiveViewId('forecast');
-          setViewMode('project');
+          // Guarded: a pending Outline jump must not overwrite Forecast later.
+          handleSelectViewRef.current('forecast');
         },
       },
     ]);
@@ -4753,7 +4796,10 @@ function PMAppRoot() {
           }
         })();
       },
-      onOpenWorkspace: () => setViewMode('workspace'),
+      onOpenWorkspace: () => {
+        viewSwitchRequestIdRef.current += 1;
+        setViewMode('workspace');
+      },
       onCreateProject: () => void handleCreateProject(),
       workspaces: workspaceRegistry?.workspaces ?? [],
       activeWorkspaceId: workspaceRegistry?.activeWorkspaceId ?? null,
@@ -5229,6 +5275,8 @@ function PMAppRoot() {
                         });
                       }
                     },
+                    onClearSchedule: (id) => handleSetNodeSchedule({ nodeId: id, startDate: null, endDate: null, durationDays: null, sourceMode: 'none' }),
+                    onJumpToOutline: (id) => { void handleJumpToOutline(id); },
                     onViewStateChange: (patch) => {
                       // Recorded before the coalescer's debounce, so an export
                       // started right after Fit/scale/edit sees this version.

@@ -1,6 +1,8 @@
 /* Gantt control bar (Story 7.2, Impeccable facelift). Meridian tokens only, no literal hex. */
 
 .pm-gantt-control-bar {
+  position: relative;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -89,19 +91,29 @@
 }
 
 .pm-gantt-control-bar__right {
+  margin-inline-start: auto;
   display: flex;
   align-items: center;
   gap: var(--pm-space-3);
 }
 
+/* The exclusion counts are disclosure triggers, not labels. */
 .pm-gantt-control-bar__badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 0;
+  border: 0;
+  border-radius: var(--pm-radius-sm);
+  background-color: transparent;
+  font-family: inherit;
   font-size: var(--pm-font-control-size);
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
+
+.pm-gantt-control-bar__badge:hover,
+.pm-gantt-control-bar__badge[aria-expanded="true"] { color: var(--pm-text-primary); background-color: var(--pm-accent-soft); }
 
 /* Counts are quiet text, not pills (facelift T2). */
 .pm-gantt-control-bar__badge--undated {
@@ -115,6 +127,46 @@
 .pm-gantt-control-bar__badge-count {
   font-weight: 600;
   color: var(--pm-text-secondary);
+}
+
+/* ── Exclusion disclosure: non-modal, bounded by the visual viewport, scrolls in its body ── */
+.pm-gantt-exclusion-popover {
+  position: absolute; top: var(--pm-gantt-popover-top, calc(100% + var(--pm-space-2))); right: var(--pm-space-5); z-index: 40; box-sizing: border-box; width: 380px; max-width: min(calc(100% - 2 * var(--pm-space-5)), calc(100vw - 2 * var(--pm-space-4)));
+  max-height: var(--pm-gantt-popover-max-height, max(0px, min(calc(var(--pm-vv-height, 100vh) - 160px), 420px))); display: flex; flex-direction: column; overflow: hidden;
+  background-color: var(--pm-elevated); border: 1px solid var(--pm-border-strong); border-radius: var(--pm-radius-DEFAULT);
+}
+.pm-gantt-exclusion-popover__header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: var(--pm-space-2); padding: var(--pm-space-2) var(--pm-space-3); border-bottom: 1px solid var(--pm-border); }
+.pm-gantt-exclusion-popover__title { margin: 0; font-size: var(--pm-font-control-size); font-weight: 600; color: var(--pm-text-primary); }
+.pm-gantt-exclusion-popover__close { flex: none; padding: 0 4px; border: 0; border-radius: var(--pm-radius-sm); background-color: transparent; color: var(--pm-text-secondary); font-size: var(--pm-font-control-size); cursor: pointer; }
+.pm-gantt-exclusion-popover__close:hover { color: var(--pm-text-primary); }
+.pm-gantt-exclusion-popover__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--pm-space-2) var(--pm-space-3); }
+.pm-gantt-exclusion-popover__empty { margin: 0; font-size: var(--pm-font-chip-size); color: var(--pm-text-muted); }
+.pm-gantt-exclusion-popover__group { margin: 0 0 var(--pm-space-3) 0; }
+.pm-gantt-exclusion-popover__theme { margin: 0 0 var(--pm-space-1) 0; font-size: var(--pm-font-chip-size); font-weight: 600; color: var(--pm-text-muted); }
+.pm-gantt-exclusion-popover__list { margin: 0; padding: 0; list-style: none; }
+.pm-gantt-exclusion-popover__item { display: flex; align-items: center; justify-content: space-between; gap: var(--pm-space-2); padding: var(--pm-space-1) 0; border-bottom: 1px solid var(--pm-border); }
+.pm-gantt-exclusion-popover__item-btn { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--pm-space-1) var(--pm-space-2); padding: 2px 4px; border: 0; border-radius: var(--pm-radius-sm); background-color: transparent; color: var(--pm-text-primary); font-family: inherit; font-size: var(--pm-font-control-size); text-align: left; cursor: pointer; }
+.pm-gantt-exclusion-popover__item-btn:hover { background-color: var(--pm-accent-soft); }
+.pm-gantt-exclusion-popover__item-btn[aria-current="true"] { background-color: var(--pm-accent-soft); color: var(--pm-accent-ink); }
+.pm-gantt-exclusion-popover__item-title { overflow-wrap: anywhere; }
+.pm-gantt-exclusion-popover__item-type,
+.pm-gantt-exclusion-popover__item-dates { font-size: var(--pm-font-chip-size); color: var(--pm-text-muted); font-variant-numeric: tabular-nums; }
+.pm-gantt-exclusion-popover__actions { flex: none; display: flex; align-items: center; gap: var(--pm-space-1); }
+.pm-gantt-exclusion-popover__action { padding: 2px 6px; border: 1px solid var(--pm-border); border-radius: var(--pm-radius-sm); background-color: transparent; color: var(--pm-text-secondary); font-family: inherit; font-size: var(--pm-font-chip-size); white-space: nowrap; cursor: pointer; }
+.pm-gantt-exclusion-popover__action:hover { border-color: var(--pm-accent); color: var(--pm-accent-ink); }
+.pm-gantt-control-bar__badge:focus-visible,
+.pm-gantt-exclusion-popover__close:focus-visible,
+.pm-gantt-exclusion-popover__item-btn:focus-visible,
+.pm-gantt-exclusion-popover__action:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; }
+
+/* Mirrors `PHONE_BREAKPOINT_PX` in src/adapters/ui/shell/responsive.ts: the desktop side of the one
+   breakpoint. JS publishes `--pm-gantt-popover-max-height` / `--pm-gantt-popover-top` from live
+   geometry; when even that bound is shorter than the header and padding, the whole panel scrolls
+   so the header cannot hide the final items. */
+@media (min-width: 768px) {
+  .pm-gantt-exclusion-popover[data-desktop-placement="viewport"] { position: fixed; top: var(--pm-gantt-popover-top, var(--pm-space-2)); right: var(--pm-space-5); max-width: calc(100vw - 2 * var(--pm-space-4)); }
+  .pm-gantt-exclusion-popover[data-desktop-compact="true"] { overflow-y: auto; }
+  .pm-gantt-exclusion-popover[data-desktop-compact="true"] .pm-gantt-exclusion-popover__body { flex: 0 0 auto; overflow-y: visible; }
 }
 
 /* ── Phone: reachable, unclipped controls ─────────────────────────────────
@@ -136,6 +188,7 @@
 
   .pm-gantt-control-bar__left,
   .pm-gantt-control-bar__right {
+    margin-inline-start: 0;
     flex-wrap: wrap;
     gap: var(--pm-space-2);
     min-width: 0;
@@ -173,7 +226,18 @@
   }
 
   .pm-gantt-control-bar__badge {
-    min-height: 28px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 var(--pm-space-2);
     white-space: nowrap;
   }
+
+  /* `.pm-gantt-view { overflow: hidden }` would clip an absolute panel, so pin it. */
+  .pm-gantt-exclusion-popover {
+    position: fixed; top: auto; left: var(--pm-space-2); right: var(--pm-space-2); bottom: calc(var(--pm-space-2) + env(safe-area-inset-bottom, 0px));
+    width: auto; max-width: none; max-height: min(70vh, calc(var(--pm-vv-height, 100vh) - 96px));
+  }
+  .pm-gantt-exclusion-popover__body { -webkit-overflow-scrolling: touch; }
+  .pm-gantt-exclusion-popover__close, .pm-gantt-exclusion-popover__item-btn, .pm-gantt-exclusion-popover__action { min-height: 44px; }
+  .pm-gantt-exclusion-popover__action { padding: 0 var(--pm-space-3); font-size: 0.8125rem; }
 }

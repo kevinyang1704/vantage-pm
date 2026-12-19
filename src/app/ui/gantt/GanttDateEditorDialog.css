@@ -107,6 +107,9 @@
   font-weight: 600;
 }
 
+/* Destructive action: pushed apart from Cancel / Save, tonal border, no fill. */
+.pm-gantt-dialog__btn--clear { margin-right: auto; border: 1px solid var(--pm-border); background-color: transparent; color: var(--pm-danger); }
+
 /* ── Phone panel (mobile browser release) ───────────────────────────────
    Mirrors PHONE_BREAKPOINT_PX (768) in ../../../adapters/ui/shell/responsive.ts.
    The dialog opts into the shared contract in
@@ -199,4 +202,5 @@
     min-height: 44px;
     font-size: 0.9375rem;
   }
+  .pm-gantt-dialog.pm-phone-panel .pm-gantt-dialog__btn--clear { margin-right: 0; }
 }

@@ -15,7 +15,7 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import type { GanttRow } from '../../../contracts/gantt';
+import { Temporal } from 'temporal-polyfill';
 import { isValidIsoDate } from '../../../domain/tree/schedule.policy';
 import { focusableWithin, useShellMode } from '../../../adapters/ui/shell/responsive';
 import './GanttDateEditorDialog.css';
@@ -23,8 +23,26 @@ import './GanttDateEditorDialog.css';
 /** Id shared by the form and the submit button that lives in the footer. */
 const FORM_ID = 'gantt-date-editor-form';
 
+/** Narrower than `GanttRow`: undated items have no bar row. `canClear` is false for derived spans. */
+export type GanttDateEditorTarget = Readonly<{ nodeId: string; title: string; startDate: string | null; endDate: string | null; canClear?: boolean }>;
+
+export type GanttScheduleDraftValidation =
+  | Readonly<{ ok: true; startDate: string; endDate: string; durationDays: number }>
+  | Readonly<{ ok: false; error: string }>;
+
+export function validateGanttScheduleDraft(startDate: string, endDate: string): GanttScheduleDraftValidation {
+  const error = !isValidIsoDate(startDate) ? 'Start date must be a valid ISO date (YYYY-MM-DD)'
+    : !isValidIsoDate(endDate) ? 'End date must be a valid ISO date (YYYY-MM-DD)'
+    : startDate > endDate ? 'Start date cannot be after end date' : null;
+  if (error !== null) return Object.freeze({ ok: false, error });
+  const days = Temporal.PlainDate.from(startDate).until(Temporal.PlainDate.from(endDate), { largestUnit: 'day' }).days;
+  return Object.freeze({ ok: true, startDate, endDate, durationDays: days + 1 });
+}
+
+export const shouldShowClearDates = (row: GanttDateEditorTarget, hasOnClear: boolean): boolean => hasOnClear && (row.canClear ?? Boolean(row.startDate || row.endDate));
+
 export interface GanttDateEditorDialogProps {
-  readonly row: GanttRow;
+  readonly row: GanttDateEditorTarget;
   readonly isOpen: boolean;
   readonly onClose: () => void;
   readonly onSave: (patch: {
@@ -32,6 +50,8 @@ export interface GanttDateEditorDialogProps {
     endDate: string;
     durationDays: number;
   }) => void;
+  readonly onClear?: () => void;
+  readonly resolveFallbackFocus?: () => HTMLElement | null;
 }
 
 export function GanttDateEditorDialog({
@@ -39,14 +59,19 @@ export function GanttDateEditorDialog({
   isOpen,
   onClose,
   onSave,
+  onClear,
+  resolveFallbackFocus,
 }: GanttDateEditorDialogProps): React.JSX.Element | null {
-  const [startDate, setStartDate] = useState(row.startDate);
-  const [endDate, setEndDate] = useState(row.endDate);
+  const [startDate, setStartDate] = useState(row.startDate ?? '');
+  const [endDate, setEndDate] = useState(row.endDate ?? '');
   const [error, setError] = useState<string | null>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   /** The bar (or control) that opened the dialog; focus returns there on close. */
   const triggerFocusRef = useRef<HTMLElement | null>(null);
+  /** Focus target when this edit removed the trigger; read at close time. */
+  const resolveFallbackFocusRef = useRef(resolveFallbackFocus);
+  resolveFallbackFocusRef.current = resolveFallbackFocus;
   // Below 768px the dialog covers the app, so it is a modal surface (Tab
   // contained). Above it the dialog is a centred card over a scrim and the
   // existing behaviour is untouched.
@@ -63,20 +88,21 @@ export function GanttDateEditorDialog({
     return () => {
       const element = triggerFocusRef.current;
       triggerFocusRef.current = null;
-      if (element?.isConnected) element.focus({ preventScroll: true });
+      const target = element?.isConnected ? element : resolveFallbackFocusRef.current?.();
+      if (target?.isConnected) target.focus({ preventScroll: true });
     };
   }, [isOpen]);
 
   useEffect(() => {
     if (isOpen) {
-      setStartDate(row.startDate);
-      setEndDate(row.endDate);
+      setStartDate(row.startDate ?? '');
+      setEndDate(row.endDate ?? '');
       setError(null);
       const frame = setTimeout(() => firstInputRef.current?.focus(), 50);
       return () => clearTimeout(frame);
     }
     return undefined;
-  }, [isOpen, row.startDate, row.endDate]);
+  }, [isOpen, row.nodeId, row.startDate, row.endDate]);
 
   // Escape dismisses the dialog; below 768px Tab stays inside it (the phone
   // panel is the whole surface). Bubble phase plus `defaultPrevented` keeps a
@@ -119,26 +145,12 @@ export function GanttDateEditorDialog({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!isValidIsoDate(startDate)) {
-      setError('Start date must be a valid ISO date (YYYY-MM-DD)');
+    const validation = validateGanttScheduleDraft(startDate, endDate);
+    if (!validation.ok) {
+      setError(validation.error);
       return;
     }
-    if (!isValidIsoDate(endDate)) {
-      setError('End date must be a valid ISO date (YYYY-MM-DD)');
-      return;
-    }
-    if (startDate > endDate) {
-      setError('Start date cannot be after end date');
-      return;
-    }
-
-    // Calculate duration in days
-    const start = new Date(startDate);
-    const end = new Date(endDate);
-    const diffTime = Math.abs(end.getTime() - start.getTime());
-    const durationDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
-
-    onSave({ startDate, endDate, durationDays });
+    onSave({ startDate, endDate, durationDays: validation.durationDays });
     onClose();
   }
 
@@ -212,23 +224,23 @@ export function GanttDateEditorDialog({
         {/* Commit / cancel. On a phone this is the pinned footer above the
             on-screen keyboard; the submit button reaches the form through its
             `form` attribute. */}
-        <div className="pm-gantt-dialog__actions pm-phone-panel__footer">
-          <button
-            type="button"
-            onClick={onClose}
-            className="pm-gantt-dialog__btn pm-gantt-dialog__btn--cancel"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            form={FORM_ID}
-            className="pm-gantt-dialog__btn pm-gantt-dialog__btn--save"
-          >
-            Save Schedule
-          </button>
-        </div>
+        <GanttDateEditorActions
+          showClear={shouldShowClearDates(row, Boolean(onClear))}
+          onClose={onClose}
+          onClear={onClear ? () => { onClear(); onClose(); } : undefined}
+        />
       </div>
+    </div>
+  );
+}
+
+/** Footer actions; hook-free so tests can drive the real click handlers. */
+export function GanttDateEditorActions({ showClear, onClose, onClear }: { readonly showClear: boolean; readonly onClose: () => void; readonly onClear?: () => void }): React.JSX.Element {
+  return (
+    <div className="pm-gantt-dialog__actions pm-phone-panel__footer">
+      {showClear && <button type="button" data-testid="gantt-dialog-clear" className="pm-gantt-dialog__btn pm-gantt-dialog__btn--clear" onClick={onClear}>Clear Dates</button>}
+      <button type="button" onClick={onClose} className="pm-gantt-dialog__btn pm-gantt-dialog__btn--cancel">Cancel</button>
+      <button type="submit" form={FORM_ID} className="pm-gantt-dialog__btn pm-gantt-dialog__btn--save">Save Schedule</button>
     </div>
   );
 }

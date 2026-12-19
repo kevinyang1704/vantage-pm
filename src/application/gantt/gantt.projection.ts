@@ -62,6 +62,9 @@ export function projectGantt(input: ProjectGanttInput): GanttProjection {
     list.sort(compareSiblings);
   }
 
+  // Counted as nodes resolve, not `rows.length`: collapsed branches omit rows but stay dated.
+  let totalDatedNodes = 0;
+
   // 2. Bottom-up schedule resolution helper (O(N) bottom-up tree walk)
   function resolveNodeInfo(node: Node): ResolvedNodeInfo {
     const directSchedule = deriveNodeSchedule({
@@ -87,6 +90,7 @@ export function projectGantt(input: ProjectGanttInput): GanttProjection {
     }
 
     if (hasDirectDates) {
+      totalDatedNodes++;
       return {
         node,
         hasDirectDates: true,
@@ -122,6 +126,7 @@ export function projectGantt(input: ProjectGanttInput): GanttProjection {
         const pEnd = Temporal.PlainDate.from(maxEnd);
         const durationDays = pStart.until(pEnd, { largestUnit: 'day' }).days + 1;
 
+        totalDatedNodes++;
         return {
           node,
           hasDirectDates: false,
@@ -242,7 +247,7 @@ export function projectGantt(input: ProjectGanttInput): GanttProjection {
     traverse(datedRoots[i], 0, i, rootCount, null);
   }
 
-  const undatedCount = nodes.length - rows.length;
+  const undatedCount = nodes.length - totalDatedNodes;
 
   return Object.freeze({
     projectId,
@@ -250,7 +255,7 @@ export function projectGantt(input: ProjectGanttInput): GanttProjection {
     rows: Object.freeze(rows),
     minProjectDate: minDate,
     maxProjectDate: maxDate,
-    datedNodeCount: rows.length,
+    datedNodeCount: totalDatedNodes,
     undatedCount: Math.max(0, undatedCount),
     totalProjectNodes: nodes.length,
   });

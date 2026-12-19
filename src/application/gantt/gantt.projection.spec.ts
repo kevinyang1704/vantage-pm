@@ -306,4 +306,33 @@ describe('projectGantt — workstream hue assignment', () => {
     expect(collapsed.rows.find((r) => r.nodeId === 'theme-a-inner')).toBeUndefined();
     expect(hue(collapsed, 'theme-b')).toBe(3);
   });
+
+  it('keeps undatedCount stable when a dated Theme branch is collapsed', () => {
+    const t = theme('theme-1', null, 1000n);
+    const dated = datedFeature('feat-dated', t.id, 1000n);
+    const undated = createMockNode({
+      id: 'feat-undated',
+      projectId,
+      parentId: t.id,
+      position: 2000n,
+      nodeType: 'Feature',
+    });
+    const nodes = [t, dated, undated];
+
+    const expanded = projectGantt({ projectId, projectRevision: 1, nodes });
+    const collapsed = projectGantt({
+      projectId,
+      projectRevision: 1,
+      nodes,
+      collapsedNodeIds: ['theme-1'],
+    });
+
+    // Collapsing hides feat-dated from `rows`; that must not be reported as
+    // an extra undated node.
+    expect(collapsed.rows.map((r) => r.nodeId)).toEqual(['theme-1']);
+    expect(expanded.undatedCount).toBe(1);
+    expect(collapsed.undatedCount).toBe(1);
+    expect(collapsed.datedNodeCount).toBe(2);
+    expect(collapsed.totalProjectNodes).toBe(3);
+  });
 });
