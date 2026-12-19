@@ -88,6 +88,45 @@ impl Drop for IntakePauseGuard {
     }
 }
 
+/// Synchronous export work: snapshot the live database to a temp sibling of
+/// the destination and package it as a `.pmapp` file.
+///
+/// Kept free of `await` so `export_package_inner` can await
+/// `guard.resume().await` on the `Ok` **and** the `Err` path instead of relying
+/// on the guard's synchronous `Drop` fallback.
+fn run_export_work<F>(
+    project_id: &str,
+    dest_path: &str,
+    resolve_db: F,
+) -> Result<serde_json::Value, RepositoryError>
+where
+    F: FnOnce() -> Result<PathBuf, RepositoryError>,
+{
+    let dest = PathBuf::from(dest_path);
+    let db = resolve_db()?;
+
+    // Snapshot to a temp sibling of the destination, then package it.
+    let tmp_snapshot = dest.with_extension("sqlite.tmp");
+    backup::snapshot_to(&db, &tmp_snapshot)?;
+    let packaged = backup::package_pmapp(
+        &tmp_snapshot,
+        &dest,
+        project_id,
+        crate::db::schema::CURRENT_SCHEMA_VERSION,
+    );
+    // Best effort: drop the temp snapshot on the packaging error path too, but
+    // never let a failed unlink mask the primary packaging error.
+    let _ = std::fs::remove_file(&tmp_snapshot);
+    packaged?;
+
+    Ok(serde_json::json!({
+        "projectId": project_id,
+        "destPath": dest_path,
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "verified": true,
+    }))
+}
+
 /// Export body with the database path resolved lazily, so the failure branches
 /// (`db_path`, `snapshot_to`, `package_pmapp`) are reachable from tests.
 async fn export_package_inner<F>(
@@ -99,27 +138,16 @@ async fn export_package_inner<F>(
 where
     F: FnOnce() -> Result<PathBuf, RepositoryError>,
 {
-    // Quiesce briefly for a consistent snapshot. The guard resumes intake on
-    // the `?` early returns below and if this task unwinds; the happy path
-    // resumes explicitly so callers observe intake already restored on return.
+    // Quiesce briefly for a consistent snapshot. `run_export_work` is fully
+    // synchronous, so both the `Ok` and the `Err` path reach the awaited
+    // `guard.resume().await` below before returning and callers always observe
+    // intake already restored. `IntakePauseGuard::drop` stays armed as the
+    // best-effort safety net for panics and cancellation once the guard has
+    // been acquired.
     let guard = IntakePauseGuard::pause(runtime).await;
-
-    let dest = PathBuf::from(&dest_path);
-    let db = resolve_db()?;
-
-    // Snapshot to a temp sibling of the destination, then package it.
-    let tmp_snapshot = dest.with_extension("sqlite.tmp");
-    backup::snapshot_to(&db, &tmp_snapshot)?;
-    backup::package_pmapp(&tmp_snapshot, &dest, &project_id, crate::db::schema::CURRENT_SCHEMA_VERSION)?;
-    let _ = std::fs::remove_file(&tmp_snapshot);
-
+    let result = run_export_work(&project_id, &dest_path, resolve_db);
     guard.resume().await;
-    Ok(serde_json::json!({
-        "projectId": project_id,
-        "destPath": dest_path,
-        "exportedAt": chrono::Utc::now().to_rfc3339(),
-        "verified": true,
-    }))
+    result
 }
 
 fn inspect_pmapp_request(path: &str) -> Result<backup::PmappInspection, RepositoryError> {
@@ -352,6 +380,10 @@ mod tests {
         .await;
 
         assert_eq!(result.unwrap_err(), RepositoryError::Internal);
+        assert!(
+            !check.is_intake_paused(),
+            "the db-path error return must await the resume before returning"
+        );
         assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c1").await;
     }
 
@@ -376,6 +408,10 @@ mod tests {
         .await;
 
         assert_eq!(result.unwrap_err(), RepositoryError::Internal);
+        assert!(
+            !check.is_intake_paused(),
+            "the snapshot error return must await the resume before returning"
+        );
         assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c2").await;
     }
 
@@ -403,6 +439,14 @@ mod tests {
         .await;
 
         assert_eq!(result.unwrap_err(), RepositoryError::StorageFull);
+        assert!(
+            !check.is_intake_paused(),
+            "the packaging error return must await the resume before returning"
+        );
+        assert!(
+            !dest.with_extension("sqlite.tmp").exists(),
+            "the temp snapshot must be removed when packaging fails"
+        );
         assert_intake_resumed(&check, "018f3a80-0000-7000-8000-0000000000c3").await;
     }
 
