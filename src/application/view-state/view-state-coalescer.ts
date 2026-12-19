@@ -29,6 +29,11 @@ function settleCause(res: PutViewStateResult): string {
   return res.kind === 'Failed' ? res.cause : 'View state write conflicted with a newer revision.';
 }
 
+/** A newer-schema refusal is terminal: never retried, tracked in `terminalFailures`. */
+function isTerminalRefusal(res: PutViewStateResult): boolean {
+  return res.kind === 'Failed' && res.code === 'UNSUPPORTED_NEWER_SCHEMA';
+}
+
 export class ViewStateCoalescer {
   private readonly pendingPatches = new Map<string, ViewStatePatch>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -161,9 +166,10 @@ export class ViewStateCoalescer {
         const res = await p;
         // `suspend()` may have begun while this write was awaited.
         if (this.suspended) return suspended();
-        // A terminal schema refusal never retains its patch, so it is reported
-        // from `terminalFailures` once every concurrent write has drained.
-        if (res && res.kind !== 'Applied' && this.pendingPatches.has(k)) {
+        // A terminal schema refusal never retains its patch, so whatever is
+        // still pending belongs to a newer submit: draining it may apply and
+        // clear the refusal, and `terminalFailures` decides after the loop.
+        if (res && res.kind !== 'Applied' && !isTerminalRefusal(res) && this.pendingPatches.has(k)) {
           return Object.freeze({ ok: false as const, cause: settleCause(res) });
         }
         continue;
@@ -177,7 +183,9 @@ export class ViewStateCoalescer {
       if (this.suspended) return suspended();
       let cause: string | null = null;
       for (const res of results) {
-        if (!res || res.kind === 'Applied') continue;
+        // A terminal refusal is reported from `terminalFailures` after the loop,
+        // so only a retryable failure can block on its retained edits.
+        if (!res || res.kind === 'Applied' || isTerminalRefusal(res)) continue;
         cause = settleCause(res);
       }
       // A failure only blocks once its retained edits are still queued: an

@@ -607,6 +607,116 @@ describe('ViewStateCoalescer.flushAndSettle (BF-c080cec2)', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('drains a queued superseding write after its own flush is refused terminally', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    let settledWith: unknown = 'unsettled';
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt').then((r) => {
+      settledWith = r;
+      return r;
+    });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    // A newer submit covering the same field lands before that write is answered.
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'month' });
+    resolve(0, failed('UNSUPPORTED_NEWER_SCHEMA'));
+    await flushMicrotasks();
+
+    // A terminal refusal never retains its patch, so what is still queued belongs
+    // to the newer submit: it must be drained, not reported as a failure.
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual({ granularity: 'month' });
+    expect(settledWith).toBe('unsettled');
+
+    resolve(1, appliedFor(PROJ_ID, 'gantt', 1, calls[1]));
+    await expect(settled).resolves.toEqual({ ok: true });
+  });
+
+  it('drains a queued superseding write after a joined in-flight write is refused terminally', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const background = coalescer.flush(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    // Nothing is pending, so the settle joins the write already in flight.
+    let settledWith: unknown = 'unsettled';
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt').then((r) => {
+      settledWith = r;
+      return r;
+    });
+    await flushMicrotasks();
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'month' });
+    resolve(0, failed('UNSUPPORTED_NEWER_SCHEMA'));
+    await background;
+    await flushMicrotasks();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual({ granularity: 'month' });
+    expect(settledWith).toBe('unsettled');
+
+    resolve(1, appliedFor(PROJ_ID, 'gantt', 1, calls[1]));
+    await expect(settled).resolves.toEqual({ ok: true });
+  });
+
+  it('still reports the refusal when the superseding write is also refused', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'month' });
+    resolve(0, failed('UNSUPPORTED_NEWER_SCHEMA'));
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+    resolve(1, failed('UNSUPPORTED_NEWER_SCHEMA'));
+
+    // The superseding write never persisted either, so the refusal still blocks.
+    await expect(settled).resolves.toEqual({ ok: false, cause: 'transient' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('reports a transient failure of the superseding write', async () => {
+    const { port, calls, resolve } = deferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000, 0);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'gantt', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'week' });
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'gantt');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    coalescer.submitPatch(PROJ_ID, 'gantt', { granularity: 'month' });
+    resolve(0, failed('UNSUPPORTED_NEWER_SCHEMA'));
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+    resolve(1, failed('FAILED'));
+
+    await expect(settled).resolves.toEqual({ ok: false, cause: 'transient' });
+    expect(calls).toHaveLength(2);
+    expect(coalescer.getSnapshot(PROJ_ID, 'gantt')?.fields.granularity).toBe('month');
+  });
+
   it('clears a retained terminal failure once a superseding write applies', async () => {
     const { port, calls, resolve } = deferredPort();
     const coalescer = new ViewStateCoalescer(port, 10_000, 0);
