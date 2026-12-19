@@ -26,11 +26,23 @@ export interface ExportGanttPptxRequest {
   readonly mimeType: string;
 }
 
+/**
+ * One row of the Feature 1-Pager executive metadata table (Story 16.4 AC1).
+ * `value` is null when the field is absent for the exported feature.
+ */
+export interface DocxMetadataRow {
+  readonly label: string;
+  readonly value: string | null;
+}
+
 export interface ExportDocxRequest {
   readonly type: 'ExportDocx';
   readonly requestId: string; // UUIDv7
   readonly format: 'docx';
   readonly projection: DocumentProjection;
+  // Feature 1-Pager only: executive metadata rows and unlock dependency lines.
+  readonly metadataRows?: readonly DocxMetadataRow[];
+  readonly dependencyLines?: readonly string[];
   readonly projectId: string;
   readonly projectRevision: number;
   readonly filename: string;

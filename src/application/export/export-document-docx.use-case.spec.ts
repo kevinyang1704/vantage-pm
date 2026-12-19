@@ -8,12 +8,15 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import JSZip from 'jszip';
 import type { OutlineVisibleScope } from '../../contracts/view-scope';
 import type { ExportDocxResult, ExportGanttPptxResult } from '../../contracts/export-protocol';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
 import { ExportWorkerClient } from '../../adapters/export-worker/export-worker.client';
 import { DOCX_MIME } from '../../adapters/export-worker/document-docx.renderer';
+import { validateDocx } from '../../../tests/support/oracles/office-package.oracle';
+import { createPhase, type Phase } from '../../domain/phase/phase.entity';
 import { buildFeatureOnePagerFilename } from './export-filename';
 import {
   buildDocumentDocxFilename,
@@ -379,5 +382,170 @@ describe('Word export options forwarding (FP-99046823)', () => {
     const [section] = sentProjection(requestSpy).sections;
     expect(section.bodyText).toBeNull();
     expect(section.openQuestions).toEqual([]);
+  });
+});
+
+describe('Feature 1-Pager DOCX content (BF-29d1d7ab)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const UPSTREAM_ID = '019ffe00-0000-7000-8000-000000000030';
+  const DOWNSTREAM_ID = '019ffe00-0000-7000-8000-000000000031';
+  const PHASE_ID = '019ffe00-0000-7000-8000-000000000032';
+  const ONE_PAGER_QUESTION_ID = '019ffe00-0000-7000-8000-000000000033';
+  const INBOUND_EDGE_ID = '019ffe00-0000-7000-8000-000000000034';
+  const OUTBOUND_EDGE_ID = '019ffe00-0000-7000-8000-000000000035';
+
+  const onePagerTheme = createNode({
+    id: THEME_ID,
+    projectId: PROJECT_ID,
+    position: 0n,
+    title: 'Core Engine',
+    nodeType: 'Theme',
+  });
+
+  const onePagerFeature = createNode({
+    id: FEATURE_ID,
+    projectId: PROJECT_ID,
+    parentId: THEME_ID,
+    position: 0n,
+    title: 'SQLite-OPFS Persistence',
+    nodeType: 'Feature',
+    startDate: '2026-01-01',
+    endDate: '2026-06-30',
+    durationDays: 180,
+    effortPoints: 5,
+    deliveryStatus: 'in_progress',
+    phaseId: PHASE_ID,
+  });
+
+  const upstream = createNode({
+    id: UPSTREAM_ID,
+    projectId: PROJECT_ID,
+    parentId: THEME_ID,
+    position: 1n,
+    title: 'Storage Spike',
+    nodeType: 'Feature',
+  });
+
+  const downstream = createNode({
+    id: DOWNSTREAM_ID,
+    projectId: PROJECT_ID,
+    parentId: THEME_ID,
+    position: 2n,
+    title: 'Sync Engine',
+    nodeType: 'Feature',
+  });
+
+  const onePagerNodes: readonly Node[] = [
+    onePagerTheme,
+    onePagerFeature,
+    upstream,
+    downstream,
+  ];
+
+  const onePagerPhases: readonly Phase[] = [
+    createPhase({ id: PHASE_ID, projectId: PROJECT_ID, name: 'Phase One', position: 0n }),
+  ];
+
+  const onePagerEdges: readonly UnlockEdge[] = [
+    Object.freeze({ id: INBOUND_EDGE_ID, projectId: PROJECT_ID, sourceNodeId: UPSTREAM_ID, targetNodeId: FEATURE_ID }),
+    Object.freeze({ id: OUTBOUND_EDGE_ID, projectId: PROJECT_ID, sourceNodeId: FEATURE_ID, targetNodeId: DOWNSTREAM_ID }),
+  ];
+
+  const onePagerInput = (): ExportFeatureOnePagerUseCaseInput =>
+    buildOnePagerInput({
+      nodes: onePagerNodes,
+      phases: onePagerPhases,
+      unlockEdges: onePagerEdges,
+      openQuestionsByNode: new Map([
+        [
+          FEATURE_ID,
+          [
+            Object.freeze({
+              id: ONE_PAGER_QUESTION_ID,
+              projectId: PROJECT_ID,
+              nodeId: FEATURE_ID,
+              questionText: 'Should we ship v1 without sync?',
+              status: 'OPEN' as const,
+              decisionText: null,
+              position: 0n,
+              resolvedAtISO: null,
+              createdAtISO: '2026-08-24T00:00:00Z',
+            }),
+          ],
+        ],
+      ]),
+    });
+
+  it('renders metadata table fields and dependency lines into the DOCX package', async () => {
+    const result = await exportFeatureOnePagerDocx(onePagerInput());
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    const validation = await validateDocx(result.value.bytes);
+    expect(validation.valid).toBe(true);
+    expect(validation.isZip).toBe(true);
+
+    const text = validation.extractedText.join('\n');
+    expect(text).toContain('Theme');
+    expect(text).toContain('Core Engine');
+    expect(text).toContain('Phase');
+    expect(text).toContain('Phase One');
+    expect(text).toContain('Span');
+    expect(text).toContain('2026-01-01 → 2026-06-30');
+    expect(text).toContain('Effort');
+    expect(text).toContain('5 pt');
+    expect(text).toContain('Status');
+    expect(text).toContain('In progress');
+    expect(text).toContain('Dependencies:');
+    expect(text).toContain('Unlocked by: Storage Spike');
+    expect(text).toContain('Unlocks: Sync Engine');
+
+    // The metadata table must be separated from the Open Questions callout
+    // table by a paragraph, otherwise Word merges the two adjacent tables.
+    const zip = await JSZip.loadAsync(result.value.bytes);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('<w:tbl>');
+    expect(xml).not.toContain('</w:tbl><w:tbl');
+    expect(xml).toMatch(/<\/w:tbl><w:p[ >]/);
+  });
+
+  it('sends metadataRows and dependencyLines on the ExportDocx request', async () => {
+    const requestSpy = spyOnRequest().mockResolvedValue(docxResult(new ArrayBuffer(4)));
+    spyOnTerminate();
+
+    const result = await exportFeatureOnePagerDocx(onePagerInput());
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    const request = requestSpy.mock.calls[0]?.[0];
+    if (!request || request.type !== 'ExportDocx') throw new Error('expected an ExportDocx request');
+    expect(request.metadataRows).toEqual([
+      { label: 'Theme', value: 'Core Engine' },
+      { label: 'Phase', value: 'Phase One' },
+      { label: 'Span', value: '2026-01-01 → 2026-06-30' },
+      { label: 'Effort', value: '5 pt' },
+      { label: 'Status', value: 'In progress' },
+    ]);
+    expect(request.metadataRows).toHaveLength(5);
+    expect(Object.isFrozen(request.metadataRows)).toBe(true);
+    expect(request.dependencyLines).toEqual([
+      'Unlocked by: Storage Spike',
+      'Unlocks: Sync Engine',
+    ]);
+  });
+
+  it('leaves metadataRows and dependencyLines undefined for full project DOCX exports', async () => {
+    const requestSpy = spyOnRequest().mockResolvedValue(docxResult(new ArrayBuffer(4)));
+    spyOnTerminate();
+
+    const result = await exportDocumentDocx(buildDocumentInput());
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    const request = requestSpy.mock.calls[0]?.[0];
+    if (!request || request.type !== 'ExportDocx') throw new Error('expected an ExportDocx request');
+    expect(request.metadataRows).toBeUndefined();
+    expect(request.dependencyLines).toBeUndefined();
   });
 });

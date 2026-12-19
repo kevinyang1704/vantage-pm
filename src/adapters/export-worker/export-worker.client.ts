@@ -169,7 +169,11 @@ export class ExportWorkerClient {
               };
               handleSuccess(resp);
             } else {
-              const bytes = await renderDocx(req.projection, { generatedAtISO: req.projection.generatedAt });
+              const bytes = await renderDocx(req.projection, {
+                generatedAtISO: req.projection.generatedAt,
+                metadataRows: req.metadataRows,
+                dependencyLines: req.dependencyLines,
+              });
               const resp: ExportWorkerResponse = {
                 type: 'ExportDocxResult',
                 requestId: req.requestId,

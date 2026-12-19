@@ -33,10 +33,16 @@ import {
   TableOfContents,
 } from 'docx';
 import type { DocumentProjection, DocumentSectionNode } from '../../contracts/document';
+import { sanitizeDocxXmlText } from '../../contracts/document';
+import type { DocxMetadataRow } from '../../contracts/export-protocol';
 import { parseMarkdown, parseInline } from '../../domain/markdown/markdown-ast';
 
 export interface DocxDocumentMeta {
   readonly generatedAtISO: string; // injected clock value, never read here
+  // Feature 1-Pager only: executive metadata rows and unlock dependency lines.
+  // Optional so full-project DOCX exports keep their current output verbatim.
+  readonly metadataRows?: readonly DocxMetadataRow[];
+  readonly dependencyLines?: readonly string[];
 }
 
 export const DOCX_MIME =
@@ -172,8 +178,15 @@ function openQuestionsCallout(section: DocumentSectionNode): Table | null {
 }
 
 /** 2-column executive metadata table for Feature 1-Pagers (Story 16.4 AC1). */
-export function metadataTable(rows: readonly Readonly<{ label: string; value: string | null }>[]): Table | null {
-  const present = rows.filter((r) => r.value !== null && r.value.trim().length > 0);
+export function metadataTable(rows: readonly DocxMetadataRow[]): Table | null {
+  // Direct renderer callers may pass unsanitized text, so every cell is
+  // stripped of XML 1.0 forbidden characters before it reaches document.xml.
+  const present = rows
+    .map((r) => ({
+      label: sanitizeDocxXmlText(r.label),
+      value: r.value === null ? null : sanitizeDocxXmlText(r.value),
+    }))
+    .filter((r) => r.label.trim().length > 0 && r.value !== null && r.value.trim().length > 0);
   if (present.length === 0) return null;
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
@@ -198,6 +211,13 @@ export function buildDocxDocument(
   meta: DocxDocumentMeta,
 ): Document {
   const children: (Paragraph | Table | TableOfContents)[] = [];
+
+  // Feature 1-Pager executive metadata table (null when every row is absent).
+  const execMetadataTable = meta.metadataRows ? metadataTable(meta.metadataRows) : null;
+  // Spacer paragraph emitted after the metadata table so two adjacent <w:tbl>
+  // elements (metadata table + Open Questions callout) can never merge in Word.
+  const metadataTableSpacer = (): Paragraph =>
+    new Paragraph({ children: [], spacing: { before: 0, after: 120 } });
 
   // 1. Document Header / Title Banner
   if (projection.projectName) {
@@ -245,7 +265,8 @@ export function buildDocxDocument(
   }
 
   // 3. Hierarchical Sections
-  for (const section of projection.sections) {
+  for (let sectionIndex = 0; sectionIndex < projection.sections.length; sectionIndex++) {
+    const section = projection.sections[sectionIndex];
     // Heading with Type Tag Badge (native Word HeadingLevel 1..6 for collapsible navigation)
     const headingRuns: TextRun[] = [
       new TextRun({ text: section.title }),
@@ -288,6 +309,13 @@ export function buildDocxDocument(
           spacing: { before: 0, after: 100 },
         }),
       );
+    }
+
+    // Feature 1-Pager executive metadata table, rendered on the first section
+    // right after the heading (and its date/phase sub-bar).
+    if (sectionIndex === 0 && execMetadataTable !== null) {
+      children.push(execMetadataTable);
+      children.push(metadataTableSpacer());
     }
 
     // Amber Open Questions callout (suppressed when 0 questions).
@@ -339,6 +367,34 @@ export function buildDocxDocument(
           style: COMPUTED_STYLE_ID,
           children: [new TextRun({ text: `[${section.acceptanceRatioText}]` })],
           spacing: { before: 60, after: 60 },
+        }),
+      );
+    }
+  }
+
+  // 3b. Metadata table when the projection carries no sections at all.
+  if (projection.sections.length === 0 && execMetadataTable !== null) {
+    children.push(execMetadataTable);
+    children.push(metadataTableSpacer());
+  }
+
+  // 3c. Unlock dependency lines (Feature 1-Pagers), emitted only when present.
+  const depLines = (meta.dependencyLines ?? [])
+    .map((line) => sanitizeDocxXmlText(line))
+    .filter((line) => line.trim().length > 0);
+  if (depLines.length > 0) {
+    children.push(
+      new Paragraph({
+        children: [new TextRun({ text: 'Dependencies:', bold: true, color: '334155' })],
+        spacing: { before: 120, after: 60 },
+      }),
+    );
+    for (const line of depLines) {
+      children.push(
+        new Paragraph({
+          bullet: { level: 0 },
+          children: [new TextRun({ text: line, color: '1E293B' })],
+          spacing: { before: 30, after: 30 },
         }),
       );
     }

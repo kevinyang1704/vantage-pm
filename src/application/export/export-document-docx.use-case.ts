@@ -19,8 +19,9 @@ import type { Node } from '../../domain/tree/node.entity';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
 import type { DocxExportOptions } from '../../contracts/document';
+import type { DocxMetadataRow } from '../../contracts/export-protocol';
 import { projectDocument } from '../document/document.projection';
-import { projectFeatureOnePager } from './project-document';
+import { projectFeatureOnePager, type FeatureOnePagerResult } from './project-document';
 import { buildFeatureOnePagerFilename } from './export-filename';
 import { ExportWorkerClient } from '../../adapters/export-worker/export-worker.client';
 import { DOCX_MIME } from '../../adapters/export-worker/document-docx.renderer';
@@ -62,6 +63,23 @@ export interface ExportFeatureOnePagerUseCaseInput {
 export function buildDocumentDocxFilename(projectName: string): string {
   const slug = projectName.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'project';
   return `${slug}-project.docx`;
+}
+
+/**
+ * Project the Feature 1-Pager metadata block into renderer rows
+ * (Story 16.4 AC1). Pure and frozen so the payload stays safe to
+ * structured-clone across the worker boundary.
+ */
+export function buildFeatureOnePagerMetadataRows(
+  metadata: FeatureOnePagerResult['metadata'],
+): readonly DocxMetadataRow[] {
+  return Object.freeze([
+    Object.freeze({ label: 'Theme', value: metadata.theme }),
+    Object.freeze({ label: 'Phase', value: metadata.phase }),
+    Object.freeze({ label: 'Span', value: metadata.span }),
+    Object.freeze({ label: 'Effort', value: metadata.effort }),
+    Object.freeze({ label: 'Status', value: metadata.status }),
+  ]);
 }
 
 export async function exportDocumentDocx(
@@ -157,6 +175,8 @@ export async function exportFeatureOnePagerDocx(
       requestId,
       format: 'docx',
       projection: built.projection,
+      metadataRows: buildFeatureOnePagerMetadataRows(built.metadata),
+      dependencyLines: built.dependencyLines,
       projectId: input.projectId,
       projectRevision: input.projectRevision,
       filename,

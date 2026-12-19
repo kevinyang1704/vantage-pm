@@ -7,8 +7,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { buildDocxDocument, metadataTable } from './document-docx.renderer';
+import JSZip from 'jszip';
+import { buildDocxDocument, metadataTable, renderDocx } from './document-docx.renderer';
+import { createExportWorkerMessageHandler } from './export.worker';
+import type { ExportWorkerResponse } from '../../contracts/export-protocol';
+import { validateDocx } from '../../../tests/support/oracles/office-package.oracle';
 import { projectFeatureOnePager } from '../../application/export/project-document';
+import { buildFeatureOnePagerMetadataRows } from '../../application/export/export-document-docx.use-case';
 import { buildFeatureOnePagerFilename, sanitizeFilenameBase } from '../../application/export/export-filename';
 import type { DocumentProjection } from '../../contracts/document';
 import type { Node } from '../../domain/tree/node.entity';
@@ -199,5 +204,336 @@ describe('export filename sanitization (Story 16.4 AC3)', () => {
     expect(sanitizeFilenameBase('')).toBe('untitled');
     expect(sanitizeFilenameBase('   ')).toBe('untitled');
     expect(sanitizeFilenameBase('CON')).toBe('_CON');
+  });
+});
+
+async function documentXml(bytes: ArrayBuffer): Promise<string> {
+  const zip = await JSZip.loadAsync(bytes);
+  const file = zip.file('word/document.xml');
+  if (!file) throw new Error('word/document.xml missing from the rendered package');
+  return file.async('string');
+}
+
+describe('Feature 1-Pager metadata table and dependency lines (BF-29d1d7ab)', () => {
+  const GENERATED_AT = '2026-08-29T00:00:00.000Z';
+
+  async function renderOnePager(
+    meta: { metadataRows?: readonly { label: string; value: string | null }[]; dependencyLines?: readonly string[] },
+  ): Promise<string> {
+    const built = projectFeatureOnePager({
+      projectId: PROJECT_ID,
+      projectRevision: 7,
+      projectName: 'My Product Vision',
+      featureNodeId: FEATURE_ID,
+      nodes: makeNodes(),
+      phases: [],
+      unlockEdges: makeEdges(),
+      openQuestionsByNode: makeQuestions(),
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+    });
+    if (!('projection' in built)) throw new Error(`projection failed: ${built.error}`);
+    return documentXml(await renderDocx(built.projection, { generatedAtISO: GENERATED_AT, ...meta }));
+  }
+
+  it('renders metadata rows and dependency lines into word/document.xml', async () => {
+    const xml = await renderOnePager({
+      metadataRows: buildFeatureOnePagerMetadataRows({
+        theme: 'Core Engine',
+        phase: 'Phase One',
+        span: '2026-01-01 → 2026-06-30',
+        effort: '5 pt',
+        status: 'In progress',
+      }),
+      dependencyLines: ['Unlocked by: Core Engine', 'Unlocks: Sync Engine'],
+    });
+
+    // Metadata rows land inside a table, not loose paragraphs.
+    const tableMatch = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/);
+    expect(tableMatch).not.toBeNull();
+    const firstTable = tableMatch![0];
+    for (const label of ['Theme', 'Phase', 'Span', 'Effort', 'Status']) {
+      expect(firstTable).toContain(label);
+    }
+    expect(firstTable).toContain('Core Engine');
+    expect(firstTable).toContain('Phase One');
+    expect(firstTable).toContain('5 pt');
+    expect(firstTable).toContain('In progress');
+
+    // Dependency lines and their label render as paragraphs.
+    expect(xml).toContain('Dependencies:');
+    expect(xml).toContain('Unlocked by: Core Engine');
+    expect(xml).toContain('Unlocks: Sync Engine');
+
+    // Adjacent tables must never touch (Word would merge them).
+    expect(xml).not.toContain('</w:tbl><w:tbl');
+    // The metadata table is followed by a paragraph (the spacer) before the
+    // Open Questions callout table.
+    const spacerIdx = xml.indexOf('</w:tbl><w:p');
+    expect(spacerIdx).toBeGreaterThanOrEqual(0);
+    expect(xml.slice(spacerIdx + '</w:tbl>'.length)).toMatch(/^<w:p[ >]/);
+  });
+
+  it('omits null and whitespace-only metadata rows', async () => {
+    const xml = await renderOnePager({
+      metadataRows: [
+        { label: 'Theme', value: 'Core Engine' },
+        { label: 'Phase', value: null },
+        { label: 'Span', value: '   ' },
+        { label: 'Status', value: 'In progress' },
+      ],
+    });
+
+    const firstTable = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
+    expect(firstTable).toContain('Theme');
+    expect(firstTable).toContain('Status');
+    expect(firstTable).not.toContain('Phase');
+    expect(firstTable).not.toContain('Span');
+    // No dependency lines requested → no Dependencies heading at all.
+    expect(xml).not.toContain('Dependencies:');
+  });
+
+  it('suppresses metadata table and dependency block when absent, empty, or all-null', async () => {
+    const withoutMeta = await renderOnePager({});
+    expect(withoutMeta).not.toContain('Dependencies:');
+    expect(withoutMeta).not.toContain('Theme');
+    expect(withoutMeta).toContain('Open Questions &amp; Decisions');
+
+    const emptyMeta = await renderOnePager({
+      metadataRows: [
+        { label: 'Theme', value: null },
+        { label: 'Phase', value: '  ' },
+      ],
+      dependencyLines: [],
+    });
+    expect(emptyMeta).not.toContain('Dependencies:');
+    // Only the Open Questions callout table remains.
+    expect(emptyMeta.match(/<w:tbl>/g) ?? []).toHaveLength(1);
+  });
+
+  it('omits the metadata table entirely when the projection has no open questions either', async () => {
+    const projection: DocumentProjection = Object.freeze({
+      projectId: PROJECT_ID,
+      projectRevision: 1,
+      projectName: 'Sparse',
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+      sections: Object.freeze([
+        Object.freeze({
+          nodeId: FEATURE_ID,
+          parentId: null,
+          depth: 0,
+          headingLevel: 1,
+          title: 'No Questions',
+          typeTag: 'FEATURE',
+          nodeType: 'Feature',
+          bodyText: null,
+          startDate: null,
+          endDate: null,
+          durationDays: null,
+          effectivePhaseName: null,
+          effectivePhaseSource: 'none',
+          completed: false,
+          acceptanceCriteria: Object.freeze([]),
+          acceptanceRatioText: null,
+          openQuestions: Object.freeze([]),
+          openQuestionsCount: 0,
+          siblingIndex: 0,
+          siblingSetSize: 1,
+        }),
+      ]),
+      exclusions: Object.freeze({ totalProjectNodes: 1, includedNodeCount: 1, undatedCount: 0, collapsedCount: 0, outOfWindowCount: 0 }),
+      style: Object.freeze({ headingFontFamily: 'Calibri', bodyFontFamily: 'Calibri', baseFontSizePt: 11, headingLevelFontSizesPt: Object.freeze({ 1: 20, 2: 16, 3: 14, 4: 12, 5: 11, 6: 11 }) }),
+    });
+
+    const xml = await documentXml(
+      await renderDocx(projection, {
+        generatedAtISO: GENERATED_AT,
+        metadataRows: [
+          { label: 'Theme', value: null },
+          { label: 'Phase', value: null },
+        ],
+        dependencyLines: ['   '],
+      }),
+    );
+    expect(xml).not.toContain('<w:tbl>');
+    expect(xml).not.toContain('Dependencies:');
+  });
+
+  it('strips XML 1.0 forbidden control characters from metadata values and dependency lines', async () => {
+    const xml = await renderOnePager({
+      metadataRows: [
+        { label: 'Theme', value: 'Core \u0001Engine' },
+        { label: 'Phase', value: '\u0001\u001f' },
+        { label: 'Effort', value: '5\u001f pt' },
+      ],
+      dependencyLines: ['Unlocked by: Core \u0001Engine', '\u0001'],
+    });
+
+    expect(xml).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
+    expect(xml).toContain('Core Engine');
+    expect(xml).toContain('5 pt');
+    expect(xml).toContain('Unlocked by: Core Engine');
+    const firstTable = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
+    // The control-char-only Phase row is dropped after sanitization.
+    expect(firstTable).not.toContain('Phase');
+  });
+
+  it('renders metadata table and dependency lines even when projection.sections is empty', async () => {
+    const projection: DocumentProjection = Object.freeze({
+      projectId: PROJECT_ID,
+      projectRevision: 7,
+      projectName: 'My Product Vision',
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+      sections: Object.freeze([]),
+      exclusions: Object.freeze({ totalProjectNodes: 0, includedNodeCount: 0, undatedCount: 0, collapsedCount: 0, outOfWindowCount: 0 }),
+      style: Object.freeze({ headingFontFamily: 'Calibri', bodyFontFamily: 'Calibri', baseFontSizePt: 11, headingLevelFontSizesPt: Object.freeze({ 1: 20, 2: 16, 3: 14, 4: 12, 5: 11, 6: 11 }) }),
+    });
+
+    const xml = await documentXml(
+      await renderDocx(projection, {
+        generatedAtISO: GENERATED_AT,
+        metadataRows: [
+          { label: 'Theme', value: 'Core Engine' },
+          { label: 'Status', value: 'In progress' },
+        ],
+        dependencyLines: ['Unlocks: Sync Engine'],
+      }),
+    );
+
+    const tableMatch = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/);
+    expect(tableMatch).not.toBeNull();
+    const metadataTbl = tableMatch![0];
+    expect(metadataTbl).toContain('Theme');
+    expect(metadataTbl).toContain('Core Engine');
+    expect(metadataTbl).toContain('Status');
+    expect(metadataTbl).toContain('In progress');
+
+    // The empty-sections fallback must still emit a spacer <w:p> after the table.
+    expect(xml).not.toContain('</w:tbl><w:tbl');
+    const spacerIdx = xml.indexOf('</w:tbl><w:p');
+    expect(spacerIdx).toBeGreaterThanOrEqual(0);
+    expect(xml.slice(spacerIdx + '</w:tbl>'.length)).toMatch(/^<w:p[ >]/);
+
+    expect(xml).toContain('Dependencies:');
+    expect(xml).toContain('Unlocks: Sync Engine');
+  });
+});
+
+describe('export worker message handler (BF-29d1d7ab)', () => {
+  const GENERATED_AT = '2026-08-29T00:00:00.000Z';
+  const REQUEST_ID = '018f3a80-0000-7000-8000-000000000090';
+
+  function onePagerProjection(): DocumentProjection {
+    const built = projectFeatureOnePager({
+      projectId: PROJECT_ID,
+      projectRevision: 7,
+      projectName: 'My Product Vision',
+      featureNodeId: FEATURE_ID,
+      nodes: makeNodes(),
+      phases: [],
+      unlockEdges: makeEdges(),
+      openQuestionsByNode: makeQuestions(),
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+    });
+    if (!('projection' in built)) throw new Error(`projection failed: ${built.error}`);
+    return built.projection;
+  }
+
+  function docxRequest() {
+    return {
+      type: 'ExportDocx' as const,
+      requestId: REQUEST_ID,
+      format: 'docx' as const,
+      projection: onePagerProjection(),
+      metadataRows: buildFeatureOnePagerMetadataRows({
+        theme: 'Core Engine',
+        phase: 'Phase One',
+        span: '2026-01-01 → 2026-06-30',
+        effort: '5 pt',
+        status: 'In progress',
+      }),
+      dependencyLines: ['Unlocked by: Core Engine', 'Unlocks: Sync Engine'],
+      projectId: PROJECT_ID,
+      projectRevision: 7,
+      filename: 'one-pager.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    };
+  }
+
+  function dispatch(
+    handler: (event: MessageEvent) => Promise<void> | void,
+    data: unknown,
+  ): Promise<void> {
+    return Promise.resolve(handler({ data } as MessageEvent));
+  }
+
+  it('forwards metadataRows and dependencyLines to renderDocx and posts ExportDocxResult', async () => {
+    const posted: ExportWorkerResponse[] = [];
+    const handler = createExportWorkerMessageHandler((resp) => {
+      posted.push(resp);
+    });
+
+    await dispatch(handler, docxRequest());
+
+    expect(posted).toHaveLength(1);
+    const response = posted[0];
+    expect(response.type).toBe('ExportDocxResult');
+    if (response.type !== 'ExportDocxResult') throw new Error('expected ExportDocxResult');
+    expect(response.requestId).toBe(REQUEST_ID);
+
+    const validation = await validateDocx(response.bytes);
+    expect(validation.valid).toBe(true);
+    const text = validation.extractedText.join('\n');
+    expect(text).toContain('Theme');
+    expect(text).toContain('Core Engine');
+    expect(text).toContain('Phase');
+    expect(text).toContain('Phase One');
+    expect(text).toContain('Span');
+    expect(text).toContain('2026-01-01 → 2026-06-30');
+    expect(text).toContain('Effort');
+    expect(text).toContain('5 pt');
+    expect(text).toContain('Status');
+    expect(text).toContain('In progress');
+    expect(text).toContain('Unlocked by: Core Engine');
+    expect(text).toContain('Unlocks: Sync Engine');
+  });
+
+  it('posts ExportWorkerFailed when postMessage throws on the rendered result', async () => {
+    const posted: ExportWorkerResponse[] = [];
+    let calls = 0;
+    const handler = createExportWorkerMessageHandler((resp) => {
+      calls += 1;
+      if (calls === 1) throw new Error('Clone failed');
+      posted.push(resp);
+    });
+
+    await dispatch(handler, docxRequest());
+
+    expect(calls).toBe(2);
+    expect(posted).toEqual([
+      {
+        type: 'ExportWorkerFailed',
+        requestId: REQUEST_ID,
+        format: 'docx',
+        projectId: PROJECT_ID,
+        projectRevision: 7,
+        reason: 'Clone failed',
+      },
+    ]);
+  });
+
+  it('ignores malformed messages without posting', async () => {
+    const posted: ExportWorkerResponse[] = [];
+    const handler = createExportWorkerMessageHandler((resp) => {
+      posted.push(resp);
+    });
+
+    await dispatch(handler, null);
+    await dispatch(handler, undefined);
+
+    expect(posted).toHaveLength(0);
   });
 });

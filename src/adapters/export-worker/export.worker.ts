@@ -6,6 +6,10 @@
  * snapshot/delta/resync machinery needed. One message is posted per request,
  * only after the complete byte buffer is assembled — never a partial/progress
  * message carrying incomplete bytes (the "no partial file" guarantee).
+ *
+ * The listener factory is exported so the message contract (including the
+ * response `postMessage` error boundary) can be exercised directly under
+ * Vitest, where no real Worker exists.
  */
 
 import { renderGanttPptx } from './gantt-pptx.renderer';
@@ -16,44 +20,58 @@ import type {
   ExportWorkerResponse,
 } from '../../contracts/export-protocol';
 
-self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
-  const msg = event.data;
-  if (!msg || typeof msg !== 'object') return;
+export function createExportWorkerMessageHandler(
+  postMessage: (resp: ExportWorkerResponse) => void,
+): (event: MessageEvent<ExportWorkerRequest>) => Promise<void> {
+  return async (event: MessageEvent<ExportWorkerRequest>): Promise<void> => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
 
-  try {
-    if (msg.type === 'ExportGanttPptx') {
-      const plans = buildGanttPptxSlidePlans(msg.planInput);
-      const bytes = await renderGanttPptx(plans);
+    try {
+      if (msg.type === 'ExportGanttPptx') {
+        const plans = buildGanttPptxSlidePlans(msg.planInput);
+        const bytes = await renderGanttPptx(plans);
+        const resp: ExportWorkerResponse = {
+          type: 'ExportGanttPptxResult',
+          requestId: msg.requestId,
+          format: 'pptx',
+          projectId: msg.projectId,
+          projectRevision: msg.projectRevision,
+          bytes,
+        };
+        // Kept inside the try: a postMessage throw (clone/allocation failure)
+        // must still surface as an ExportWorkerFailed for the same request.
+        postMessage(resp);
+      } else if (msg.type === 'ExportDocx') {
+        const bytes = await renderDocx(msg.projection, {
+          generatedAtISO: msg.projection.generatedAt,
+          metadataRows: msg.metadataRows,
+          dependencyLines: msg.dependencyLines,
+        });
+        const resp: ExportWorkerResponse = {
+          type: 'ExportDocxResult',
+          requestId: msg.requestId,
+          format: 'docx',
+          projectId: msg.projectId,
+          projectRevision: msg.projectRevision,
+          bytes,
+        };
+        postMessage(resp);
+      }
+    } catch (err) {
       const resp: ExportWorkerResponse = {
-        type: 'ExportGanttPptxResult',
+        type: 'ExportWorkerFailed',
         requestId: msg.requestId,
-        format: 'pptx',
+        format: msg.format,
         projectId: msg.projectId,
         projectRevision: msg.projectRevision,
-        bytes,
+        reason: err instanceof Error ? err.message : String(err),
       };
-      self.postMessage(resp);
-    } else if (msg.type === 'ExportDocx') {
-      const bytes = await renderDocx(msg.projection, { generatedAtISO: msg.projection.generatedAt });
-      const resp: ExportWorkerResponse = {
-        type: 'ExportDocxResult',
-        requestId: msg.requestId,
-        format: 'docx',
-        projectId: msg.projectId,
-        projectRevision: msg.projectRevision,
-        bytes,
-      };
-      self.postMessage(resp);
+      postMessage(resp);
     }
-  } catch (err) {
-    const resp: ExportWorkerResponse = {
-      type: 'ExportWorkerFailed',
-      requestId: msg.requestId,
-      format: msg.format,
-      projectId: msg.projectId,
-      projectRevision: msg.projectRevision,
-      reason: err instanceof Error ? err.message : String(err),
-    };
-    self.postMessage(resp);
-  }
-};
+  };
+}
+
+if (typeof self !== 'undefined') {
+  self.onmessage = createExportWorkerMessageHandler((resp) => self.postMessage(resp));
+}
