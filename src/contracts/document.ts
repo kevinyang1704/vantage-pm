@@ -22,6 +22,20 @@ export interface DocumentAcceptanceCriterionRow {
   readonly completed: boolean;
 }
 
+/**
+ * An in-scope `AcceptanceCriterion` whose direct parent cannot receive a folded
+ * row (parent out of scope, `null`, another criterion, or absent from the
+ * snapshot). Rendered as a top-level checklist row instead of a section heading,
+ * so an excluded parent is never pulled into the document — a Gantt window can
+ * include a criterion while excluding its parent Feature.
+ */
+export interface DocumentStandaloneCriterionRow extends DocumentAcceptanceCriterionRow {
+  readonly parentId: string | null; // canonical parent id only — never the excluded parent's title
+  readonly startDate: string | null; // canonical ISO via deriveNodeSchedule; null renders no date range
+  readonly endDate: string | null;
+  readonly durationDays: number | null;
+}
+
 export interface DocumentOpenQuestionRow {
   readonly questionId: string;
   readonly questionText: string;
@@ -55,7 +69,7 @@ export interface DocumentSectionNode {
 
 export interface DocumentExclusionSummary {
   readonly totalProjectNodes: number;
-  readonly includedNodeCount: number; // sections.length + criteria folded into them
+  readonly includedNodeCount: number; // sections.length + criteria folded into them + standalone criteria
   readonly undatedCount: number; // carried through verbatim from the resolved ViewScope — never recomputed here (AC2, AC3)
   readonly collapsedCount: number; // carried through from the resolved ViewScope
   readonly outOfWindowCount: number; // carried through; 0 unless the originating view was Gantt
@@ -96,6 +110,12 @@ export interface DocumentProjection {
   readonly generatedAt: string; // ISO 8601, from injected ClockPort (FR-55)
   readonly locale: string; // BCP-47 tag, injected; carried through for adapter-side display formatting only — this projection's own date fields stay canonical ISO (AD-8)
   readonly sections: readonly DocumentSectionNode[]; // pre-order, containment + persisted sibling order (AD-11)
+  /**
+   * In-scope `AcceptanceCriterion` rows whose direct parent cannot receive a
+   * folded row (excluded parent, `null` parent, criterion parent, or a parent
+   * absent from the snapshot). Omitted entirely when there are none.
+   */
+  readonly standaloneCriteria?: readonly DocumentStandaloneCriterionRow[];
   readonly exclusions: DocumentExclusionSummary;
   readonly style: DocumentStyleTokens;
   /** Optional banner subtitle; defaults to 'Project Outline & Specification'. */
@@ -155,6 +175,8 @@ export interface DocxProjectionCounts {
   readonly briefItemCount: number;
   readonly itemsWithCriteriaCount: number;
   readonly acceptanceCriteriaCount: number;
+  /** Rows in `DocumentProjection.standaloneCriteria`; omitted when zero. */
+  readonly standaloneCriteriaCount?: number;
   readonly openQuestionItemCount: number;
   readonly openQuestionCount: number;
 }
@@ -167,6 +189,8 @@ export interface DocxExportPreviewSummary {
   readonly includedBriefItemCount: number;
   readonly itemsWithCriteriaCount: number;
   readonly acceptanceCriteriaCount: number;
+  /** Carried through from the authored counts; omitted when zero. */
+  readonly standaloneCriteriaCount?: number;
   readonly authoredOpenQuestionCount: number;
   readonly includedOpenQuestionItemCount: number;
   readonly includedOpenQuestionCount: number;

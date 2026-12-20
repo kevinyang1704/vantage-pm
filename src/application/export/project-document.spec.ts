@@ -1315,3 +1315,135 @@ describe('exportDocumentDocx with an OverviewScope', () => {
     expect(request.projection.summaryTables?.map((t) => t.title)).toEqual(['Project Rollup', 'Theme Rollup']);
   });
 });
+
+/* ── Standalone criteria in the Gantt Word export (BF-f60b9ef4) ───────────── */
+
+describe('Gantt Word export with criteria whose parent is outside the window', () => {
+  const dated = (
+    n: number,
+    parentId: string | null,
+    position: bigint,
+    start: string | null,
+    title: string,
+    nodeType: 'Theme' | 'Feature' | 'AcceptanceCriterion',
+    extra: { bodyText?: string; completed?: boolean } = {},
+  ): Node =>
+    createNode({
+      id: id(n), projectId: P, parentId, position, title, nodeType,
+      ...extra,
+      ...(start ? { startDate: start, endDate: start, durationDays: 1, scheduleSourceMode: 'start_end' as const } : {}),
+    });
+
+  function ganttScope(gNodes: readonly Node[]) {
+    const projection = projectGantt({ projectId: P, projectRevision: 4, nodes: gNodes });
+    return resolveGanttExportScope({
+      projection,
+      window: { dateWindowStart: '2026-01-01', dateWindowEnd: '2026-12-31', granularity: 'month' },
+    });
+  }
+
+  function ganttProject(ns: readonly Node[], scope: ViewScope, options?: Partial<DocxExportOptions>) {
+    return projectDocument({
+      projectId: P,
+      projectRevision: 4,
+      projectName: 'Gantt Standalone',
+      nodes: ns,
+      phases: [],
+      scope,
+      generatedAt: '2026-12-13T00:00:00Z',
+      locale: 'en-US',
+      options,
+    });
+  }
+
+  /** Excluded Feature (2027) owning two in-window criteria (one with a brief). */
+  const pureNodes: readonly Node[] = [
+    dated(400, null, 0n, '2027-03-03', 'OUTFEAT excluded feature', 'Feature'),
+    dated(401, id(400), 0n, '2026-02-02', 'Standalone one', 'AcceptanceCriterion', { bodyText: 'STANDALONEBRIEF one', completed: true }),
+    dated(402, id(400), 1n, '2026-02-03', 'Standalone two', 'AcceptanceCriterion'),
+  ];
+
+  it('counts, formats and renders a pure standalone Gantt export', async () => {
+    const scope = ganttScope(pureNodes);
+    expect(scope.orderedNodeIds).not.toContain(id(400));
+
+    expect(summarizeDocxExportCounts({ scope, nodes: pureNodes })).toEqual({
+      sectionCount: 0,
+      sectionBriefCount: 0,
+      criterionBriefCount: 1,
+      briefItemCount: 1,
+      itemsWithCriteriaCount: 0,
+      acceptanceCriteriaCount: 2,
+      standaloneCriteriaCount: 2,
+      openQuestionItemCount: 0,
+      openQuestionCount: 0,
+    });
+
+    const summary = summarizeDocxExportPreview({ scope, nodes: pureNodes });
+    expect(summary).toMatchObject({
+      includedBriefItemCount: 1,
+      itemsWithCriteriaCount: 0,
+      acceptanceCriteriaCount: 2,
+      standaloneCriteriaCount: 2,
+    });
+    const sentence = formatExportScopeSentence(scope, pureNodes, summary);
+    expect(sentence).toContain('2 standalone acceptance criteria');
+    expect(sentence).not.toContain('with acceptance criteria (2)');
+
+    const offSummary = summarizeDocxExportPreview({ scope, nodes: pureNodes, options: { includeBriefs: false } });
+    expect(offSummary).toMatchObject({ includedBriefItemCount: 0, acceptanceCriteriaCount: 2, standaloneCriteriaCount: 2 });
+
+    const onBytes = await renderDocx(ganttProject(pureNodes, scope), { generatedAtISO: '2026-12-13T00:00:00Z' });
+    expect((await validateDocx(onBytes)).valid).toBe(true);
+    const onXml = await documentXml(ganttProject(pureNodes, scope));
+    expect(onXml).toContain('Standalone Acceptance Criteria');
+    expect(onXml).toContain('Standalone one');
+    expect(onXml).toContain('Standalone two');
+    expect(occurrences(onXml, '☑') + occurrences(onXml, '☐')).toBe(2);
+    expect(occurrences(onXml, 'STANDALONEBRIEF')).toBe(1);
+    expect(onXml).not.toContain('OUTFEAT');
+
+    const offXml = await documentXml(ganttProject(pureNodes, scope, { includeBriefs: false }));
+    expect(occurrences(offXml, 'STANDALONEBRIEF')).toBe(0);
+    expect(occurrences(offXml, '☑') + occurrences(offXml, '☐')).toBe(2);
+
+    // Deterministic across shuffled input.
+    expect(await documentXml(ganttProject([...pureNodes].reverse(), scope))).toBe(onXml);
+  });
+
+  it('counts, formats and renders mixed folded + standalone criteria', async () => {
+    const mixedNodes: readonly Node[] = [
+      dated(410, null, 0n, '2026-01-04', 'In-window Theme', 'Theme'),
+      dated(411, id(410), 0n, '2026-02-02', 'INFEAT visible feature', 'Feature'),
+      dated(412, id(411), 0n, '2026-02-03', 'Folded criterion', 'AcceptanceCriterion'),
+      dated(413, id(410), 1n, '2027-04-04', 'OUTFEAT hidden feature', 'Feature'),
+      dated(414, id(413), 0n, '2026-02-05', 'Orphan criterion one', 'AcceptanceCriterion'),
+      dated(415, id(413), 1n, '2026-02-06', 'Orphan criterion two', 'AcceptanceCriterion'),
+    ];
+    const scope = ganttScope(mixedNodes);
+    expect(scope.orderedNodeIds).not.toContain(id(413));
+
+    expect(summarizeDocxExportCounts({ scope, nodes: mixedNodes })).toMatchObject({
+      sectionCount: 2,
+      itemsWithCriteriaCount: 1,
+      acceptanceCriteriaCount: 3,
+      standaloneCriteriaCount: 2,
+    });
+    const summary = summarizeDocxExportPreview({ scope, nodes: mixedNodes });
+    expect(summary).toMatchObject({
+      itemsWithCriteriaCount: 1,
+      acceptanceCriteriaCount: 3,
+      standaloneCriteriaCount: 2,
+    });
+    expect(formatExportScopeSentence(scope, mixedNodes, summary)).toContain('1 item with acceptance criteria (3, 2 standalone)');
+
+    const xml = await documentXml(ganttProject(mixedNodes, scope));
+    expect(occurrences(xml, 'Acceptance Criteria:')).toBe(1);
+    expect(occurrences(xml, 'Standalone Acceptance Criteria')).toBe(1);
+    expect(occurrences(xml, '☑') + occurrences(xml, '☐')).toBe(3);
+    expect(xml).toContain('Folded criterion');
+    expect(xml).toContain('Orphan criterion one');
+    expect(xml).toContain('Orphan criterion two');
+    expect(xml).not.toContain('OUTFEAT');
+  });
+});

@@ -247,6 +247,14 @@ export function summarizeDocumentProjection(projection: DocumentProjection): Doc
   let acceptanceCriteriaCount = 0;
   let openQuestionItemCount = 0;
   let openQuestionCount = 0;
+  // Standalone criteria (in-scope criteria whose parent cannot receive a folded
+  // row) never form a section, so they contribute criterion/brief/criteria
+  // counts only — never sectionCount or itemsWithCriteriaCount.
+  const standaloneCriteria = projection.standaloneCriteria ?? [];
+  for (const criterion of standaloneCriteria) {
+    if (hasAuthoredBrief(criterion.bodyText)) criterionBriefCount++;
+  }
+  acceptanceCriteriaCount += standaloneCriteria.length;
   for (const section of projection.sections) {
     if (hasAuthoredBrief(section.bodyText)) sectionBriefCount++;
     for (const criterion of section.acceptanceCriteria) {
@@ -264,6 +272,7 @@ export function summarizeDocumentProjection(projection: DocumentProjection): Doc
     briefItemCount: sectionBriefCount + criterionBriefCount,
     itemsWithCriteriaCount,
     acceptanceCriteriaCount,
+    ...(standaloneCriteria.length > 0 ? { standaloneCriteriaCount: standaloneCriteria.length } : {}),
     openQuestionItemCount,
     openQuestionCount,
   });
@@ -275,6 +284,7 @@ export function applyDocxOptionsToPreview(
   options?: Partial<DocxExportOptions>,
 ): DocxExportPreviewSummary {
   const { includeBriefs, includeOpenQuestions } = resolveDocxExportOptions(options);
+  const standaloneCriteriaCount = authored.standaloneCriteriaCount ?? 0;
   return Object.freeze({
     authoredSectionBriefCount: authored.sectionBriefCount,
     authoredCriterionBriefCount: authored.criterionBriefCount,
@@ -282,6 +292,7 @@ export function applyDocxOptionsToPreview(
     includedBriefItemCount: includeBriefs ? authored.briefItemCount : 0,
     itemsWithCriteriaCount: authored.itemsWithCriteriaCount,
     acceptanceCriteriaCount: authored.acceptanceCriteriaCount,
+    ...(standaloneCriteriaCount > 0 ? { standaloneCriteriaCount } : {}),
     authoredOpenQuestionCount: authored.openQuestionCount,
     includedOpenQuestionItemCount: includeOpenQuestions ? authored.openQuestionItemCount : 0,
     includedOpenQuestionCount: includeOpenQuestions ? authored.openQuestionCount : 0,

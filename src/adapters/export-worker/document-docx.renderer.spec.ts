@@ -537,3 +537,135 @@ describe('export worker message handler (BF-29d1d7ab)', () => {
     expect(posted).toHaveLength(0);
   });
 });
+
+/* ── Standalone acceptance criteria rendering (BF-f60b9ef4) ───────────────── */
+
+describe('buildDocxDocument standalone acceptance criteria', () => {
+  const GENERATED_AT = '2026-12-13T00:00:00.000Z';
+
+  function section(nodeId: string, title: string, headingLevel: number): DocumentProjection['sections'][number] {
+    return Object.freeze({
+      nodeId,
+      parentId: null,
+      depth: headingLevel - 1,
+      headingLevel,
+      title,
+      typeTag: 'FEATURE',
+      nodeType: 'Feature',
+      bodyText: null,
+      startDate: null,
+      endDate: null,
+      durationDays: null,
+      effectivePhaseName: null,
+      effectivePhaseSource: 'none',
+      completed: false,
+      acceptanceCriteria: Object.freeze([]),
+      acceptanceRatioText: null,
+      openQuestions: Object.freeze([]),
+      openQuestionsCount: 0,
+      siblingIndex: 0,
+      siblingSetSize: 1,
+    });
+  }
+
+  function standalone(
+    overrides: Partial<NonNullable<DocumentProjection['standaloneCriteria']>[number]> = {},
+  ): NonNullable<DocumentProjection['standaloneCriteria']>[number] {
+    return Object.freeze({
+      nodeId: overrides.nodeId ?? 'ac-1',
+      parentId: overrides.parentId === undefined ? 'excluded-feature' : overrides.parentId,
+      title: overrides.title ?? 'Survives restart',
+      bodyText: overrides.bodyText === undefined ? 'VerifiedByTest' : overrides.bodyText,
+      completed: overrides.completed ?? true,
+      startDate: overrides.startDate === undefined ? '2026-02-02' : overrides.startDate,
+      endDate: overrides.endDate === undefined ? '2026-02-11' : overrides.endDate,
+      durationDays: overrides.durationDays === undefined ? 10 : overrides.durationDays,
+    });
+  }
+
+  function projection(
+    sections: readonly DocumentProjection['sections'][number][],
+    standaloneCriteria?: DocumentProjection['standaloneCriteria'],
+  ): DocumentProjection {
+    return Object.freeze({
+      projectId: PROJECT_ID,
+      projectRevision: 7,
+      projectName: 'My Product Vision',
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+      sections: Object.freeze([...sections]),
+      ...(standaloneCriteria === undefined ? {} : { standaloneCriteria }),
+      exclusions: Object.freeze({ totalProjectNodes: 3, includedNodeCount: 3, undatedCount: 0, collapsedCount: 0, outOfWindowCount: 0 }),
+      style: Object.freeze({
+        headingFontFamily: 'Calibri',
+        bodyFontFamily: 'Calibri',
+        baseFontSizePt: 11,
+        headingLevelFontSizesPt: Object.freeze({ 1: 20, 2: 16, 3: 14, 4: 12, 5: 11, 6: 11 }),
+      }),
+    });
+  }
+
+  it('renders checkboxes, a formatted date range and the brief even when sections are empty', async () => {
+    const bytes = await renderDocx(
+      projection([], Object.freeze([standalone(), standalone({ nodeId: 'ac-2', title: 'Second', completed: false, bodyText: null, startDate: null, endDate: null, durationDays: null })])),
+      { generatedAtISO: GENERATED_AT },
+    );
+    expect((await validateDocx(bytes)).valid).toBe(true);
+    const xml = await documentXml(bytes);
+
+    expect(xml).toContain('Standalone Acceptance Criteria');
+    expect(xml).toContain('☑');
+    expect(xml).toContain('☐');
+    expect(xml).toContain('Survives restart');
+    expect(xml).toContain('Feb 2, 2026 – Feb 11, 2026');
+    expect(xml).toContain('VerifiedByTest');
+    // A date range renders only when both bounds exist.
+    expect(xml).not.toContain('null');
+  });
+
+  it('omits the standalone heading when standaloneCriteria is absent or empty', async () => {
+    const absent = await documentXml(await renderDocx(projection([section('f-1', 'Feature One', 1)]), { generatedAtISO: GENERATED_AT }));
+    expect(absent).not.toContain('Standalone Acceptance Criteria');
+
+    const empty = await documentXml(
+      await renderDocx(projection([section('f-1', 'Feature One', 1)], Object.freeze([])), { generatedAtISO: GENERATED_AT }),
+    );
+    expect(empty).not.toContain('Standalone Acceptance Criteria');
+    expect(empty).toBe(absent);
+  });
+
+  it('strips XML 1.0 forbidden control characters from standalone criterion text', async () => {
+    const xml = await documentXml(
+      await renderDocx(
+        projection([], Object.freeze([
+          standalone({ title: 'Survives \u0001restart', bodyText: 'Brief\u0002\u001f text' }),
+        ])),
+        { generatedAtISO: GENERATED_AT },
+      ),
+    );
+    expect(xml).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
+    expect(xml).toContain('Survives restart');
+    expect(xml).toContain('Brief text');
+  });
+
+  it('uses the Heading1 outline level, matching root sections, in a mixed document', async () => {
+    const xml = await documentXml(
+      await renderDocx(
+        projection([section('t-1', 'Theme Section', 1), section('f-1', 'Feature Section', 2)], Object.freeze([standalone()])),
+        { generatedAtISO: GENERATED_AT },
+      ),
+    );
+
+    const paragraphOf = (needle: string): string => {
+      const index = xml.indexOf(needle);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return xml.slice(xml.lastIndexOf('<w:p>', index) >= 0 ? xml.lastIndexOf('<w:p>', index) : xml.lastIndexOf('<w:p ', index), index);
+    };
+
+    // Root section and standalone block share the same outline level, so the
+    // standalone rows never nest beneath a preceding unrelated section.
+    expect(paragraphOf('Theme Section')).toContain('<w:pStyle w:val="Heading1"/>');
+    expect(paragraphOf('Standalone Acceptance Criteria')).toContain('<w:pStyle w:val="Heading1"/>');
+    expect(paragraphOf('Feature Section')).toContain('<w:pStyle w:val="Heading2"/>');
+  });
+});

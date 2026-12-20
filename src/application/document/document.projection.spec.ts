@@ -397,3 +397,221 @@ describe('projectDocument criteria recovery and Word options (FP-99046823)', () 
     expect(json([nodes[3], nodes[0], nodes[5], nodes[1], nodes[4], nodes[2]])).toBe(expected);
   });
 });
+
+/* ── Standalone criteria: in-scope criteria with no foldable parent section ── */
+
+describe('projectDocument standalone criteria (BF-f60b9ef4)', () => {
+  const id = (n: number) => `019ffe00-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const base = {
+    projectId: P, projectRevision: 7, projectName: 'Sample', phases: [] as Phase[],
+    generatedAt: '2026-08-16T00:00:00Z', locale: 'en-US',
+  };
+  const dated = (
+    n: number,
+    parentId: string | null,
+    position: bigint,
+    start: string | null,
+    title: string,
+    nodeType: 'Theme' | 'Feature' | 'AcceptanceCriterion',
+    extra: { bodyText?: string; completed?: boolean } = {},
+  ): Node =>
+    createNode({
+      id: id(n), projectId: P, parentId, position, title, nodeType,
+      ...extra,
+      ...(start ? { startDate: start, endDate: start, durationDays: 1, scheduleSourceMode: 'start_end' as const } : {}),
+    });
+
+  /** Gantt scope: Feature OUTSIDE the 2026 window, criteria INSIDE it. */
+  function ganttScope(gNodes: readonly Node[], collapsedNodeIds: readonly string[] = []) {
+    const projection = projectGantt({ projectId: P, projectRevision: 7, nodes: gNodes, collapsedNodeIds });
+    return resolveGanttExportScope({
+      projection,
+      window: { dateWindowStart: '2026-01-01', dateWindowEnd: '2026-12-31', granularity: 'month' },
+      collapsedNodeIds,
+    });
+  }
+
+  /** Theme (in window) > Feature (2027, out of window) > criteria (2026). */
+  function orphanNodes(): Node[] {
+    return [
+      dated(300, null, 0n, '2026-01-05', 'G Theme', 'Theme'),
+      dated(301, id(300), 0n, '2027-06-01', 'Excluded Feature', 'Feature'),
+      dated(302, id(301), 0n, '2026-03-02', 'Orphan AC one', 'AcceptanceCriterion', { bodyText: 'ORPHANBRIEF one', completed: true }),
+      dated(303, id(301), 1n, '2026-03-09', 'Orphan AC two', 'AcceptanceCriterion', { bodyText: '  ' }),
+    ];
+  }
+
+  it('preserves an in-window criterion whose parent Feature is out of the Gantt window', () => {
+    const gNodes = orphanNodes();
+    const gantt = ganttScope(gNodes);
+    expect(gantt.orderedNodeIds).toContain(id(302));
+    expect(gantt.orderedNodeIds).toContain(id(303));
+    expect(gantt.orderedNodeIds).not.toContain(id(301));
+
+    const doc = projectDocument({ ...base, nodes: gNodes, scope: gantt });
+
+    // The excluded parent Feature never becomes a section, and the in-window
+    // ancestor Theme is never misattributed the orphaned criteria.
+    expect(doc.sections.map((s) => s.nodeId)).toEqual([id(300)]);
+    expect(doc.sections[0].acceptanceCriteria).toEqual([]);
+    expect(doc.sections[0].acceptanceRatioText).toBeNull();
+
+    expect(doc.standaloneCriteria?.map((c) => c.nodeId)).toEqual([id(302), id(303)]);
+    expect(doc.standaloneCriteria?.[0]).toEqual({
+      nodeId: id(302),
+      parentId: id(301),
+      title: 'Orphan AC one',
+      bodyText: 'ORPHANBRIEF one',
+      completed: true,
+      startDate: '2026-03-02',
+      endDate: '2026-03-02',
+      durationDays: 1,
+    });
+    expect(doc.standaloneCriteria?.[1]).toEqual({
+      nodeId: id(303),
+      parentId: id(301),
+      title: 'Orphan AC two',
+      bodyText: null,
+      completed: false,
+      startDate: '2026-03-09',
+      endDate: '2026-03-09',
+      durationDays: 1,
+    });
+    expect(doc.exclusions.includedNodeCount).toBe(
+      doc.sections.length + doc.sections.reduce((n, s) => n + s.acceptanceCriteria.length, 0) + (doc.standaloneCriteria?.length ?? 0),
+    );
+    expect(doc.exclusions.includedNodeCount).toBe(3);
+  });
+
+  it('emits no sections at all when every in-window node is a standalone criterion', () => {
+    const gNodes: Node[] = [
+      dated(310, null, 0n, '2027-05-05', 'Excluded Root Feature', 'Feature'),
+      dated(311, id(310), 0n, '2026-04-01', 'Only visible criterion', 'AcceptanceCriterion'),
+    ];
+    const gantt = ganttScope(gNodes);
+    const doc = projectDocument({ ...base, nodes: gNodes, scope: gantt });
+
+    expect(doc.sections).toEqual([]);
+    expect(doc.standaloneCriteria?.map((c) => [c.nodeId, c.parentId, c.title])).toEqual([
+      [id(311), id(310), 'Only visible criterion'],
+    ]);
+    expect(doc.exclusions.includedNodeCount).toBe(1);
+  });
+
+  it('keeps out-of-window, undated and collapsed criteria out of standaloneCriteria', () => {
+    const gNodes: Node[] = [
+      dated(320, null, 0n, '2027-01-01', 'Excluded Feature', 'Feature'),
+      dated(321, id(320), 0n, '2026-02-02', 'Visible orphan', 'AcceptanceCriterion'),
+      dated(322, id(320), 1n, null, 'Undated orphan', 'AcceptanceCriterion'),
+      dated(323, id(320), 2n, '2028-05-05', 'Out of window orphan', 'AcceptanceCriterion'),
+    ];
+    const gantt = ganttScope(gNodes);
+    const doc = projectDocument({ ...base, nodes: gNodes, scope: gantt });
+    expect(doc.standaloneCriteria?.map((c) => c.nodeId)).toEqual([id(321)]);
+
+    // A collapsed parent hides its criteria from the Gantt scope entirely.
+    const collapsedNodes: Node[] = [
+      dated(330, null, 0n, '2026-01-05', 'Collapsed Feature', 'Feature'),
+      dated(331, id(330), 0n, '2026-02-02', 'Collapsed orphan', 'AcceptanceCriterion'),
+    ];
+    const collapsedScope = ganttScope(collapsedNodes, [id(330)]);
+    expect(collapsedScope.orderedNodeIds).not.toContain(id(331));
+    const collapsedDoc = projectDocument({ ...base, nodes: collapsedNodes, scope: collapsedScope });
+    expect(collapsedDoc.standaloneCriteria).toBeUndefined();
+    expect(collapsedDoc.sections.map((section) => section.nodeId)).toEqual([id(330)]);
+    expect(collapsedDoc.sections[0].acceptanceCriteria).toEqual([]);
+    expect(collapsedDoc.exclusions.includedNodeCount).toBe(1);
+  });
+
+  it('never resurrects Outline or Visual criteria whose parent is out of scope', () => {
+    const nodes: Node[] = [
+      createNode({ id: id(340), projectId: P, position: 0n, title: 'Theme', nodeType: 'Theme' }),
+      createNode({ id: id(341), projectId: P, parentId: id(340), position: 0n, title: 'Excluded Feature', nodeType: 'Feature' }),
+      createNode({ id: id(342), projectId: P, parentId: id(341), position: 0n, title: 'Hidden criterion', nodeType: 'AcceptanceCriterion' }),
+    ];
+    const outline: ViewScope = {
+      kind: 'OutlineVisible', projectId: P, projectRevision: 7, zoomRootId: null,
+      orderedNodeIds: [id(340)], excluded: [],
+    };
+    const outlineDoc = projectDocument({ ...base, nodes, scope: outline });
+    expect(outlineDoc.sections.map((s) => s.nodeId)).toEqual([id(340)]);
+    expect(outlineDoc.standaloneCriteria).toBeUndefined();
+
+    const visual = resolveVisualExportScope({ projectId: P, projectRevision: 7, themeId: id(340), nodes, unlockEdges: [] });
+    const visualDoc = projectDocument({ ...base, nodes, scope: visual });
+    expect(visualDoc.standaloneCriteria).toBeUndefined();
+  });
+
+  it('preserves in-scope criteria with a null, unknown or criterion parent (including a missing parent listed in the scope)', () => {
+    const missingParent = id(350);
+    const nodes: Node[] = [
+      createNode({ id: id(351), projectId: P, parentId: null, position: 0n, title: 'Null-parent criterion', nodeType: 'AcceptanceCriterion' }),
+      createNode({ id: id(352), projectId: P, parentId: missingParent, position: 1n, title: 'Dangling criterion', nodeType: 'AcceptanceCriterion' }),
+      createNode({ id: id(353), projectId: P, parentId: id(352), position: 0n, title: 'Criterion under criterion', nodeType: 'AcceptanceCriterion' }),
+    ];
+    // The dangling parent id is explicitly listed in the scope but absent from
+    // the snapshot — it must never be treated as a traversable section.
+    const scoped: ViewScope = {
+      kind: 'OutlineVisible', projectId: P, projectRevision: 7, zoomRootId: null,
+      orderedNodeIds: [missingParent, id(351), id(352), id(353)], excluded: [],
+    };
+    const doc = projectDocument({ ...base, nodes, scope: scoped });
+
+    expect(doc.sections).toEqual([]);
+    expect(doc.standaloneCriteria?.map((c) => [c.nodeId, c.parentId])).toEqual([
+      [id(351), null],
+      [id(352), missingParent],
+      [id(353), id(352)],
+    ]);
+    expect(doc.standaloneCriteria?.[0].startDate).toBeNull();
+    expect(doc.standaloneCriteria?.[0].endDate).toBeNull();
+    expect(doc.standaloneCriteria?.[0].durationDays).toBeNull();
+    expect(doc.exclusions.includedNodeCount).toBe(3);
+  });
+
+  it('applies includeBriefs and XML sanitization to standalone criteria', () => {
+    const bad = '\u0001\u001f';
+    const nodes: Node[] = [
+      createNode({ id: id(360), projectId: P, position: 0n, title: `Excluded${bad} Feature`, nodeType: 'Feature' }),
+      createNode({
+        id: id(361), projectId: P, parentId: id(360), position: 0n,
+        title: `Crit${bad} ✅`, nodeType: 'AcceptanceCriterion', bodyText: `Brief${bad}\tkeep 😀`,
+      }),
+      createNode({ id: id(362), projectId: P, parentId: id(360), position: 1n, title: 'Blank brief', nodeType: 'AcceptanceCriterion', bodyText: `${bad} \n` }),
+    ];
+    const scoped: ViewScope = {
+      kind: 'OutlineVisible', projectId: P, projectRevision: 7, zoomRootId: null,
+      orderedNodeIds: [id(361), id(362)], excluded: [],
+    };
+
+    const on = projectDocument({ ...base, nodes, scope: scoped });
+    expect(on.standaloneCriteria?.map((c) => [c.title, c.bodyText])).toEqual([
+      ['Crit ✅', 'Brief\tkeep 😀'],
+      ['Blank brief', null],
+    ]);
+
+    const off = projectDocument({ ...base, nodes, scope: scoped, options: { includeBriefs: false } });
+    expect(off.standaloneCriteria?.map((c) => c.bodyText)).toEqual([null, null]);
+    expect(off.standaloneCriteria?.map((c) => c.title)).toEqual(['Crit ✅', 'Blank brief']);
+    expect(Object.isFrozen(off.standaloneCriteria)).toBe(true);
+    expect(Object.isFrozen(off.standaloneCriteria?.[0])).toBe(true);
+  });
+
+  it('orders standalone criteria deterministically across shuffled nodes', () => {
+    const gNodes: Node[] = [
+      dated(370, null, 0n, '2027-01-01', 'Excluded A', 'Feature'),
+      dated(371, id(370), 0n, '2026-05-05', 'Orphan A1', 'AcceptanceCriterion'),
+      dated(372, id(370), 1n, '2026-05-06', 'Orphan A2', 'AcceptanceCriterion'),
+      dated(373, null, 1n, '2027-02-02', 'Excluded B', 'Feature'),
+      dated(374, id(373), 0n, '2026-06-06', 'Orphan B1', 'AcceptanceCriterion'),
+    ];
+    const gantt = ganttScope(gNodes);
+    const ordered = gantt.orderedNodeIds.filter((nodeId) => [id(371), id(372), id(374)].includes(nodeId));
+    expect(ordered.length).toBe(3);
+
+    const ids = (ns: readonly Node[]) => projectDocument({ ...base, nodes: ns, scope: gantt }).standaloneCriteria?.map((c) => c.nodeId);
+    expect(ids(gNodes)).toEqual(ordered);
+    expect(ids([...gNodes].reverse())).toEqual(ordered);
+    expect(ids([gNodes[4], gNodes[2], gNodes[0], gNodes[3], gNodes[1]])).toEqual(ordered);
+  });
+});

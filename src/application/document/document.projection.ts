@@ -21,6 +21,7 @@ import type {
   DocumentProjection,
   DocumentSectionNode,
   DocumentAcceptanceCriterionRow,
+  DocumentStandaloneCriterionRow,
   DocumentOpenQuestionRow,
   DocxExportOptions,
 } from '../../contracts/document';
@@ -89,16 +90,41 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
     minimalNodes.set(node.id, { id: node.id, parentId: node.parentId, title: node.title });
   }
 
-  const isSectionParent = (id: string | null): id is string =>
-    id !== null && inScopeIds.has(id) && nodeById.get(id)?.nodeType !== 'AcceptanceCriterion';
+  // A section parent must exist in the snapshot: a scope can list a missing
+  // parent id (e.g. a hand-built or partially loaded snapshot), and treating an
+  // absent node as a section silently dropped its in-scope criteria.
+  const isSectionParent = (id: string | null): id is string => {
+    if (id === null || !inScopeIds.has(id)) return false;
+    const parent = nodeById.get(id);
+    return parent !== undefined && parent.nodeType !== 'AcceptanceCriterion';
+  };
+
+  // Deterministic tie-break source for rows emitted outside the tree walk:
+  // the resolved scope's own pre-order, first occurrence winning.
+  const scopeOrderIndex = new Map<string, number>();
+  for (let i = 0; i < scope.orderedNodeIds.length; i++) {
+    const id = scope.orderedNodeIds[i];
+    if (!scopeOrderIndex.has(id)) scopeOrderIndex.set(id, i);
+  }
+  const standaloneCriterionNodes: Node[] = [];
 
   for (const node of nodes) {
     let effectiveParentId: string | null;
     if (node.nodeType === 'AcceptanceCriterion') {
-      // Criteria are only ever folded into an in-scope section parent.
-      if (!isSectionParent(node.parentId)) continue;
-      if (!recoverOmittedCriteria && !inScopeIds.has(node.id)) continue;
-      effectiveParentId = node.parentId;
+      // Criteria fold into an in-scope section parent when there is one.
+      if (isSectionParent(node.parentId)) {
+        if (!recoverOmittedCriteria && !inScopeIds.has(node.id)) continue;
+        effectiveParentId = node.parentId;
+      } else if (inScopeIds.has(node.id)) {
+        // The scope included this criterion but not a parent that can receive a
+        // folded row (Gantt windows exclude a parent while keeping an in-window
+        // criterion). Emit it standalone: never pull the excluded parent into
+        // `sections`, never fold it into an unrelated ancestor.
+        standaloneCriterionNodes.push(node);
+        continue;
+      } else {
+        continue;
+      }
     } else {
       if (!inScopeIds.has(node.id)) continue;
       // If a node's parent is out of scope (or unknown), treat it as a root —
@@ -208,7 +234,32 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
 
   walk(null, 0);
 
-  const includedNodeCount = sections.length + criteriaFoldedCount;
+  // 2b. Standalone criteria: in-scope criteria with no foldable parent section.
+  standaloneCriterionNodes.sort(
+    (a, b) =>
+      (scopeOrderIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (scopeOrderIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER) ||
+      compareSiblings(a, b),
+  );
+  const standaloneCriteria: DocumentStandaloneCriterionRow[] = standaloneCriterionNodes.map((node) => {
+    const schedule = deriveNodeSchedule({
+      startDate: node.startDate,
+      endDate: node.endDate,
+      durationDays: node.durationDays,
+      sourceMode: node.scheduleSourceMode,
+    });
+    return Object.freeze({
+      nodeId: node.id,
+      parentId: node.parentId,
+      title: sanitizeDocxXmlText(node.title),
+      bodyText: includeBriefs ? normalizeDocxBrief(node.bodyText) : null,
+      completed: node.completed,
+      startDate: schedule.startDate,
+      endDate: schedule.endDate,
+      durationDays: schedule.durationDays,
+    });
+  });
+
+  const includedNodeCount = sections.length + criteriaFoldedCount + standaloneCriteria.length;
 
   // 3. Exclusions copied verbatim from the resolved scope — never re-derived.
   const exclusions = Object.freeze({
@@ -226,6 +277,7 @@ export function projectDocument(input: ProjectDocumentInput): DocumentProjection
     generatedAt,
     locale,
     sections: Object.freeze(sections),
+    ...(standaloneCriteria.length > 0 ? { standaloneCriteria: Object.freeze(standaloneCriteria) } : {}),
     exclusions,
     style: DEFAULT_DOCUMENT_STYLE,
   });

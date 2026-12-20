@@ -9,7 +9,7 @@ import {
   formatExportScopeSentence,
   formatForecastSummaryScopeSegments,
 } from './format-export-scope-sentence';
-import { applyDocxOptionsToPreview, type DocxProjectionCounts } from './project-document';
+import { applyDocxOptionsToPreview, type DocxExportPreviewSummary, type DocxProjectionCounts } from './project-document';
 
 const P = '019ffe00-0000-7000-8000-000000000001';
 
@@ -160,6 +160,26 @@ describe('Word preview segments (FP-99046823)', () => {
     const summary = applyDocxOptionsToPreview(counts(4, 2, 5, 3), { includeBriefs: false, includeOpenQuestions: false });
     expect(formatExportScopeSentence(visual, nodes, summary)).toBe(
       '1 theme · 3 features · 0 briefs · 2 items with acceptance criteria (5) · 0 open questions',
+    );
+  });
+
+  it('formats standalone-only, mixed and zero standalone criteria segments', () => {
+    const withStandalone = (items: number, criteria: number, standalone: number): DocxExportPreviewSummary =>
+      applyDocxOptionsToPreview({ ...counts(2, items, criteria, 0), standaloneCriteriaCount: standalone });
+
+    expect(formatDocxPreviewSegments(withStandalone(0, 1, 1))[1]).toBe('1 standalone acceptance criterion');
+    expect(formatDocxPreviewSegments(withStandalone(0, 2, 2))[1]).toBe('2 standalone acceptance criteria');
+    expect(formatDocxPreviewSegments(withStandalone(1, 3, 2))[1]).toBe('1 item with acceptance criteria (3, 2 standalone)');
+    expect(formatDocxPreviewSegments(withStandalone(2, 5, 3))[1]).toBe('2 items with acceptance criteria (5, 3 standalone)');
+    // Zero standalone keeps the existing wording verbatim.
+    expect(formatDocxPreviewSegments(withStandalone(0, 1, 0))[1]).toBe('0 items with acceptance criteria (1)');
+    expect(formatDocxPreviewSegments(withStandalone(2, 5, 0))[1]).toBe('2 items with acceptance criteria (5)');
+  });
+
+  it('appends standalone criteria to a full scope sentence', () => {
+    const summary = applyDocxOptionsToPreview({ ...counts(1, 0, 2, 0), standaloneCriteriaCount: 2 });
+    expect(formatExportScopeSentence(gantt, nodes, summary)).toBe(
+      '2 themes · 3 features · 1 Jan 2026 – 31 Dec 2026 · 1 brief · 2 standalone acceptance criteria · 0 open questions',
     );
   });
 

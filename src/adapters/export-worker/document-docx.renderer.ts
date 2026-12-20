@@ -38,7 +38,7 @@ import type {
   DocumentSectionNode,
   DocumentSummaryTable,
 } from '../../contracts/document';
-import { sanitizeDocxXmlText } from '../../contracts/document';
+import { normalizeDocxBrief, sanitizeDocxXmlText } from '../../contracts/document';
 import type { DocxMetadataRow } from '../../contracts/export-protocol';
 import { parseMarkdown, parseInline } from '../../domain/markdown/markdown-ast';
 
@@ -467,6 +467,55 @@ export function buildDocxDocument(
   if (projection.sections.length === 0 && execMetadataTable !== null) {
     children.push(execMetadataTable);
     children.push(metadataTableSpacer());
+  }
+
+  // 3b-bis. Standalone criteria: in-scope criteria whose parent cannot receive a
+  // folded row. Rendered under its own Heading1 so it shares the root sections'
+  // outline level and never nests beneath an unrelated preceding section, and so
+  // the excluded parent's title is never mentioned.
+  const standaloneCriteria = projection.standaloneCriteria ?? [];
+  if (standaloneCriteria.length > 0) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        children: [new TextRun({ text: 'Standalone Acceptance Criteria' })],
+        spacing: { before: 240, after: 60 },
+      }),
+    );
+    for (const ac of standaloneCriteria) {
+      const runs: TextRun[] = [
+        new TextRun({
+          text: ac.completed ? '☑ ' : '☐ ',
+          bold: true,
+          color: ac.completed ? '166534' : '64748B',
+        }),
+        new TextRun({
+          text: sanitizeDocxXmlText(ac.title),
+          bold: ac.completed,
+          color: ac.completed ? '166534' : '1E293B',
+        }),
+      ];
+      if (ac.startDate !== null && ac.endDate !== null) {
+        runs.push(
+          new TextRun({
+            text: ` (${sanitizeDocxXmlText(formatDate(ac.startDate))} – ${sanitizeDocxXmlText(formatDate(ac.endDate))})`,
+            italics: true,
+            color: '64748B',
+          }),
+        );
+      }
+      const safeBody = normalizeDocxBrief(ac.bodyText);
+      if (safeBody !== null) {
+        runs.push(new TextRun({ text: ` — ${safeBody}`, italics: true, color: '64748B' }));
+      }
+      children.push(
+        new Paragraph({
+          bullet: { level: 0 },
+          children: runs,
+          spacing: { before: 30, after: 30 },
+        }),
+      );
+    }
   }
 
   // 3c. Unlock dependency lines (Feature 1-Pagers), emitted only when present.

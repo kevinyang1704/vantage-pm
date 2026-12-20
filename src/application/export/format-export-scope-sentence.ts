@@ -34,11 +34,27 @@ function pluralize(count: number, singular: string): string {
   return `${count} ${singular}${count === 1 ? '' : 's'}`;
 }
 
+/**
+ * Criteria preview segment. Standalone criteria belong to no section, so an
+ * export that only carries standalone rows names them directly instead of
+ * claiming "0 items with acceptance criteria (n)".
+ */
+function formatCriteriaPreviewSegment(summary: DocxExportPreviewSummary): string {
+  const standalone = summary.standaloneCriteriaCount ?? 0;
+  if (standalone > 0 && summary.itemsWithCriteriaCount === 0) {
+    return `${standalone} standalone acceptance ${standalone === 1 ? 'criterion' : 'criteria'}`;
+  }
+  if (standalone > 0) {
+    return `${pluralize(summary.itemsWithCriteriaCount, 'item')} with acceptance criteria (${summary.acceptanceCriteriaCount}, ${standalone} standalone)`;
+  }
+  return `${pluralize(summary.itemsWithCriteriaCount, 'item')} with acceptance criteria (${summary.acceptanceCriteriaCount})`;
+}
+
 /** Word-only preview segments: included briefs, items with criteria, included open questions. */
 export function formatDocxPreviewSegments(summary: DocxExportPreviewSummary): readonly string[] {
   return [
     pluralize(summary.includedBriefItemCount, 'brief'),
-    `${pluralize(summary.itemsWithCriteriaCount, 'item')} with acceptance criteria (${summary.acceptanceCriteriaCount})`,
+    formatCriteriaPreviewSegment(summary),
     pluralize(summary.includedOpenQuestionCount, 'open question'),
   ];
 }
