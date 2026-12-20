@@ -38,7 +38,7 @@ import type {
   DocumentSectionNode,
   DocumentSummaryTable,
 } from '../../contracts/document';
-import { normalizeDocxBrief, sanitizeDocxXmlText } from '../../contracts/document';
+import { normalizeDocxBrief, normalizeSummaryTableRows, sanitizeDocxXmlText } from '../../contracts/document';
 import type { DocxMetadataRow } from '../../contracts/export-protocol';
 import { parseMarkdown, parseInline } from '../../domain/markdown/markdown-ast';
 
@@ -257,6 +257,9 @@ export function summaryDataTable(table: DocumentSummaryTable): (Paragraph | Tabl
     children: [new TextRun({ text: sanitizeDocxXmlText(table.title), bold: true, color: '1E293B' })],
     spacing: { before: 200, after: 80 },
   });
+  // Fail fast on projector bugs before the 0-column early return: a row wider
+  // than its declared columns must never be silently truncated.
+  const normalizedRows = normalizeSummaryTableRows(table);
   if (table.columns.length === 0) return [heading];
   const headerRow = new TableRow({
     tableHeader: true,
@@ -272,13 +275,15 @@ export function summaryDataTable(table: DocumentSummaryTable): (Paragraph | Tabl
         }),
     ),
   });
-  const bodyRows = table.rows.map(
+  const bodyRows = normalizedRows.map(
     (row) =>
       new TableRow({
-        children: table.columns.map(
-          (_column, index) =>
+        // `normalizedRows` is dense and exactly `columns.length` cells wide, so
+        // every declared column is visited and no cell is ever undefined.
+        children: row.map(
+          (cell) =>
             new TableCell({
-              children: [new Paragraph({ children: [new TextRun({ text: sanitizeDocxXmlText(row[index] ?? '') })] })],
+              children: [new Paragraph({ children: [new TextRun({ text: sanitizeDocxXmlText(cell) })] })],
             }),
         ),
       }),

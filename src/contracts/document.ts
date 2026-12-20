@@ -89,11 +89,49 @@ export const DEFAULT_DOCUMENT_STYLE: DocumentStyleTokens = Object.freeze({
   headingLevelFontSizesPt: Object.freeze({ 1: 20, 2: 16, 3: 14, 4: 12, 5: 11, 6: 11 }),
 });
 
-/** A compact summary table rendered verbatim (never recomputed) by the DOCX renderer. */
+/**
+ * A compact summary table rendered verbatim (never recomputed) by the summary
+ * renderers (DOCX and PPTX).
+ *
+ * Row-width invariant: every row must satisfy `row.length <= columns.length`.
+ * - Shorter rows are right-padded with `''` (never dropped, never reordered).
+ * - Unassigned/sparse cells are materialized as `''` into a dense row, so a row
+ *   with holes renders a blank cell at each unassigned position.
+ * - Wider rows (`row.length > columns.length`) are a projector bug and are
+ *   rejected by `normalizeSummaryTableRows` — trailing cells are never silently
+ *   discarded from a stakeholder export.
+ */
 export interface DocumentSummaryTable {
   readonly title: string;
   readonly columns: readonly string[];
   readonly rows: readonly (readonly string[])[];
+}
+
+/**
+ * Enforce the `DocumentSummaryTable` row-width invariant and materialize every
+ * row into a dense, frozen `readonly string[]` of exactly `columns.length`
+ * cells (shorter rows right-padded, sparse cells filled with `''`).
+ *
+ * @throws {RangeError} when a row holds more cells than the table declares
+ * columns. The message carries only the XML-sanitized table title, the 0-based
+ * row index and the two counts — never cell text, which may be user-authored.
+ */
+export function normalizeSummaryTableRows(table: DocumentSummaryTable): readonly (readonly string[])[] {
+  const count = table.columns.length;
+  const normalized = table.rows.map((row, rowIndex) => {
+    if (row.length > count) {
+      throw new RangeError(
+        `Summary table "${sanitizeDocxXmlText(table.title)}" row ${rowIndex} has ${row.length} ${
+          row.length === 1 ? 'cell' : 'cells'
+        }, exceeding the ${count} declared ${count === 1 ? 'column' : 'columns'}.`,
+      );
+    }
+    // Unconditional dense materialization: a same-length row could still be
+    // sparse (holes would make `row.map` skip cells, `undefined` would leak
+    // into sanitizers), so every index 0..count-1 is written explicitly.
+    return Object.freeze(Array.from({ length: count }, (_, i) => row[i] ?? ''));
+  });
+  return Object.freeze(normalized);
 }
 
 /** A shaded callout block (warning/info) rendered above the summary tables. */

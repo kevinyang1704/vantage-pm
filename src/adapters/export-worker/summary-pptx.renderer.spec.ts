@@ -640,3 +640,96 @@ describe('createExportWorkerMessageHandler (ExportSummaryPptx)', () => {
     expect(failure.reason).toContain('clone failed');
   });
 });
+
+describe('summary table row-width contract (BF-1f20e694)', () => {
+  function tableRowsByTitle(
+    plans: ReturnType<typeof buildSummaryPptxSlidePlans>,
+    title: string,
+  ): readonly (readonly string[])[] {
+    return plans
+      .filter((plan) => plan.body.kind === 'table' && plan.body.table.title === title)
+      .flatMap((plan) => (plan.body.kind === 'table' ? plan.body.table.rows : []));
+  }
+
+  it('throws RangeError when a row is wider than its declared columns', () => {
+    const wide: DocumentSummaryTable = { title: 'Wide', columns: ['A'], rows: [['first', 'second']] };
+    expect(() => buildSummaryPptxSlidePlans(baseProjection({ summaryTables: [wide] }))).toThrowError(RangeError);
+    expect(() => buildSummaryPptxSlidePlans(baseProjection({ summaryTables: [wide] }))).toThrowError(
+      'Summary table "Wide" row 0 has 2 cells, exceeding the 1 declared column.',
+    );
+  });
+
+  it('throws RangeError for a non-empty row on a 0-column table', () => {
+    const orphaned: DocumentSummaryTable = { title: 'No Columns', columns: [], rows: [['orphan']] };
+    expect(() => buildSummaryPptxSlidePlans(baseProjection({ summaryTables: [orphaned] }))).toThrowError(RangeError);
+    expect(() => buildSummaryPptxSlidePlans(baseProjection({ summaryTables: [orphaned] }))).toThrowError(
+      'Summary table "No Columns" row 0 has 1 cell, exceeding the 0 declared columns.',
+    );
+  });
+
+  it('right-pads short rows and materializes sparse rows to the declared width', () => {
+    const sparseRow = new Array<string>(2);
+    sparseRow[1] = 'second';
+    const plans = buildSummaryPptxSlidePlans(
+      baseProjection({
+        summaryTables: [
+          { title: 'Short', columns: ['A', 'B'], rows: [['only-first']] },
+          { title: 'Sparse', columns: ['A', 'B'], rows: [sparseRow] },
+        ],
+      }),
+    );
+
+    expect(tableRowsByTitle(plans, 'Short')).toEqual([['only-first', '']]);
+    expect(tableRowsByTitle(plans, 'Sparse')).toEqual([['', 'second']]);
+    // The caller's sparse array is left untouched.
+    expect(0 in sparseRow).toBe(false);
+    expect(sparseRow).toHaveLength(2);
+  });
+
+  it('keeps the 0-column muted slide for a table with no columns and no rows', () => {
+    const plans = buildSummaryPptxSlidePlans(
+      baseProjection({ summaryTables: [{ title: 'No Columns', columns: [], rows: [] }] }),
+    );
+    expect(plans).toHaveLength(1);
+    if (plans[0].body.kind !== 'table') throw new Error('expected table body');
+    expect(plans[0].body.colWidthsIn).toEqual([]);
+    expect(plans[0].body.table.rows).toEqual([]);
+  });
+
+  it('rejects with RangeError instead of emitting a truncated deck', async () => {
+    const projection = baseProjection({
+      summaryTables: [{ title: 'Wide', columns: ['A'], rows: [['first', 'second']] }],
+    });
+    await expect(renderSummaryPptx(projection)).rejects.toThrowError(RangeError);
+    await expect(renderSummaryPptx(projection)).rejects.toThrowError(
+      'Summary table "Wide" row 0 has 2 cells, exceeding the 1 declared column.',
+    );
+  });
+
+  it('posts ExportWorkerFailed with format pptx when a summary row is wider than its columns', async () => {
+    const posted: ExportWorkerResponse[] = [];
+    const handler = createExportWorkerMessageHandler((resp) => posted.push(resp));
+    const request: ExportWorkerRequest = {
+      type: 'ExportSummaryPptx',
+      requestId: 'req-wide-1',
+      format: 'pptx',
+      projection: baseProjection({
+        summaryTables: [{ title: 'Wide', columns: ['A'], rows: [['first', 'second']] }],
+      }),
+      projectId: 'p1',
+      projectRevision: 4,
+      filename: 'sample-summary.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    };
+
+    await handler({ data: request } as MessageEvent<ExportWorkerRequest>);
+
+    expect(posted).toHaveLength(1);
+    const failure = posted[0];
+    expect(failure.type).toBe('ExportWorkerFailed');
+    if (failure.type !== 'ExportWorkerFailed') return;
+    expect(failure.format).toBe('pptx');
+    expect(failure.requestId).toBe('req-wide-1');
+    expect(failure.reason).toContain('Summary table "Wide" row 0 has 2 cells, exceeding the 1 declared column.');
+  });
+});

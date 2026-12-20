@@ -8,14 +8,14 @@
 
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
-import { buildDocxDocument, metadataTable, renderDocx } from './document-docx.renderer';
+import { buildDocxDocument, metadataTable, renderDocx, summaryDataTable } from './document-docx.renderer';
 import { createExportWorkerMessageHandler } from './export.worker';
 import type { ExportWorkerResponse } from '../../contracts/export-protocol';
 import { validateDocx } from '../../../tests/support/oracles/office-package.oracle';
 import { projectFeatureOnePager } from '../../application/export/project-document';
 import { buildFeatureOnePagerMetadataRows } from '../../application/export/export-document-docx.use-case';
 import { buildFeatureOnePagerFilename, sanitizeFilenameBase } from '../../application/export/export-filename';
-import type { DocumentProjection } from '../../contracts/document';
+import type { DocumentProjection, DocumentSummaryTable } from '../../contracts/document';
 import type { Node } from '../../domain/tree/node.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
 import { createNode } from '../../domain/tree/node.entity';
@@ -667,5 +667,108 @@ describe('buildDocxDocument standalone acceptance criteria', () => {
     expect(paragraphOf('Theme Section')).toContain('<w:pStyle w:val="Heading1"/>');
     expect(paragraphOf('Standalone Acceptance Criteria')).toContain('<w:pStyle w:val="Heading1"/>');
     expect(paragraphOf('Feature Section')).toContain('<w:pStyle w:val="Heading2"/>');
+  });
+});
+
+describe('summaryDataTable row-width contract (BF-1f20e694)', () => {
+  const GENERATED_AT = '2026-12-20T00:00:00.000Z';
+
+  function summaryProjection(tables: readonly DocumentSummaryTable[]): DocumentProjection {
+    return Object.freeze({
+      projectId: PROJECT_ID,
+      projectRevision: 7,
+      projectName: 'My Product Vision',
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+      sections: Object.freeze([]),
+      summaryTables: tables,
+      exclusions: Object.freeze({ totalProjectNodes: 0, includedNodeCount: 0, undatedCount: 0, collapsedCount: 0, outOfWindowCount: 0 }),
+      style: Object.freeze({
+        headingFontFamily: 'Calibri',
+        bodyFontFamily: 'Calibri',
+        baseFontSizePt: 11,
+        headingLevelFontSizesPt: Object.freeze({ 1: 20, 2: 16, 3: 14, 4: 12, 5: 11, 6: 11 }),
+      }),
+    });
+  }
+
+  function tableRowXmls(xml: string): string[] {
+    return xml.match(/<w:tr>[\s\S]*?<\/w:tr>/g) ?? [];
+  }
+
+  it('throws RangeError when a row is wider than its declared columns', () => {
+    const wide: DocumentSummaryTable = { title: 'Wide', columns: ['A'], rows: [['first', 'second']] };
+    expect(() => summaryDataTable(wide)).toThrowError(RangeError);
+    expect(() => summaryDataTable(wide)).toThrowError(
+      'Summary table "Wide" row 0 has 2 cells, exceeding the 1 declared column.',
+    );
+  });
+
+  it('throws RangeError for a non-empty row on a 0-column table', () => {
+    const orphaned: DocumentSummaryTable = { title: 'No Columns', columns: [], rows: [['orphan']] };
+    expect(() => summaryDataTable(orphaned)).toThrowError(RangeError);
+    expect(() => summaryDataTable(orphaned)).toThrowError(
+      'Summary table "No Columns" row 0 has 1 cell, exceeding the 0 declared columns.',
+    );
+  });
+
+  it('returns a heading-only block for a 0-column table with no rows', () => {
+    expect(summaryDataTable({ title: 'No Columns', columns: [], rows: [] })).toHaveLength(1);
+  });
+
+  it('right-pads short rows to the declared column count', async () => {
+    const table: DocumentSummaryTable = { title: 'Short', columns: ['A', 'B'], rows: [['only-first']] };
+    expect(summaryDataTable(table)).toHaveLength(2);
+
+    const bytes = await renderDocx(summaryProjection([table]), { generatedAtISO: GENERATED_AT });
+    expect((await validateDocx(bytes)).valid).toBe(true);
+    const rows = tableRowXmls(await documentXml(bytes));
+    expect(rows).toHaveLength(2);
+    // Header + body row each carry both declared columns; the padded cell renders blank.
+    expect(rows[0].match(/<w:tc>/g) ?? []).toHaveLength(2);
+    expect(rows[1].match(/<w:tc>/g) ?? []).toHaveLength(2);
+    expect(rows[1]).toContain('only-first');
+  });
+
+  it('materializes mutable and frozen sparse rows with blank cells at unassigned positions', async () => {
+    const mutableRow = new Array<string>(2);
+    mutableRow[1] = 'second';
+    const frozenSparse = new Array<string>(2);
+    frozenSparse[1] = 'second';
+    const frozenRow: readonly string[] = Object.freeze(frozenSparse);
+    expect(0 in mutableRow).toBe(false);
+    expect(0 in frozenRow).toBe(false);
+
+    for (const row of [mutableRow, frozenRow]) {
+      const table: DocumentSummaryTable = { title: 'Sparse', columns: ['A', 'B'], rows: [row] };
+      expect(summaryDataTable(table)).toHaveLength(2);
+
+      const bytes = await renderDocx(summaryProjection([table]), { generatedAtISO: GENERATED_AT });
+      expect((await validateDocx(bytes)).valid).toBe(true);
+      const rows = tableRowXmls(await documentXml(bytes));
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toContain('second');
+      expect(rows[1]).not.toContain('undefined');
+      // The unassigned (index 0) cell renders blank; the assigned one carries the text.
+      const cells = rows[1].match(/<w:tc>[\s\S]*?<\/w:tc>/g) ?? [];
+      expect(cells).toHaveLength(2);
+      expect(cells[0]).not.toContain('second');
+      expect(cells[1]).toContain('second');
+    }
+    // The caller's mutable sparse row is left untouched.
+    expect(0 in mutableRow).toBe(false);
+  });
+
+  it('rejects with RangeError when a projection carries a wider-than-declared summary row', async () => {
+    const projection = summaryProjection([{ title: 'Wide', columns: ['A'], rows: [['first', 'second']] }]);
+    await expect(renderDocx(projection, { generatedAtISO: GENERATED_AT })).rejects.toThrowError(RangeError);
+    await expect(renderDocx(projection, { generatedAtISO: GENERATED_AT })).rejects.toThrowError(
+      'Summary table "Wide" row 0 has 2 cells, exceeding the 1 declared column.',
+    );
+  });
+
+  it('rejects with RangeError when a projection carries a 0-column table with a non-empty row', async () => {
+    const projection = summaryProjection([{ title: 'No Columns', columns: [], rows: [['orphan']] }]);
+    await expect(renderDocx(projection, { generatedAtISO: GENERATED_AT })).rejects.toThrowError(RangeError);
   });
 });

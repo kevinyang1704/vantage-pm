@@ -5,7 +5,7 @@
  * above `CONTENT_BOTTOM_MAX_IN`, leaving the footer band at `FOOTER_Y_IN` untouched.
  */
 import PptxGenJS from 'pptxgenjs';
-import { sanitizeDocxXmlText, type DocumentCallout, type DocumentProjection, type DocumentSummaryTable } from '../../contracts/document';
+import { normalizeSummaryTableRows, sanitizeDocxXmlText, type DocumentCallout, type DocumentProjection, type DocumentSummaryTable } from '../../contracts/document';
 
 export { PPTX_MIME } from './gantt-pptx.renderer';
 
@@ -167,13 +167,6 @@ function sanitizeTable(table: DocumentSummaryTable): DocumentSummaryTable {
     rows: Object.freeze(table.rows.map((row) => Object.freeze(row.map((cell) => sanitizeDocxXmlText(cell))))) });
 }
 
-/** Normalize sanitized rows to exactly `columns.length` cells each. */
-function normalizeRows(table: DocumentSummaryTable): readonly (readonly string[])[] {
-  const count = table.columns.length;
-  return Object.freeze(table.rows.map((row) =>
-    row.length === count ? row : Object.freeze(Array.from({ length: count }, (_, i) => row[i] ?? ''))));
-}
-
 /** Pack as many of `lines` (from `startIndex`) as fit from `yIn` (fonts 10 -> 9 -> 8), else null. */
 function packCalloutBox(title: string, lines: readonly string[], startIndex: number, yIn: number, lineBudget: number): CalloutPack | null {
   const titleLines = estimateWrappedLines(title, CALLOUT_TEXT_WIDTH_IN, CALLOUT_TITLE_FONT_PT);
@@ -276,7 +269,8 @@ function planCalloutBodies(callouts: readonly DocumentCallout[], maxWrappedLines
 
 /** Wrapped-line-aware table pagination within TABLE_MAX_H_IN, column headers repeated per page. */
 function planTableBodies(table: DocumentSummaryTable, maxRowsPerSlide: number): readonly SummaryPptxSlideBody[] {
-  const columns = table.columns, rows = normalizeRows(table);
+  // Validates the row-width invariant before widths/pagination; wider rows throw RangeError.
+  const columns = table.columns, rows = normalizeSummaryTableRows(table);
   const colWidthsIn = computeTableColumnWidths(columns, rows);
   const headerHeightAt = (size: number): number => estimateTableRowHeightIn(columns, colWidthsIn, size, true);
   const rowHeightAt = (cells: readonly string[], size: number): number => estimateTableRowHeightIn(cells, colWidthsIn, size, false);
