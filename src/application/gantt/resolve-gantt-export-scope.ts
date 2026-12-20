@@ -208,17 +208,32 @@ export type CaptureGanttExportFieldsResult =
   }>
   | Readonly<{
     ok: false;
-    reason: 'SessionChanged' | 'FlushFailed';
+    reason: 'SessionChanged' | 'FlushFailed' | 'ReadFailed';
     cause: string;
   }>;
 
 const SESSION_CHANGED_CAUSE = 'The Gantt view changed while preparing the export.';
+const READ_FAILED_CAUSE = 'Failed to read Gantt view state.';
 
 function sessionChanged(): CaptureGanttExportFieldsResult {
   return Object.freeze({
     ok: false as const,
     reason: 'SessionChanged' as const,
     cause: SESSION_CHANGED_CAUSE,
+  });
+}
+
+/**
+ * A rejected view-state read (e.g. the repository query failing) becomes a typed
+ * capture failure, so the fire-and-forget export handlers report
+ * `Export blocked: <cause>` instead of an unhandled rejection.
+ */
+function readFailed(err: unknown): CaptureGanttExportFieldsResult {
+  const message = err instanceof Error ? err.message.trim() : '';
+  return Object.freeze({
+    ok: false as const,
+    reason: 'ReadFailed' as const,
+    cause: message.length > 0 ? message : READ_FAILED_CAUSE,
   });
 }
 
@@ -245,7 +260,12 @@ export async function captureGanttExportFields(
   }
   if (!input.session.matches(initial)) return sessionChanged();
 
-  const fields = await input.readFields();
+  let fields: ViewStateFields;
+  try {
+    fields = await input.readFields();
+  } catch (err) {
+    return readFailed(err);
+  }
   if (!input.session.matches(initial)) return sessionChanged();
 
   return Object.freeze({

@@ -641,4 +641,102 @@ describe('resolveGanttExportWindow & coherent session capture (BF-c080cec2)', ()
     expect(session.snapshot().sessionId).toBe(unchanged.sessionId);
     expect(session.snapshot().fitted).toBe(unchanged.fitted);
   });
+
+  it('returns a typed ReadFailed result when readFields rejects after settling succeeds', async () => {
+    const session = new GanttExportSessionTracker();
+    session.syncLifecycle(true, PROJECT_ID);
+
+    const result = await captureGanttExportFields({
+      projectId: PROJECT_ID,
+      requireActiveSession: true,
+      session,
+      flushAndSettle: async () => ({ ok: true as const }),
+      readFields: async () => {
+        throw new Error('repository unavailable');
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('capture unexpectedly succeeded');
+    expect(result.reason).toBe('ReadFailed');
+    expect(result.cause).toBe('repository unavailable');
+    expect(Object.isFrozen(result)).toBe(true);
+  });
+
+  it('uses a fallback cause when readFields rejects with a blank Error or non-Error', async () => {
+    const session = new GanttExportSessionTracker();
+    session.syncLifecycle(true, PROJECT_ID);
+
+    const blank = await captureGanttExportFields({
+      projectId: PROJECT_ID,
+      requireActiveSession: true,
+      session,
+      flushAndSettle: async () => ({ ok: true as const }),
+      readFields: async () => {
+        throw new Error('   ');
+      },
+    });
+    expect(blank.ok).toBe(false);
+    if (blank.ok) throw new Error('capture unexpectedly succeeded');
+    expect(blank.reason).toBe('ReadFailed');
+    expect(blank.cause).toBe('Failed to read Gantt view state.');
+    expect(Object.isFrozen(blank)).toBe(true);
+
+    const nonError = await captureGanttExportFields({
+      projectId: PROJECT_ID,
+      requireActiveSession: true,
+      session,
+      flushAndSettle: async () => ({ ok: true as const }),
+      readFields: async () => {
+        throw 'storage closed';
+      },
+    });
+    expect(nonError.ok).toBe(false);
+    if (nonError.ok) throw new Error('capture unexpectedly succeeded');
+    expect(nonError.reason).toBe('ReadFailed');
+    expect(nonError.cause).toBe('Failed to read Gantt view state.');
+    expect(Object.isFrozen(nonError)).toBe(true);
+  });
+
+  it('returns a typed ReadFailed result when readFields throws synchronously', async () => {
+    const session = new GanttExportSessionTracker();
+    session.syncLifecycle(true, PROJECT_ID);
+
+    const result = await captureGanttExportFields({
+      projectId: PROJECT_ID,
+      requireActiveSession: true,
+      session,
+      flushAndSettle: async () => ({ ok: true as const }),
+      readFields: () => {
+        throw new Error('queryViewState is not available');
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('capture unexpectedly succeeded');
+    expect(result.reason).toBe('ReadFailed');
+    expect(result.cause).toBe('queryViewState is not available');
+    expect(Object.isFrozen(result)).toBe(true);
+  });
+
+  it('returns a typed ReadFailed result for cross-view capture when readFields rejects', async () => {
+    const session = new GanttExportSessionTracker();
+    session.syncLifecycle(false, PROJECT_ID, 'project:outline');
+
+    const result = await captureGanttExportFields({
+      projectId: PROJECT_ID,
+      requireActiveSession: false,
+      session,
+      flushAndSettle: async () => ({ ok: true as const }),
+      readFields: async () => {
+        throw new Error('repository unavailable');
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('capture unexpectedly succeeded');
+    expect(result.reason).toBe('ReadFailed');
+    expect(result.cause).toBe('repository unavailable');
+    expect(Object.isFrozen(result)).toBe(true);
+  });
 });
