@@ -823,3 +823,307 @@ describe('ViewStateCoalescer.flushAndSettle (BF-c080cec2)', () => {
     expect(result).toEqual({ ok: false, cause: 'View state persistence is temporarily suspended.' });
   });
 });
+
+/** A port whose writes the test settles by call index, recording each base revision. */
+function recordedDeferredPort(): {
+  port: InteractionStatePort;
+  calls: { baseRevision: number; patch: ViewStatePatch }[];
+  resolve: (index: number, result: PutViewStateResult) => void;
+  reject: (index: number, err: unknown) => void;
+} {
+  const pending: {
+    resolve: (result: PutViewStateResult) => void;
+    reject: (err: unknown) => void;
+  }[] = [];
+  const calls: { baseRevision: number; patch: ViewStatePatch }[] = [];
+  const port: InteractionStatePort = {
+    getViewState: vi.fn(async (pId, vId) =>
+      createViewStateSnapshot({ projectId: pId, viewId: vId, viewStateRevision: 1 }),
+    ),
+    putViewState: vi.fn(
+      (projectId: string, viewId: ViewId, baseRevision: number, patch: ViewStatePatch) => {
+        calls.push({ baseRevision, patch });
+        return new Promise<PutViewStateResult>((resolveResult, rejectResult) => {
+          pending.push({ resolve: resolveResult, reject: rejectResult });
+        });
+      },
+    ),
+  };
+  return {
+    port,
+    calls,
+    resolve: (index, result) => pending[index].resolve(result),
+    reject: (index, err) => pending[index].reject(err),
+  };
+}
+
+const visualSnapshot = (
+  revision: number,
+  fields: ViewStatePatch = {},
+): PutViewStateResult => ({
+  kind: 'Applied' as const,
+  snapshot: createViewStateSnapshot({
+    projectId: PROJ_ID,
+    viewId: 'visual',
+    viewStateRevision: revision,
+    fields,
+  }),
+});
+
+const visualStaleBase = (revision: number, fields: ViewStatePatch = {}): PutViewStateResult => ({
+  kind: 'StaleBase' as const,
+  snapshot: createViewStateSnapshot({
+    projectId: PROJ_ID,
+    viewId: 'visual',
+    viewStateRevision: revision,
+    fields,
+  }),
+});
+
+describe('ViewStateCoalescer out-of-order stale-base rebase (BF-1cbe14e6)', () => {
+  it('skips the immediate rebase when a newer flush superseded every field', async () => {
+    const { port, calls, resolve } = recordedDeferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'visual', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'visual', { scale: 2 });
+    const older = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    coalescer.submitPatch(PROJ_ID, 'visual', { scale: 3 });
+    const newer = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+
+    // The newer write commits first, then the older one is told its base is stale.
+    resolve(1, visualSnapshot(2, { scale: 3 }));
+    await newer;
+    resolve(0, visualStaleBase(2, { scale: 3 }));
+    await older;
+    await flushMicrotasks();
+
+    // Nothing the older flush sent is still unsuperseded, so it must not rebase.
+    expect(calls).toHaveLength(2);
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.scale).toBe(3);
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.viewStateRevision).toBe(2);
+
+    await expect(coalescer.flushAndSettle(PROJ_ID, 'visual')).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('rebases only the unsuperseded fields on partial overlap', async () => {
+    const { port, calls, resolve } = recordedDeferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'visual', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 10, panY: 20 });
+    const older = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 99 });
+    const newer = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+
+    resolve(1, visualSnapshot(2, { panX: 99, panY: 0 }));
+    await newer;
+    resolve(0, visualStaleBase(2, { panX: 99, panY: 0 }));
+    await flushMicrotasks();
+
+    expect(calls).toHaveLength(3);
+    expect(calls[2].baseRevision).toBe(2);
+    expect(calls[2].patch).toEqual({ panY: 20 });
+
+    resolve(2, visualSnapshot(3, { panX: 99, panY: 20 }));
+    await older;
+
+    const snapshot = coalescer.getSnapshot(PROJ_ID, 'visual');
+    expect(snapshot?.fields.panX).toBe(99);
+    expect(snapshot?.fields.panY).toBe(20);
+    expect(snapshot?.viewStateRevision).toBe(3);
+  });
+
+  it('rebases onto an already-adopted newer revision when StaleBase carries an older snapshot', async () => {
+    const { port, calls, resolve } = recordedDeferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'visual', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 10, panY: 20 });
+    const older = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 99 });
+    const newer = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+
+    resolve(1, visualSnapshot(3, { panX: 99, panY: 0 }));
+    await newer;
+    // The stale base reports an older revision than the one already adopted.
+    resolve(0, visualStaleBase(2, { panX: 0, panY: 0 }));
+    await flushMicrotasks();
+
+    expect(calls).toHaveLength(3);
+    expect(calls[2].baseRevision).toBe(3);
+    expect(calls[2].patch).toEqual({ panY: 20 });
+
+    resolve(2, visualSnapshot(4, { panX: 99, panY: 20 }));
+    await older;
+
+    const snapshot = coalescer.getSnapshot(PROJ_ID, 'visual');
+    expect(snapshot?.fields.panX).toBe(99);
+    expect(snapshot?.fields.panY).toBe(20);
+    expect(snapshot?.viewStateRevision).toBe(4);
+  });
+
+  it('retains only unsuperseded fields when the partial rebase fails transiently', async () => {
+    const { port, calls, resolve } = recordedDeferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'visual', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 10, panY: 20 });
+    const older = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 99 });
+    const newer = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+
+    resolve(1, visualSnapshot(2, { panX: 99, panY: 0 }));
+    await newer;
+    resolve(0, visualStaleBase(2, { panX: 99, panY: 0 }));
+    await flushMicrotasks();
+    expect(calls).toHaveLength(3);
+    expect(calls[2].patch).toEqual({ panY: 20 });
+
+    resolve(2, failed('FAILED'));
+    const outcome = await older;
+    expect(outcome).toMatchObject({ kind: 'Failed', code: 'FAILED' });
+
+    // The superseded panX never comes back, and the unsuperseded panY is kept.
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panX).toBe(99);
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panY).toBe(20);
+
+    let settledWith: unknown = 'unsettled';
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'visual').then((r) => {
+      settledWith = r;
+      return r;
+    });
+    await flushMicrotasks();
+    expect(settledWith).toBe('unsettled');
+    expect(calls).toHaveLength(4);
+    expect(calls[3].patch).toEqual({ panY: 20 });
+    expect(calls[3].baseRevision).toBe(2);
+
+    resolve(3, visualSnapshot(3, { panX: 99, panY: 20 }));
+    await expect(settled).resolves.toEqual({ ok: true });
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panX).toBe(99);
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panY).toBe(20);
+  });
+
+  it('retains only unsuperseded fields when the partial rebase rejects', async () => {
+    const { port, calls, resolve, reject } = recordedDeferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'visual', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 10, panY: 20 });
+    const older = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 99 });
+    const newer = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+
+    resolve(1, visualSnapshot(2, { panX: 99, panY: 0 }));
+    await newer;
+    resolve(0, visualStaleBase(2, { panX: 99, panY: 0 }));
+    await flushMicrotasks();
+    expect(calls).toHaveLength(3);
+
+    reject(2, new Error('port down'));
+    const outcome = await older;
+    expect(outcome).toMatchObject({ kind: 'Failed', code: 'FAILED' });
+
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panX).toBe(99);
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panY).toBe(20);
+
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(4);
+    expect(calls[3].patch).toEqual({ panY: 20 });
+    expect(calls[3].baseRevision).toBe(2);
+
+    resolve(3, visualSnapshot(3, { panX: 99, panY: 20 }));
+    await expect(settled).resolves.toEqual({ ok: true });
+  });
+
+  it('drains a queued superseding submit after a skipped rebase started by flushAndSettle', async () => {
+    const { port, calls, resolve } = recordedDeferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'visual', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 10 });
+    let settledWith: unknown = 'unsettled';
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'visual').then((r) => {
+      settledWith = r;
+      return r;
+    });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    // A superseding edit lands while the older write is still out.
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 99 });
+    resolve(0, visualStaleBase(2));
+    await flushMicrotasks();
+
+    // The older flush skipped its empty rebase; the settle drains the newer edit.
+    expect(settledWith).toBe('unsettled');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].patch).toEqual({ panX: 99 });
+    expect(calls[1].baseRevision).toBe(2);
+
+    resolve(1, visualSnapshot(3, { panX: 99 }));
+    await expect(settled).resolves.toEqual({ ok: true });
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panX).toBe(99);
+  });
+
+  it('drains a queued superseding submit after a skipped rebase joined from a background flush', async () => {
+    const { port, calls, resolve } = recordedDeferredPort();
+    const coalescer = new ViewStateCoalescer(port, 10_000);
+    coalescer.setSnapshot(
+      createViewStateSnapshot({ projectId: PROJ_ID, viewId: 'visual', viewStateRevision: 1 }),
+    );
+
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 10 });
+    const background = coalescer.flush(PROJ_ID, 'visual');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+
+    let settledWith: unknown = 'unsettled';
+    const settled = coalescer.flushAndSettle(PROJ_ID, 'visual').then((r) => {
+      settledWith = r;
+      return r;
+    });
+    await flushMicrotasks();
+    coalescer.submitPatch(PROJ_ID, 'visual', { panX: 99 });
+
+    resolve(0, visualStaleBase(2));
+    await flushMicrotasks();
+    await background;
+
+    expect(settledWith).toBe('unsettled');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].patch).toEqual({ panX: 99 });
+    expect(calls[1].baseRevision).toBe(2);
+
+    resolve(1, visualSnapshot(3, { panX: 99 }));
+    await expect(settled).resolves.toEqual({ ok: true });
+    expect(coalescer.getSnapshot(PROJ_ID, 'visual')?.fields.panX).toBe(99);
+  });
+});

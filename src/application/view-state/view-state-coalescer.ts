@@ -24,6 +24,13 @@ export type FlushSettleResult =
   | Readonly<{ ok: true }>
   | Readonly<{ ok: false; cause: string }>;
 
+/**
+ * Internal outcome of one flush: the port result (`null` when nothing was
+ * pending) plus whether the flush left unsuperseded edits queued. `flushAndSettle`
+ * only treats a non-`Applied` flush as blocking when it actually retained work.
+ */
+type FlushOutcome = Readonly<{ result: PutViewStateResult | null; retained: boolean }>;
+
 /** Human-readable cause for a write that did not persist. */
 function settleCause(res: PutViewStateResult): string {
   return res.kind === 'Failed' ? res.cause : 'View state write conflicted with a newer revision.';
@@ -46,7 +53,7 @@ export class ViewStateCoalescer {
   private readonly inFlightCounts = new Map<string, number>();
   private readonly inFlightPromises = new Set<Promise<unknown>>();
   /** Per-key flush promises, so a caller can join a write `flush()` already started. */
-  private readonly inFlightByKey = new Map<string, Set<Promise<PutViewStateResult | null>>>();
+  private readonly inFlightByKey = new Map<string, Set<Promise<FlushOutcome>>>();
   private readonly suspendedTimers = new Set<string>(); // Timers disarmed by `suspend()`, re-armed by `resume()`.
   private readonly fieldGens = new Map<string, Map<string, number>>(); // Newest submit generation per key+field.
   /** Newest `flushGen` whose write actually landed (`Applied`) per key+field. */
@@ -123,9 +130,14 @@ export class ViewStateCoalescer {
 
   flush(projectId: string, viewId: ViewId): Promise<PutViewStateResult | null> {
     if (this.suspended) return Promise.resolve(null);
+    return this.startFlush(projectId, viewId).then((outcome) => outcome.result);
+  }
+
+  /** Starts one flush and registers it so a restore or a settle can drain it. */
+  private startFlush(projectId: string, viewId: ViewId): Promise<FlushOutcome> {
     const k = this.key(projectId, viewId);
     const p = this.flushInner(projectId, viewId); this.inFlightPromises.add(p);
-    const byKey = this.inFlightByKey.get(k) ?? new Set<Promise<PutViewStateResult | null>>();
+    const byKey = this.inFlightByKey.get(k) ?? new Set<Promise<FlushOutcome>>();
     this.inFlightByKey.set(k, byKey);
     byKey.add(p);
     void p.finally(() => {
@@ -157,19 +169,19 @@ export class ViewStateCoalescer {
     // Promises this call has already joined: a flush removes itself from the
     // per-key set in its own `finally`, so re-awaiting a settled one must never
     // spin the loop.
-    const awaited = new Set<Promise<PutViewStateResult | null>>();
+    const awaited = new Set<Promise<FlushOutcome>>();
     while (this.pendingPatches.has(k) || (this.inFlightByKey.get(k)?.size ?? 0) > 0) {
       if (this.suspended) return suspended();
       if (this.pendingPatches.has(k)) {
-        const p = this.flush(projectId, viewId);
+        const p = this.startFlush(projectId, viewId);
         awaited.add(p);
-        const res = await p;
+        const { result: res, retained } = await p;
         // `suspend()` may have begun while this write was awaited.
         if (this.suspended) return suspended();
-        // A terminal schema refusal never retains its patch, so whatever is
-        // still pending belongs to a newer submit: draining it may apply and
-        // clear the refusal, and `terminalFailures` decides after the loop.
-        if (res && res.kind !== 'Applied' && !isTerminalRefusal(res) && this.pendingPatches.has(k)) {
+        // Only a flush that retained unsuperseded edits can block: a superseded
+        // flush (`retained === false`) leaves whatever is still pending to a
+        // newer submit, and `terminalFailures` decides after the loop.
+        if (retained && res && res.kind !== 'Applied' && this.pendingPatches.has(k)) {
           return Object.freeze({ ok: false as const, cause: settleCause(res) });
         }
         continue;
@@ -178,14 +190,14 @@ export class ViewStateCoalescer {
       const inFlight = [...(this.inFlightByKey.get(k) ?? [])].filter((p) => !awaited.has(p));
       if (inFlight.length === 0) break;
       for (const p of inFlight) awaited.add(p);
-      const results = await Promise.all(inFlight);
+      const outcomes = await Promise.all(inFlight);
       // `suspend()` may have begun while these writes were awaited.
       if (this.suspended) return suspended();
       let cause: string | null = null;
-      for (const res of results) {
-        // A terminal refusal is reported from `terminalFailures` after the loop,
-        // so only a retryable failure can block on its retained edits.
-        if (!res || res.kind === 'Applied' || isTerminalRefusal(res)) continue;
+      for (const { result: res, retained } of outcomes) {
+        // Only a retryable failure that retained edits can block; a terminal
+        // refusal is reported from `terminalFailures` after the loop.
+        if (!retained || !res || res.kind === 'Applied') continue;
         cause = settleCause(res);
       }
       // A failure only blocks once its retained edits are still queued: an
@@ -253,7 +265,7 @@ export class ViewStateCoalescer {
     if (!cur || snap.viewStateRevision >= cur.viewStateRevision) this.snapshots.set(k, snap);
   }
 
-  private async flushInner(projectId: string, viewId: ViewId): Promise<PutViewStateResult | null> {
+  private async flushInner(projectId: string, viewId: ViewId): Promise<FlushOutcome> {
     const k = this.key(projectId, viewId);
     const timer = this.timers.get(k);
     if (timer) {
@@ -262,9 +274,11 @@ export class ViewStateCoalescer {
     }
 
     const patch = this.pendingPatches.get(k);
-    if (!patch) return null;
+    if (!patch) return { result: null, retained: false };
     this.pendingPatches.delete(k);
     const flushGen = this.nextGen; // Any later submit outranks every field this flush sends.
+    /** The fields this flush's last write actually sent, for post-call bookkeeping. */
+    let sentPatch = patch;
 
     const currentSnapshot = this.snapshots.get(k);
     const baseRevision = currentSnapshot?.viewStateRevision ?? 0;
@@ -276,14 +290,17 @@ export class ViewStateCoalescer {
       res = await this.port.putViewState(projectId, viewId, baseRevision, patch);
 
       if (res.kind === 'StaleBase' && !this.suspended) {
-        // Reapply the pending patch once onto the latest snapshot.
+        // Reapply only the fields no newer submit superseded, once, onto the
+        // latest snapshot: replaying a superseded field would overwrite the
+        // newer value that superseded it.
         this.adoptSnapshot(k, res.snapshot);
-        res = await this.port.putViewState(
-          projectId,
-          viewId,
-          res.snapshot.viewStateRevision,
-          patch,
-        );
+        const rebasePatch = this.unsuperseded(k, patch, flushGen);
+        sentPatch = rebasePatch;
+        if (Object.keys(rebasePatch).length > 0) {
+          const rebaseRevision =
+            this.snapshots.get(k)?.viewStateRevision ?? res.snapshot.viewStateRevision;
+          res = await this.port.putViewState(projectId, viewId, rebaseRevision, rebasePatch);
+        }
       }
     } catch (err) {
       // A rejecting port (the contract permits it) must not silently discard
@@ -310,16 +327,16 @@ export class ViewStateCoalescer {
     // must not report success while the persisted bounds never landed.
     if (res.kind === 'Applied') {
       this.adoptSnapshot(k, res.snapshot);
-      this.recordAppliedFields(k, patch, flushGen);
+      this.recordAppliedFields(k, sentPatch, flushGen);
       this.retryCounts.delete(k);
-      return res;
+      return { result: res, retained: false };
     }
 
     // A terminal newer-schema refusal is never retried, but it must not vanish:
     // `flushAndSettle` reports it over the persisted bounds that never landed.
-    if (res.kind === 'Failed' && res.code === 'UNSUPPORTED_NEWER_SCHEMA') {
-      this.recordTerminalFailure(k, patch, flushGen, res.cause);
-      return res;
+    if (res.kind === 'Failed' && isTerminalRefusal(res)) {
+      this.recordTerminalFailure(k, sentPatch, flushGen, res.cause);
+      return { result: res, retained: false };
     }
 
     // Every other outcome (a transient failure or a second stale base) is retryable.
@@ -328,14 +345,14 @@ export class ViewStateCoalescer {
       // starts from the current revision rather than the first rebased one.
       if (res.kind === 'StaleBase') this.adoptSnapshot(k, res.snapshot);
       // Retain only fields no newer submit superseded, so overlapping older flushes cannot replay over a commit.
-      const retain = this.unsuperseded(k, patch, flushGen);
-      if (Object.keys(retain).length === 0) return res;
+      const retain = this.unsuperseded(k, sentPatch, flushGen);
+      if (Object.keys(retain).length === 0) return { result: res, retained: false };
       const newer = this.pendingPatches.get(k) ?? {};
       this.pendingPatches.set(k, Object.freeze({ ...retain, ...newer }));
       // While suspended, retain the edit; `resume()` re-arms it, `discardState()` drops it.
       if (this.suspended) {
         if ((this.retryCounts.get(k) ?? 0) < this.maxRetries) this.suspendedTimers.add(k);
-        return res;
+        return { result: res, retained: true };
       }
       // Retry automatically, but bound the attempts so a persistent failure
       // does not spin forever. Once the budget is spent the patch stays
@@ -353,9 +370,10 @@ export class ViewStateCoalescer {
         }, this.idleDelayMs);
         this.timers.set(k, retryTimer);
       }
+      return { result: res, retained: true };
     }
 
-    return res;
+    return { result: res, retained: false };
   }
 
   /** Restore quiesce: disarm timers and drain in-flight writes without dropping state, so a refused restore resumes. */
