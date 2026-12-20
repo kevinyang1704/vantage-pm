@@ -82,7 +82,7 @@ export interface ExportPreviewModalViewProps {
   readonly state: ExportPreviewDialogState;
   readonly dispatch: (action: ExportPreviewDialogAction) => void;
   readonly sentence: string;
-  /** Resolved scope; drives summary-view behaviour (callouts, PPTX disabling). */
+  /** Resolved scope; drives summary-view behaviour (callouts, hidden Word narrative options). */
   readonly scope?: ViewScope;
   readonly docxCounts?: DocxProjectionCounts;
   readonly busy?: boolean; // a confirmation is in flight
@@ -196,7 +196,9 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
     includeOpenQuestions: state.includeOpenQuestions,
   });
   const authored = docxCounts ? applyDocxOptionsToPreview(docxCounts) : null;
-  const pptxDisabled = summaryScope || busy; // no PowerPoint deck for rollup scopes
+  // FP-6752346b (Slice 3a): Forecast summaries export a PowerPoint deck; Overview's arrives in Slice 3b.
+  const pptxUnavailable = scope?.kind === 'Overview';
+  const pptxDisabled = pptxUnavailable || busy;
   return (
     <div className="pm-export-preview__backdrop" role="dialog" aria-modal="true" aria-labelledby="export-preview-title">
       <div ref={panelRef} className="pm-export-preview pm-phone-panel">
@@ -246,11 +248,11 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
               aria-checked={format === 'pptx'}
               aria-disabled={pptxDisabled}
               disabled={pptxDisabled}
-              title={summaryScope ? 'PowerPoint summaries are not available for this scope yet.' : undefined}
+              title={pptxUnavailable ? 'PowerPoint summaries are not available for this scope yet.' : undefined}
               data-testid="export-format-pptx"
               className={`pm-export-preview__format-btn ${format === 'pptx' ? 'pm-export-preview__format-btn--selected' : ''}`}
               onClick={() => {
-                if (!summaryScope) dispatch({ type: 'setFormat', format: 'pptx' });
+                if (!pptxDisabled) dispatch({ type: 'setFormat', format: 'pptx' });
               }}
             >
               PowerPoint (.pptx)

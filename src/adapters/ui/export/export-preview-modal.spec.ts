@@ -317,11 +317,12 @@ describe('ExportPreviewModalView Forecast summary scope', () => {
     expect(rule('.pm-export-preview__callout--warning')).toContain('var(--pm-warning)');
   });
 
-  it('disables PowerPoint, hides Word narrative options and keeps the Forecast sentence unadorned', () => {
+  it('enables PowerPoint for summary scopes, hides Word narrative options and keeps the Forecast sentence unadorned', () => {
     let state: ExportPreviewDialogState = createExportPreviewDialogState('docx');
     const dispatch = (action: ExportPreviewDialogAction) => {
       state = reduceExportPreviewDialogState(state, action);
     };
+    const confirmed: string[] = [];
     const render = () =>
       expand(
         createElement(ExportPreviewModalView, {
@@ -331,24 +332,32 @@ describe('ExportPreviewModalView Forecast summary scope', () => {
           scope: forecastScope(),
           docxCounts: counts,
           onClose: () => {},
-          onConfirm: () => {},
+          onConfirm: (format) => confirmed.push(format),
         }),
       );
 
+    // Word stays the default for ForecastSummary scopes.
     let tree = render();
     const pptx = findByTestId(tree, 'export-format-pptx');
-    expect(pptx?.props.disabled).toBe(true);
-    expect(pptx?.props['aria-disabled']).toBe(true);
-    expect(pptx?.props.title).toBe('PowerPoint summaries are not available for this scope yet.');
-    (pptx?.props.onClick as () => void)();
-    tree = render();
-    expect(state.format).toBe('docx');
+    expect(pptx?.props.disabled).toBeFalsy();
+    expect(pptx?.props['aria-disabled']).toBeFalsy();
+    expect(pptx?.props.title).toBeUndefined();
 
-    // Narrative Word options are hidden for summary scopes.
+    // Narrative Word options are hidden for summary scopes in both formats.
     expect(findByTestId(tree, 'export-docx-options')).toBeNull();
     expect(findByTestId(tree, 'export-option-include-briefs')).toBeNull();
     // The sentence keeps no brief/criteria/question suffix.
     expect(textOf(findByTestId(tree, 'export-preview-sentence'))).toBe(FORECAST_SENTENCE);
+
+    // Clicking PowerPoint switches the format and confirms with 'pptx'.
+    (pptx?.props.onClick as () => void)();
+    tree = render();
+    expect(state.format).toBe('pptx');
+    expect(findByTestId(tree, 'export-docx-options')).toBeNull();
+    expect(textOf(findByTestId(tree, 'export-preview-sentence'))).toBe(FORECAST_SENTENCE);
+    const confirm = findByTestId(tree, 'export-confirm');
+    (confirm?.props.onClick as () => void)();
+    expect(confirmed).toEqual(['pptx']);
   });
 
   it('isSummaryViewScope and resolvePreviewSentence recognise summary scopes', () => {

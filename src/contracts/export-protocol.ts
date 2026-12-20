@@ -26,6 +26,18 @@ export interface ExportGanttPptxRequest {
   readonly mimeType: string;
 }
 
+/** Summary deck request (FP-6752346b): renders a non-outline projection's callouts and tables as slides. */
+export interface ExportSummaryPptxRequest {
+  readonly type: 'ExportSummaryPptx';
+  readonly requestId: string; // UUIDv7
+  readonly format: 'pptx';
+  readonly projection: DocumentProjection;
+  readonly projectId: string;
+  readonly projectRevision: number;
+  readonly filename: string;
+  readonly mimeType: string;
+}
+
 /**
  * One row of the Feature 1-Pager executive metadata table (Story 16.4 AC1).
  * `value` is null when the field is absent for the exported feature.
@@ -49,7 +61,7 @@ export interface ExportDocxRequest {
   readonly mimeType: string;
 }
 
-export type ExportWorkerRequest = ExportGanttPptxRequest | ExportDocxRequest;
+export type ExportWorkerRequest = ExportGanttPptxRequest | ExportSummaryPptxRequest | ExportDocxRequest;
 
 export interface ExportGanttPptxResult {
   readonly type: 'ExportGanttPptxResult';
@@ -58,6 +70,15 @@ export interface ExportGanttPptxResult {
   readonly projectId: string;
   readonly projectRevision: number;
   readonly bytes: ArrayBuffer; // transferable, never streamed in chunks
+}
+
+export interface ExportSummaryPptxResult {
+  readonly type: 'ExportSummaryPptxResult';
+  readonly requestId: string;
+  readonly format: 'pptx';
+  readonly projectId: string;
+  readonly projectRevision: number;
+  readonly bytes: ArrayBuffer;
 }
 
 export interface ExportDocxResult {
@@ -78,4 +99,4 @@ export interface ExportWorkerFailed {
   readonly reason: string;
 }
 
-export type ExportWorkerResponse = ExportGanttPptxResult | ExportDocxResult | ExportWorkerFailed;
+export type ExportWorkerResponse = ExportGanttPptxResult | ExportSummaryPptxResult | ExportDocxResult | ExportWorkerFailed;

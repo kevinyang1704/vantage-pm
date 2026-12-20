@@ -15,17 +15,23 @@
  *   is terminated.
  * - Stale responses arriving after a newer request are discarded.
  * - Preserves synchronous fallback in environments without Worker (e.g., Vitest).
+ *
+ * FP-6752346b: one request is active at a time; a newer request rejects the displaced one
+ * (clearing its timer) without terminating the worker, replies are correlated by requestId, and
+ * a synchronous `postMessage` throw runs the same cleanup so the client stays reusable.
  */
 
 import { renderGanttPptx } from './gantt-pptx.renderer';
+import { renderSummaryPptx } from './summary-pptx.renderer';
 import { renderDocx } from './document-docx.renderer';
 import { buildGanttPptxSlidePlans } from '../../application/gantt/gantt-pptx.projection';
 import type { ExportWorkerRequest, ExportWorkerResponse } from '../../contracts/export-protocol';
 
-export type ExportResultCallback = (res: Extract<ExportWorkerResponse, { type: 'ExportGanttPptxResult' | 'ExportDocxResult' }>) => void;
+export type ExportResultCallback = (res: Extract<ExportWorkerResponse, { type: 'ExportGanttPptxResult' | 'ExportSummaryPptxResult' | 'ExportDocxResult' }>) => void;
 export type ExportFailureCallback = (res: Extract<ExportWorkerResponse, { type: 'ExportWorkerFailed' }>) => void;
 
 export const DEFAULT_EXPORT_TIMEOUT_MS = 10_000;
+export const EXPORT_REQUEST_SUPERSEDED_MESSAGE = 'Export request superseded by a newer request.';
 
 /** Key used by the latest-request-wins filter. Exported for unit testing. */
 export function exportRequestKey(projectId: string, projectRevision: number, kind: string): string {
@@ -48,12 +54,18 @@ export interface ExportWorkerClientOptions {
   readonly workerFactory?: () => Worker;
 }
 
+/** Bookkeeping for the single in-flight request; `settleSuperseded` rejects it without killing the worker. */
+interface ActiveRequest {
+  timer: ReturnType<typeof setTimeout> | null;
+  readonly settleSuperseded: () => void;
+}
+
 export class ExportWorkerClient {
   #worker: Worker | null = null;
   #latestRequestKey: string | null = null;
   #timeoutMs: number;
   #workerFactory: (() => Worker) | null = null;
-  #activeTimer: ReturnType<typeof setTimeout> | null = null;
+  #activeRequest: ActiveRequest | null = null;
   #fallbackCallback: ((msg: ExportWorkerResponse) => void) | null = null;
 
   constructor(options?: ExportWorkerClientOptions) {
@@ -62,6 +74,12 @@ export class ExportWorkerClient {
       this.#workerFactory = options.workerFactory;
     }
     this.#ensureWorker();
+  }
+
+  #clearTimer(req: ActiveRequest | null): void {
+    if (req === null || req.timer === null) return;
+    clearTimeout(req.timer);
+    req.timer = null;
   }
 
   #ensureWorker(): Worker | null {
@@ -103,21 +121,35 @@ export class ExportWorkerClient {
    * requestId. Stale results (older key) are discarded via isExportResultCurrent.
    */
   request(req: ExportWorkerRequest, timeoutOverrideMs?: number): Promise<ExportWorkerResponse> {
+    // Supersede the in-flight request: clear its timer, reject it, and keep the worker alive.
+    const previous = this.#activeRequest;
+    if (previous !== null) {
+      this.#activeRequest = null;
+      this.#clearTimer(previous);
+      previous.settleSuperseded();
+    }
+
     const key = exportRequestKey(req.projectId, req.projectRevision, req.format);
     this.#latestRequestKey = key;
     const timeoutMs = timeoutOverrideMs ?? this.#timeoutMs;
 
     return new Promise<ExportWorkerResponse>((resolve, reject) => {
       let settled = false;
-      const cleanup = () => {
-        if (this.#activeTimer !== null) {
-          clearTimeout(this.#activeTimer);
-          this.#activeTimer = null;
-        }
+      const entry: ActiveRequest = {
+        timer: null,
+        settleSuperseded: () => { if (!settled) { settled = true; reject(new Error(EXPORT_REQUEST_SUPERSEDED_MESSAGE)); } },
+      };
+      // Only the still-active request may clear shared state.
+      const isActive = (): boolean => this.#activeRequest === entry;
+      const cleanup = (): void => {
+        this.#clearTimer(entry);
+        if (isActive()) this.#activeRequest = null;
       };
 
       const handleSuccess = (msg: ExportWorkerResponse) => {
         if (settled) return;
+        // Correlate by requestId first: a late reply for a superseded request never settles this one.
+        if (msg.requestId !== req.requestId) return;
         if (msg.type === 'ExportWorkerFailed') {
           settled = true;
           cleanup();
@@ -132,13 +164,16 @@ export class ExportWorkerClient {
 
       const handleFailure = (err: Error) => {
         if (settled) return;
+        // A superseded request's timer must never terminate a newer request's worker.
+        if (!isActive()) { settled = true; reject(err); return; }
         settled = true;
         cleanup();
         this.terminate();
         reject(err);
       };
 
-      this.#activeTimer = setTimeout(() => {
+      this.#activeRequest = entry;
+      entry.timer = setTimeout(() => {
         handleFailure(new Error(`Export generation timed out after ${timeoutMs}ms.`));
       }, timeoutMs);
 
@@ -151,7 +186,12 @@ export class ExportWorkerClient {
         worker.onmessageerror = () => {
           handleFailure(new Error('Export worker failed to deserialize message payload.'));
         };
-        worker.postMessage(req);
+        try {
+          worker.postMessage(req);
+        } catch (err) {
+          // Synchronous dispatch failure: clear the timer and release the worker.
+          handleFailure(err instanceof Error ? err : new Error(String(err)));
+        }
       } else {
         // Synchronous fallback path (Vitest / no-Worker env)
         void (async () => {
@@ -167,6 +207,11 @@ export class ExportWorkerClient {
                 projectRevision: req.projectRevision,
                 bytes,
               };
+              handleSuccess(resp);
+            } else if (req.type === 'ExportSummaryPptx') {
+              const bytes = await renderSummaryPptx(req.projection);
+              const resp: ExportWorkerResponse = { type: 'ExportSummaryPptxResult', requestId: req.requestId, format: 'pptx',
+                projectId: req.projectId, projectRevision: req.projectRevision, bytes };
               handleSuccess(resp);
             } else {
               const bytes = await renderDocx(req.projection, {
@@ -193,10 +238,8 @@ export class ExportWorkerClient {
   }
 
   terminate(): void {
-    if (this.#activeTimer !== null) {
-      clearTimeout(this.#activeTimer);
-      this.#activeTimer = null;
-    }
+    this.#clearTimer(this.#activeRequest);
+    this.#activeRequest = null;
     this.#worker?.terminate();
     this.#worker = null;
   }

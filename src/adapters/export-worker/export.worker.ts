@@ -13,6 +13,7 @@
  */
 
 import { renderGanttPptx } from './gantt-pptx.renderer';
+import { renderSummaryPptx } from './summary-pptx.renderer';
 import { renderDocx } from './document-docx.renderer';
 import { buildGanttPptxSlidePlans } from '../../application/gantt/gantt-pptx.projection';
 import type {
@@ -41,6 +42,17 @@ export function createExportWorkerMessageHandler(
         };
         // Kept inside the try: a postMessage throw (clone/allocation failure)
         // must still surface as an ExportWorkerFailed for the same request.
+        postMessage(resp);
+      } else if (msg.type === 'ExportSummaryPptx') {
+        const bytes = await renderSummaryPptx(msg.projection);
+        const resp: ExportWorkerResponse = {
+          type: 'ExportSummaryPptxResult',
+          requestId: msg.requestId,
+          format: 'pptx',
+          projectId: msg.projectId,
+          projectRevision: msg.projectRevision,
+          bytes,
+        };
         postMessage(resp);
       } else if (msg.type === 'ExportDocx') {
         const bytes = await renderDocx(msg.projection, {

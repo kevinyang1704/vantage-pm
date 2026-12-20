@@ -6,6 +6,7 @@ import {
   DEFAULT_EXPORT_TIMEOUT_MS,
 } from './export-worker.client';
 import type { ExportWorkerRequest } from '../../contracts/export-protocol';
+import { EXPORT_REQUEST_SUPERSEDED_MESSAGE as SUPERSEDED } from './export-worker.client';
 
 class FakeWorker {
   onmessage: ((e: MessageEvent) => void) | null = null;
@@ -341,3 +342,271 @@ describe('export-worker client (Story 8.3/8.4/8.5 & Epic 12 Story 12.2)', () => 
   });
 });
 
+/* ── ExportSummaryPptx + request correlation (FP-6752346b) ────────────────── */
+
+const SUMMARY_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+function summaryProjection() {
+  return {
+    projectId: 'p1',
+    projectRevision: 1,
+    projectName: 'Sample',
+    generatedAt: '2026-08-24T00:00:00Z',
+    locale: 'en-US',
+    sections: [],
+    exclusions: {
+      totalProjectNodes: 0,
+      includedNodeCount: 0,
+      undatedCount: 0,
+      collapsedCount: 0,
+      outOfWindowCount: 0,
+    },
+    style: {
+      headingFontFamily: 'Calibri',
+      bodyFontFamily: 'Calibri',
+      baseFontSizePt: 11,
+      headingLevelFontSizesPt: { 1: 20, 2: 16, 3: 14, 4: 12, 5: 11, 6: 11 },
+    },
+    summaryTables: [
+      { title: 'Delivery Status', columns: ['Status', 'Count'], rows: [['Delivered', '2']] },
+    ],
+  };
+}
+
+function summaryRequest(requestId: string, projectRevision = 1): ExportWorkerRequest {
+  return {
+    type: 'ExportSummaryPptx',
+    requestId,
+    format: 'pptx',
+    projection: summaryProjection(),
+    projectId: 'p1',
+    projectRevision,
+    filename: 'sample-summary.pptx',
+    mimeType: SUMMARY_MIME,
+  };
+}
+
+function ganttRequest(requestId: string, projectRevision = 1): ExportWorkerRequest {
+  return {
+    type: 'ExportGanttPptx',
+    requestId,
+    format: 'pptx',
+    projectId: 'p1',
+    projectRevision,
+    filename: 'sample-gantt.pptx',
+    mimeType: SUMMARY_MIME,
+    planInput: {
+      scope: {
+        kind: 'GanttVisible',
+        projectId: 'p1',
+        projectRevision,
+        orderedNodeIds: [],
+        excluded: [],
+        window: {
+          dateWindowStart: '2026-01-01',
+          dateWindowEnd: '2026-01-31',
+          granularity: 'month',
+        },
+        collapsedNodeIds: [],
+        undatedNodeIds: [],
+      } as never,
+      phases: [],
+      nodes: [],
+      unlockEdges: [],
+      projectName: 'Sample',
+      generatedAt: '2026-08-24T00:00:00Z',
+    },
+  };
+}
+
+function summaryResultBytes(): ArrayBuffer {
+  return new ArrayBuffer(8);
+}
+
+describe('export-worker client — ExportSummaryPptx (FP-6752346b)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('routes ExportSummaryPptx through a Worker and resolves its result', async () => {
+    let worker: FakeWorker | null = null;
+    const client = new ExportWorkerClient({
+      workerFactory: () => {
+        worker = new FakeWorker();
+        return worker as unknown as Worker;
+      },
+    });
+
+    const promise = client.request(summaryRequest('sum-1'));
+    expect(worker!.postedMessages).toHaveLength(1);
+    expect(worker!.postedMessages[0].type).toBe('ExportSummaryPptx');
+
+    worker!.onmessage?.({
+      data: {
+        type: 'ExportSummaryPptxResult',
+        requestId: 'sum-1',
+        format: 'pptx',
+        projectId: 'p1',
+        projectRevision: 1,
+        bytes: summaryResultBytes(),
+      },
+    } as MessageEvent);
+
+    const result = await promise;
+    expect(result.type).toBe('ExportSummaryPptxResult');
+    expect(worker!.terminated).toBe(false);
+  });
+
+  it('renders a valid pptx on the synchronous no-Worker fallback path', async () => {
+    // pptxgenjs/JSZip scheduling needs real timers, and this path never posts to
+    // a worker, so the timeout bookkeeping is not under test here.
+    vi.useRealTimers();
+    const client = new ExportWorkerClient();
+    const result = await client.request(summaryRequest('sum-fallback'));
+    if (result.type !== 'ExportSummaryPptxResult') {
+      throw new Error(`expected ExportSummaryPptxResult, received ${result.type}`);
+    }
+    const { validatePptx } = await import('../../../tests/support/oracles/office-package.oracle');
+    expect((await validatePptx(result.bytes)).valid).toBe(true);
+  });
+
+  it('supersedes a Gantt request and ignores its late failure and deadline', async () => {
+    let worker: FakeWorker | null = null;
+    const client = new ExportWorkerClient({
+      timeoutMs: 1000,
+      workerFactory: () => {
+        worker = new FakeWorker();
+        return worker as unknown as Worker;
+      },
+    });
+
+    // The superseded request carries its own (shorter) deadline so advancing past
+    // it is unambiguous: the surviving request is still inside its budget.
+    const gantt = client.request(ganttRequest('gantt-1'), 400);
+    const summary = client.request(summaryRequest('sum-2'));
+    await expect(gantt).rejects.toThrow(SUPERSEDED);
+
+    // A late failure belonging to the superseded request is discarded.
+    worker!.onmessage?.({
+      data: {
+        type: 'ExportWorkerFailed',
+        requestId: 'gantt-1',
+        format: 'pptx',
+        projectId: 'p1',
+        projectRevision: 1,
+        reason: 'stale failure',
+      },
+    } as MessageEvent);
+    expect(worker!.terminated).toBe(false);
+
+    // Advancing past the superseded request's deadline must not kill the worker.
+    vi.advanceTimersByTime(600);
+    expect(worker!.terminated).toBe(false);
+
+    worker!.onmessage?.({
+      data: {
+        type: 'ExportSummaryPptxResult',
+        requestId: 'sum-2',
+        format: 'pptx',
+        projectId: 'p1',
+        projectRevision: 1,
+        bytes: summaryResultBytes(),
+      },
+    } as MessageEvent);
+
+    const result = await summary;
+    expect(result.type).toBe('ExportSummaryPptxResult');
+    if (result.type !== 'ExportSummaryPptxResult') return;
+    expect(result.requestId).toBe('sum-2');
+  });
+
+  it('resolves two overlapping summary requests by requestId despite out-of-order replies', async () => {
+    let worker: FakeWorker | null = null;
+    const client = new ExportWorkerClient({
+      workerFactory: () => {
+        worker = new FakeWorker();
+        return worker as unknown as Worker;
+      },
+    });
+
+    const first = client.request(summaryRequest('sum-a', 5));
+    const second = client.request(summaryRequest('sum-b', 5));
+    await expect(first).rejects.toThrow(SUPERSEDED);
+
+    // Stale reply first (same project/revision/format, different requestId).
+    worker!.onmessage?.({
+      data: {
+        type: 'ExportSummaryPptxResult',
+        requestId: 'sum-a',
+        format: 'pptx',
+        projectId: 'p1',
+        projectRevision: 5,
+        bytes: new ArrayBuffer(4),
+      },
+    } as MessageEvent);
+
+    worker!.onmessage?.({
+      data: {
+        type: 'ExportSummaryPptxResult',
+        requestId: 'sum-b',
+        format: 'pptx',
+        projectId: 'p1',
+        projectRevision: 5,
+        bytes: summaryResultBytes(),
+      },
+    } as MessageEvent);
+
+    const result = await second;
+    if (result.type !== 'ExportSummaryPptxResult') throw new Error('expected summary result');
+    expect(result.requestId).toBe('sum-b');
+  });
+
+  it('cleans up after a synchronous postMessage throw and stays reusable', async () => {
+    const workers: FakeWorker[] = [];
+    let failNext = true;
+    const client = new ExportWorkerClient({
+      timeoutMs: 1000,
+      workerFactory: () => {
+        const fw = new FakeWorker();
+        const originalPost = fw.postMessage.bind(fw);
+        fw.postMessage = (msg: any) => {
+          if (failNext) {
+            failNext = false;
+            throw new Error('payload is not cloneable');
+          }
+          originalPost(msg);
+        };
+        workers.push(fw);
+        return fw as unknown as Worker;
+      },
+    });
+
+    const failing = client.request(summaryRequest('sum-throw', 1), 400);
+    await expect(failing).rejects.toThrow('payload is not cloneable');
+    expect(workers[0].terminated).toBe(true);
+
+    // The client spawns a fresh worker and is unaffected by the old deadline.
+    const second = client.request(summaryRequest('sum-ok', 2));
+    expect(workers).toHaveLength(2);
+    vi.advanceTimersByTime(600);
+    expect(workers[1].terminated).toBe(false);
+
+    workers[1].onmessage?.({
+      data: {
+        type: 'ExportSummaryPptxResult',
+        requestId: 'sum-ok',
+        format: 'pptx',
+        projectId: 'p1',
+        projectRevision: 2,
+        bytes: summaryResultBytes(),
+      },
+    } as MessageEvent);
+
+    const result = await second;
+    expect(result.type).toBe('ExportSummaryPptxResult');
+  });
+});

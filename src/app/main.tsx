@@ -230,6 +230,7 @@ import type { ExportFormat } from '../contracts/export-protocol';
 import { ExportPreviewModal, defaultExportFormatForScope } from '../adapters/ui/export/export-preview-modal';
 import { exportGanttPptx } from '../application/export/export-gantt-pptx.use-case';
 import { exportDocumentDocx, exportFeatureOnePagerDocx } from '../application/export/export-document-docx.use-case';
+import { exportSummaryPptx } from '../application/export/export-summary-pptx.use-case';
 import {
   resolveForecastViewExport,
   summarizeDocxExportCounts,
@@ -4067,7 +4068,36 @@ function PMAppRoot() {
 
     if (format === 'pptx') {
       if (preview.scope.kind === 'ForecastSummary') {
-        setStatusMessage('Export blocked: PowerPoint summaries are not available for Forecast exports.');
+        // FP-6752346b (Slice 3a): summary scopes export their callouts and
+        // summary tables as a PowerPoint deck.
+        const summaryGen = await exportSummaryPptx({
+          scope: preview.scope,
+          phases: model.phases ?? [],
+          nodes: latestNodes,
+          projectName,
+          projectId,
+          projectRevision,
+          generatedAt,
+          locale: 'en-US',
+        });
+        if (!summaryGen.ok) {
+          setStatusMessage(`Export failed: ${summaryGen.error}`);
+          setExportPreview(null);
+          return;
+        }
+        const summaryPkg: GeneratedPackage = {
+          bytes: new Uint8Array(summaryGen.value.bytes),
+          filename: summaryGen.value.filename,
+          mimeType: EXPORT_MIME_TYPES.pptx,
+          sourceProjectRevision: projectRevision,
+        };
+        const summaryResult = await publishExport(summaryPkg);
+        if (summaryResult.ok) {
+          setStatusMessage(`Exported ${summaryResult.filename}.`);
+        } else {
+          const fb = formatExportFailure(summaryResult.failure);
+          setStatusMessage(`${fb.cause} ${fb.resultingState}`);
+        }
         setExportPreview(null);
         return;
       }
