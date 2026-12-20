@@ -40,3 +40,24 @@ export function applyThemePreference(root: Pick<HTMLElement, 'setAttribute' | 'r
   if (preference === 'system') root.removeAttribute('data-theme');
   else root.setAttribute('data-theme', preference);
 }
+
+/**
+ * Fired after a theme choice has been applied, carrying the preference that
+ * actually won. Surfaces that display the choice listen for this instead of
+ * re-reading storage, which may be unavailable or stale.
+ */
+export const THEME_PREFERENCE_CHANGE_EVENT = 'vantage:theme-preference-change';
+
+/** Flip to the opposite explicit theme; 'system' flips away from what the OS currently shows. */
+export function nextExplicitTheme(current: ThemePreference, systemPrefersDark: boolean): 'light' | 'dark' {
+  if (current === 'dark') return 'light';
+  if (current === 'light') return 'dark';
+  return systemPrefersDark ? 'light' : 'dark';
+}
+
+/** The preference carried by a THEME_PREFERENCE_CHANGE_EVENT, or null if the event has no valid detail. */
+export function readThemePreferenceChangeDetail(event: Event): ThemePreference | null {
+  if (!(event instanceof CustomEvent)) return null;
+  const detail: unknown = event.detail;
+  return detail === 'light' || detail === 'dark' || detail === 'system' ? detail : null;
+}

@@ -32,6 +32,15 @@ import './node-inspector-drawer.css';
 
 export type InspectorTab = 'brief' | 'questions' | 'acceptance' | 'unlocks';
 
+/**
+ * A tab or close request issued from the Command Palette. It travels through
+ * the same unsaved-draft guard as a click, so the drawer — not the palette —
+ * decides whether the request may be honoured.
+ */
+export type InspectorPaletteRequest = Readonly<
+  { id: number; kind: 'select-tab'; tab: InspectorTab } | { id: number; kind: 'close' }
+>;
+
 export interface InspectorQuestionDraft {
   readonly questionText: string;
   readonly decisionText: string;
@@ -68,6 +77,18 @@ export interface NodeInspectorDrawerProps {
    * item in a shared project; absent for local projects.
    */
   readonly changedBy?: string | null;
+  /**
+   * Palette-issued tab/close request; honoured through the same unsaved-draft
+   * guard as a click. Each request carries a fresh id so a re-render can never
+   * replay it.
+   */
+  readonly paletteRequest?: InspectorPaletteRequest | null;
+  /**
+   * Called once a `paletteRequest` has been acted on, so the owner can clear
+   * it. The drawer unmounts on the workspace overview, so a request left in the
+   * parent would otherwise run again against the next mount.
+   */
+  readonly onPaletteRequestHandled?: () => void;
 }
 
 /** Short visible tab labels; each tab's accessible name keeps the full title. */
@@ -167,6 +188,8 @@ export function NodeInspectorDrawer({
   width = INSPECTOR_DEFAULT_WIDTH,
   onWidthChange,
   changedBy,
+  paletteRequest,
+  onPaletteRequestHandled,
 }: NodeInspectorDrawerProps): React.ReactElement | null {
   const [draftQuestion, setDraftQuestion] = React.useState('');
   const [draftCriterion, setDraftCriterion] = React.useState('');
@@ -191,6 +214,8 @@ export function NodeInspectorDrawer({
   const panelRef = useRef<HTMLDivElement>(null);
   // The control that opened the drawer; focus returns here when it closes.
   const triggerFocusRef = useRef<HTMLElement | null>(null);
+  // The last palette request id we acted on, so a re-render never replays it.
+  const handledPaletteRequestIdRef = useRef<number | null>(null);
   // Below the phone breakpoint the drawer covers the app, so it becomes a
   // modal surface (Tab contained). Above it the rail is docked and the rest of
   // the app stays reachable, so Tab is left alone.
@@ -315,6 +340,33 @@ export function NodeInspectorDrawer({
     }
     onTabChange(tab);
   };
+
+  // Palette requests go through the click paths, so a dirty Brief still raises
+  // the unsaved banner instead of silently dropping the draft. The handlers are
+  // rebuilt every render; going through a ref keeps this effect from calling a
+  // stale closure with an out-of-date `isDirty`.
+  const latestHandlersRef = useRef({
+    selectTab: handleSelectTab,
+    requestClose: handleRequestClose,
+    onPaletteRequestHandled,
+  });
+  latestHandlersRef.current = {
+    selectTab: handleSelectTab,
+    requestClose: handleRequestClose,
+    onPaletteRequestHandled,
+  };
+
+  useEffect(() => {
+    if (!paletteRequest || !isOpen) return;
+    if (handledPaletteRequestIdRef.current === paletteRequest.id) return;
+    handledPaletteRequestIdRef.current = paletteRequest.id;
+    const handlers = latestHandlersRef.current;
+    if (paletteRequest.kind === 'select-tab') handlers.selectTab(paletteRequest.tab);
+    else handlers.requestClose();
+    // The request has been handed to the click path, so the owner clears it:
+    // no later mount — the drawer unmounts on the Overview — can replay it.
+    handlers.onPaletteRequestHandled?.();
+  }, [paletteRequest, isOpen]);
 
   // Esc closes the drawer (or prompts if dirty), ⌘S/Ctrl+S saves draft.
   useEffect(() => {

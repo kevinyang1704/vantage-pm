@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   THEME_PREFERENCE_KEY,
+  THEME_PREFERENCE_CHANGE_EVENT,
+  nextExplicitTheme,
   parseThemePreference,
   readThemePreference,
+  readThemePreferenceChangeDetail,
   writeThemePreference,
   applyThemePreference,
 } from './theme-preference';
@@ -57,5 +60,33 @@ describe('theme preference', () => {
     expect(root.attrs.get('data-theme')).toBe('light');
     applyThemePreference(root, 'system');
     expect(root.attrs.has('data-theme')).toBe(false);
+  });
+});
+
+describe('nextExplicitTheme', () => {
+  it('flips between the two explicit themes', () => {
+    expect(nextExplicitTheme('dark', false)).toBe('light');
+    expect(nextExplicitTheme('light', true)).toBe('dark');
+  });
+
+  it('flips away from what the OS currently shows when following the system', () => {
+    expect(nextExplicitTheme('system', true)).toBe('light');
+    expect(nextExplicitTheme('system', false)).toBe('dark');
+  });
+});
+
+describe('readThemePreferenceChangeDetail', () => {
+  it('reads the preference carried by the theme-change event', () => {
+    const event = new CustomEvent(THEME_PREFERENCE_CHANGE_EVENT, { detail: 'dark' });
+    expect(readThemePreferenceChangeDetail(event)).toBe('dark');
+  });
+
+  it('ignores a plain event with no detail', () => {
+    expect(readThemePreferenceChangeDetail(new Event(THEME_PREFERENCE_CHANGE_EVENT))).toBeNull();
+  });
+
+  it('ignores a detail that is not a theme preference', () => {
+    const event = new CustomEvent(THEME_PREFERENCE_CHANGE_EVENT, { detail: 'bogus' });
+    expect(readThemePreferenceChangeDetail(event)).toBeNull();
   });
 });

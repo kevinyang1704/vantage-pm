@@ -164,6 +164,14 @@ import { UndoEngine } from '../application/undo/undo-engine';
 import { NodeTitleIndex } from '../application/search/node-title-index';
 import { createDefaultActionContext } from '../application/actions/action-context';
 import type { ActionDeclaration } from '../application/actions/action';
+import { createNavigationActions } from '../application/actions/navigation-actions';
+import {
+  THEME_PREFERENCE_CHANGE_EVENT,
+  applyThemePreference,
+  nextExplicitTheme,
+  parseThemePreference,
+  writeThemePreference,
+} from '../adapters/ui/theme/theme-preference';
 import { AnalysisWorkerClient } from '../adapters/platform/analysis-worker.client';
 import type {
   CoherenceFinding,
@@ -237,6 +245,7 @@ import { remapPortableSnapshot } from '../application/portable-file/import-proje
 import { riskCountPhrase } from '../adapters/ui/vocabulary';
 import {
   NodeInspectorDrawer,
+  type InspectorPaletteRequest,
   type InspectorTab,
 } from '../adapters/ui/inspector/node-inspector-drawer';
 import { INSPECTOR_DEFAULT_WIDTH } from '../adapters/ui/inspector/inspector-width';
@@ -574,6 +583,15 @@ function PMAppRoot() {
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('brief');
   const [inspectorWidth, setInspectorWidth] = useState<number>(INSPECTOR_DEFAULT_WIDTH);
+  // A Command Palette tab/close request for an already-open drawer. The drawer
+  // honours it through its own unsaved-draft guard, so the palette cannot drop
+  // a dirty Brief; each request carries a fresh id so it is never replayed.
+  const [inspectorPaletteRequest, setInspectorPaletteRequest] = useState<InspectorPaletteRequest | null>(null);
+  const inspectorRequestSeqRef = useRef(0);
+  // Read by the palette actions, which are memoised and would otherwise close
+  // over a stale open state.
+  const isInspectorOpenRef = useRef(false);
+  isInspectorOpenRef.current = isInspectorOpen;
   const [ganttHierarchyWidth, setGanttHierarchyWidth] = useState<number>(GANTT_HIERARCHY_DEFAULT_WIDTH);
   const [forecastBacklogWidth, setForecastBacklogWidth] = useState<number>(FORECAST_BACKLOG_DEFAULT_WIDTH);
 
@@ -4217,6 +4235,10 @@ function PMAppRoot() {
     }
   }, [selectedProjectId, projects, backupState.kind]);
 
+  // `handleCreateProject` is declared below this memo, so the palette action
+  // reaches it through a ref that the first render fills in.
+  const createProjectRef = useRef<() => void>(() => undefined);
+
   // Action declarations for Command Palette
   const actionDeclarations: readonly ActionDeclaration[] = useMemo(() => {
     return Object.freeze([
@@ -4453,7 +4475,7 @@ function PMAppRoot() {
       {
         id: 'project.backup',
         label: 'Export Project',
-        keywords: ['export', 'backup', 'back up', 'portable', 'save copy', 'migrate'],
+        keywords: ['export', 'backup', 'back up', 'portable', 'save copy', 'migrate', 'pmapp', '.pmapp.json', 'json', 'portable file'],
         requirement: ['E13-FR2', 'E13-FR3'],
         scope: 'project',
         binding: null,
@@ -4515,13 +4537,57 @@ function PMAppRoot() {
           handleSelectViewRef.current('forecast');
         },
       },
+      // Views, theme, project creation, sharing and the Inspector tabs (FR-11).
+      ...createNavigationActions({
+        isSharingAvailable: () => COLLABORATION_BUILD && collabOrigin !== null,
+        openOverview: () => {
+          viewSwitchRequestIdRef.current += 1;
+          setViewMode('workspace');
+        },
+        selectView: (view) => handleSelectViewRef.current(view),
+        toggleTheme: () => {
+          // The current theme comes from what is applied, not from storage: a
+          // throwing or stale store must not stop the toggle alternating.
+          const root = document.documentElement;
+          const next = nextExplicitTheme(
+            parseThemePreference(root.getAttribute('data-theme')),
+            window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+          );
+          writeThemePreference(() => window.localStorage, next);
+          applyThemePreference(root, next);
+          window.dispatchEvent(new CustomEvent(THEME_PREFERENCE_CHANGE_EVENT, { detail: next }));
+        },
+        createProject: () => createProjectRef.current(),
+        openShareDialog: () => handleShareProject(),
+        openInspectorTab: (tab) => {
+          if (!isInspectorOpenRef.current) {
+            // A request still pending from an earlier mount must never reach the
+            // drawer this opens: clear it in the same batch as the open.
+            setInspectorPaletteRequest(null);
+            setInspectorTab(tab);
+            setIsInspectorOpen(true);
+            return;
+          }
+          inspectorRequestSeqRef.current += 1;
+          setInspectorPaletteRequest({ id: inspectorRequestSeqRef.current, kind: 'select-tab', tab });
+        },
+        toggleInspector: () => {
+          if (!isInspectorOpenRef.current) {
+            setInspectorPaletteRequest(null);
+            setIsInspectorOpen(true);
+            return;
+          }
+          inspectorRequestSeqRef.current += 1;
+          setInspectorPaletteRequest({ id: inspectorRequestSeqRef.current, kind: 'close' });
+        },
+      }),
     ]);
-  }, [zoomRootId, handleDuplicateSubtree, handleDeleteSubtree, handleUndo, handleRedo, handleViewStateChange, focusedThemeId, setVisualFocusedThemeId, setFocusedNodeId, setActiveViewId, handleExportPreview, handleCreateChild, handleBackUpProject, selectedProjectId]);
+  }, [zoomRootId, handleDuplicateSubtree, handleDeleteSubtree, handleUndo, handleRedo, handleViewStateChange, focusedThemeId, setVisualFocusedThemeId, setFocusedNodeId, setActiveViewId, handleExportPreview, handleCreateChild, handleBackUpProject, selectedProjectId, handleShareProject, collabOrigin]);
 
   // Epic 15 (E15-FR6): extracted so SideNav's "New project" reuses the exact
   // FR-1 inline-name-focus behaviour WorkspaceOverview's own button already
   // has, instead of a second implementation.
-  const handleCreateProject = useCallback(async () => {
+  const handleCreateProject = useCallback(async (options?: { readonly enterWorkspace?: boolean }) => {
     if (restoreMutationGateRef.current) return;
     if (!orchestratorRef.current) return;
     setStatusMessage(null);
@@ -4533,6 +4599,10 @@ function PMAppRoot() {
         name: 'New Project',
       }),
     );
+    // Whether the command committed. Anything that fails after this point is a
+    // read-model refresh failure, not a creation failure, and must not be
+    // reported as one.
+    let created = false;
     try {
       const outcome = await orchestratorRef.current.dispatchCommand(cmd);
       if (outcome.type === 'DependencyRejected') {
@@ -4544,16 +4614,47 @@ function PMAppRoot() {
         setStatusMessage(`${feedback.cause} ${feedback.resultingState}`);
         return;
       }
+      created = true;
 
       const projs = await queryProjects();
+      if (options?.enterWorkspace) {
+        // Refresh the read model before switching: when the overview read
+        // fails the user keeps the view they were in, instead of landing on a
+        // blanked overview with no rename control. The project list is still
+        // reconciled so the `projects` effect can retry the overview in the
+        // background without touching `viewMode` or `selectedProjectId`.
+        try {
+          await refreshWorkspaceOverview();
+        } catch (err) {
+          setProjects(projs);
+          throw err;
+        }
+        // One synchronous React batch, so the previous project's view is never
+        // shown under the new one; bumping the request id supersedes any view
+        // navigation already in flight.
+        setProjects(projs);
+        viewSwitchRequestIdRef.current += 1;
+        setViewMode('workspace');
+        setSelectedProjectId(newProjId);
+        setPendingRenameProjectId(newProjId);
+        return;
+      }
       setProjects(projs);
       setSelectedProjectId(newProjId);
       await refreshWorkspaceOverview();
       setPendingRenameProjectId(newProjId);
     } catch {
-      setStatusMessage('The project could not be created. Your existing projects are unchanged.');
+      setStatusMessage(
+        created && options?.enterWorkspace
+          ? 'The project was created, but the workspace could not be refreshed. Open Workspace Overview or reload to view and rename it.'
+          : 'The project could not be created. Your existing projects are unchanged.',
+      );
     }
-  }, []);
+  }, [refreshWorkspaceOverview]);
+
+  // The palette's New Project runs from an open project, so it lands on the
+  // workspace overview where the inline rename control lives.
+  createProjectRef.current = () => void handleCreateProject({ enterWorkspace: true });
 
   // ── Epic 17: workspace registry handlers ──────────────────────────────
 
@@ -5355,6 +5456,8 @@ function PMAppRoot() {
           createElement(NodeInspectorDrawer, {
             isOpen: isInspectorOpen,
             activeTab: inspectorTab,
+            paletteRequest: inspectorPaletteRequest,
+            onPaletteRequestHandled: () => setInspectorPaletteRequest(null),
             width: inspectorWidth,
             onWidthChange: setInspectorWidth,
             node: focusedNodeId

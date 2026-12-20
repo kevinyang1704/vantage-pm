@@ -3,11 +3,13 @@
  * buttons so it works with the keyboard and announces the current choice.
  * The choice is a browser-only UI preference (see theme-preference.ts).
  */
-import { useCallback, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
 import {
   THEME_PREFERENCES,
+  THEME_PREFERENCE_CHANGE_EVENT,
   applyThemePreference,
-  readThemePreference,
+  parseThemePreference,
+  readThemePreferenceChangeDetail,
   writeThemePreference,
   type ThemePreference,
 } from '../theme/theme-preference';
@@ -22,7 +24,24 @@ const LABELS: Readonly<Record<ThemePreference, string>> = Object.freeze({
 const storage = () => window.localStorage;
 
 export function ThemeSwitch(): React.ReactElement {
-  const [preference, setPreference] = useState<ThemePreference>(() => readThemePreference(storage));
+  // On mount the radio follows the theme actually applied to the root element,
+  // not storage: storage can throw or hold a stale value, and on a phone this
+  // component mounts late — when the navigation drawer opens — after a palette
+  // toggle has already changed the root attribute.
+  const [preference, setPreference] = useState<ThemePreference>(() =>
+    parseThemePreference(document.documentElement.getAttribute('data-theme')),
+  );
+
+  // After mount the radio follows the change event, which carries the choice
+  // that actually won.
+  useEffect(() => {
+    const sync = (e: Event) => {
+      const p = readThemePreferenceChangeDetail(e);
+      if (p) setPreference(p);
+    };
+    window.addEventListener(THEME_PREFERENCE_CHANGE_EVENT, sync);
+    return () => window.removeEventListener(THEME_PREFERENCE_CHANGE_EVENT, sync);
+  }, []);
 
   const choose = useCallback((next: ThemePreference) => {
     setPreference(next);

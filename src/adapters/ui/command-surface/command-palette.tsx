@@ -186,6 +186,7 @@ export function CommandPalette({
                   {action.binding && (
                     <span className="pm-command-palette__binding">
                       {action.binding.ctrlOrMeta ? 'Ctrl+' : ''}
+                      {action.binding.alt ? 'Alt+' : ''}
                       {action.binding.shift ? 'Shift+' : ''}
                       {action.binding.key.toUpperCase()}
                     </span>
