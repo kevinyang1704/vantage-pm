@@ -3804,6 +3804,7 @@ function PMAppRoot() {
       onConfirmBusyChange: setExportConfirmBusy,
       onStatusMessage: (message) => setStatusMessage(message),
       exportDocumentDocx,
+      exportSummaryPptx,
       publishExport,
     }),
     [settleAndCaptureModel],

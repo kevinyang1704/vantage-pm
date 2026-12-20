@@ -196,9 +196,6 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
     includeOpenQuestions: state.includeOpenQuestions,
   });
   const authored = docxCounts ? applyDocxOptionsToPreview(docxCounts) : null;
-  // FP-6752346b (Slice 3a): Forecast summaries export a PowerPoint deck; Overview's arrives in Slice 3b.
-  const pptxUnavailable = scope?.kind === 'Overview';
-  const pptxDisabled = pptxUnavailable || busy;
   return (
     <div className="pm-export-preview__backdrop" role="dialog" aria-modal="true" aria-labelledby="export-preview-title">
       <div ref={panelRef} className="pm-export-preview pm-phone-panel">
@@ -246,13 +243,12 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
               type="button"
               role="radio"
               aria-checked={format === 'pptx'}
-              aria-disabled={pptxDisabled}
-              disabled={pptxDisabled}
-              title={pptxUnavailable ? 'PowerPoint summaries are not available for this scope yet.' : undefined}
+              aria-disabled={busy}
+              disabled={busy}
               data-testid="export-format-pptx"
               className={`pm-export-preview__format-btn ${format === 'pptx' ? 'pm-export-preview__format-btn--selected' : ''}`}
               onClick={() => {
-                if (!pptxDisabled) dispatch({ type: 'setFormat', format: 'pptx' });
+                if (!busy) dispatch({ type: 'setFormat', format: 'pptx' });
               }}
             >
               PowerPoint (.pptx)

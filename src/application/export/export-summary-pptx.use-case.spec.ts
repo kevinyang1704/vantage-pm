@@ -7,10 +7,14 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import JSZip from 'jszip';
-import type { ForecastSummaryScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, OverviewScope } from '../../contracts/view-scope';
 import { createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
 import type { ForecastResult } from '../../domain/forecast/forecast-result';
-import { resolveForecastSummaryScope } from './project-document';
+import { resolveForecastSummaryScope, resolveOverviewExportScope } from './project-document';
+import { projectWorkspaceProjectRow } from '../workspace/workspace-overview.projection';
+import type { ProjectAnalysisInput } from '../workspace/workspace-overview.projection';
+import { classifyTimelineSpan } from '../workspace/workspace-overview-timeline';
+import type { WorkspaceStatusCounts, WorkspaceThemeRow } from '../../contracts/workspace-overview';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import { ExportWorkerClient } from '../../adapters/export-worker/export-worker.client';
 import { PPTX_MIME } from '../../adapters/export-worker/summary-pptx.renderer';
@@ -199,11 +203,13 @@ async function allSlideXml(bytes: ArrayBuffer): Promise<readonly string[]> {
 }
 
 describe('buildSummaryPptxFilename', () => {
-  it('uses -forecast for ForecastSummary and -summary otherwise', () => {
+  it('uses -forecast for ForecastSummary, -overview for Overview and -summary otherwise', () => {
     expect(buildSummaryPptxFilename('Forecast Project', 'ForecastSummary')).toBe('forecast-project-forecast.pptx');
+    expect(buildSummaryPptxFilename('Overview Programme', 'Overview')).toBe('overview-programme-overview.pptx');
     expect(buildSummaryPptxFilename('Forecast Project')).toBe('forecast-project-summary.pptx');
     expect(buildSummaryPptxFilename('Forecast Project', 'OutlineVisible')).toBe('forecast-project-summary.pptx');
     expect(buildSummaryPptxFilename('   ')).toBe('project-summary.pptx');
+    expect(buildSummaryPptxFilename('   ', 'Overview')).toBe('project-overview.pptx');
   });
 });
 
@@ -351,6 +357,430 @@ describe('exportSummaryPptx ForecastSummary parity', () => {
     const second = await exportSummaryPptx(input(conditionalResult));
     if (!first.ok || !second.ok) throw new Error('expected both Forecast exports to succeed');
 
+    expect(await allSlideXml(second.value.bytes)).toEqual(await allSlideXml(first.value.bytes));
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Portfolio Overview PPTX parity (FP-f56aecbb, Slice 3b)                      */
+/* -------------------------------------------------------------------------- */
+
+const OV_PROJECT = '019ffe40-0000-7000-8000-000000000201';
+const ovId = (n: number): string => `019ffe40-0000-7000-8000-${String(n).padStart(12, '0')}`;
+
+type OvThemeExtra = Partial<Pick<Node, 'strategicWeight'>>;
+
+function ovTheme(
+  n: number,
+  title: string,
+  start: string | null,
+  end: string | null,
+  extra: OvThemeExtra = {},
+): Node {
+  return createNode({
+    id: ovId(n),
+    projectId: OV_PROJECT,
+    position: BigInt(n),
+    title,
+    nodeType: 'Theme',
+    ...(start !== null ? { startDate: start } : {}),
+    ...(end !== null ? { endDate: end } : {}),
+    ...(end !== null ? { durationDays: null } : {}),
+    ...extra,
+  });
+}
+
+function ovFeature(n: number, parentId: string | null, title: string, extra: Record<string, unknown> = {}): Node {
+  return createNode({
+    id: ovId(n),
+    projectId: OV_PROJECT,
+    parentId,
+    position: BigInt(n),
+    title,
+    nodeType: 'Feature',
+    ...extra,
+  });
+}
+
+/**
+ * Mixed-span Overview fixture mirroring the on-screen WorkspaceOverview: one
+ * scheduled theme, one unscheduled, one incomplete (start only), one with a
+ * reversed pair (invalid) — plus delivered / in-progress / not-started
+ * features, an unestimated feature and an unattributed (theme-less) feature.
+ *
+ * Theme weights are distinct (20 / 60 / 20) with one unset weight, so weight
+ * coverage is 75% and each weighted theme's weight share diverges from its
+ * effort share by more than 20pp, raising an `effort` strategic-imbalance
+ * finding on the two themes that carry both a weight and frontier effort and
+ * leaving the other two themes provably clear.
+ */
+function ovMixedNodes(): readonly Node[] {
+  return [
+    ovTheme(110, 'Scheduled Theme', '2026-01-01', '2026-06-30', { strategicWeight: 20 }),
+    ovFeature(111, ovId(110), 'Delivered Feature', { effortPoints: 5, deliveryStatus: 'delivered' }),
+    ovFeature(112, ovId(110), 'In Progress Feature', { effortPoints: 3, effortPointsDone: 1, deliveryStatus: 'in_progress' }),
+    ovFeature(113, ovId(110), 'Unestimated Feature', { deliveryStatus: 'not_started' }),
+    ovTheme(120, 'Unscheduled Theme', null, null, { strategicWeight: 60 }),
+    ovFeature(121, ovId(120), 'Unscheduled Child', { effortPoints: 2, deliveryStatus: 'not_started' }),
+    ovTheme(130, 'Incomplete Theme', '2026-03-01', null, { strategicWeight: 20 }),
+    ovTheme(140, 'Invalid Theme', '2026-09-30', '2026-01-01'),
+    ovFeature(150, null, 'Loose Feature', { effortPoints: 3, deliveryStatus: 'not_started' }),
+  ];
+}
+
+function ovAnalysisInput(
+  overrides: Partial<ProjectAnalysisInput> = {},
+): ProjectAnalysisInput {
+  return Object.freeze({
+    projectId: OV_PROJECT,
+    projectName: 'Overview Programme',
+    projectRevision: 6,
+    nodes: ovMixedNodes(),
+    phases: [],
+    unlockEdges: [],
+    dismissals: [],
+    ...overrides,
+  });
+}
+
+function ovInput(analysis: ProjectAnalysisInput, overrides: Partial<ExportSummaryPptxUseCaseInput> = {}) {
+  return {
+    scope: resolveOverviewExportScope(analysis),
+    phases: analysis.phases,
+    nodes: analysis.nodes,
+    projectName: analysis.projectName,
+    projectId: analysis.projectId,
+    projectRevision: analysis.projectRevision,
+    generatedAt: GENERATED_AT,
+    locale: 'en-US',
+    ...overrides,
+  } satisfies ExportSummaryPptxUseCaseInput;
+}
+
+function slideTextOf(xml: string): string {
+  const runs: string[] = [];
+  const pattern = /<a:t>([^<]*)<\/a:t>/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(xml)) !== null) {
+    runs.push(
+      match[1]
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&'),
+    );
+  }
+  return runs.join('\n');
+}
+
+/** Decode the five XML entities pptxgenjs emits inside `<a:t>` runs. */
+function decodeXmlText(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** Slide text split per `<a:t>` run, so a wrapped cell never bleeds into a neighbour. */
+function slideLinesOf(xml: string): readonly string[] {
+  return slideTextOf(xml).split('\n');
+}
+
+/**
+ * Extract every drawn table as an exact 2D row/cell matrix, preserving the
+ * `<a:tr>` row and `<a:tc>` cell boundaries pptxgenjs emits. Paragraphs inside
+ * one cell are joined with `'\n'`, matching how the renderer wraps cell text.
+ */
+function extractTableRows(slideXml: string): readonly (readonly string[])[] {
+  const rows: (readonly string[])[] = [];
+  const rowPattern = /<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g;
+  const cellPattern = /<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/g;
+  const paragraphPattern = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g;
+  const runPattern = /<a:t>([^<]*)<\/a:t>/g;
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowPattern.exec(slideXml)) !== null) {
+    const cells: string[] = [];
+    cellPattern.lastIndex = 0;
+    let cellMatch: RegExpExecArray | null;
+    while ((cellMatch = cellPattern.exec(rowMatch[1])) !== null) {
+      const paragraphs: string[] = [];
+      paragraphPattern.lastIndex = 0;
+      let paragraphMatch: RegExpExecArray | null;
+      while ((paragraphMatch = paragraphPattern.exec(cellMatch[1])) !== null) {
+        const runs: string[] = [];
+        runPattern.lastIndex = 0;
+        let runMatch: RegExpExecArray | null;
+        while ((runMatch = runPattern.exec(paragraphMatch[1])) !== null) {
+          runs.push(decodeXmlText(runMatch[1]));
+        }
+        paragraphs.push(runs.join(''));
+      }
+      cells.push(paragraphs.join('\n'));
+    }
+    rows.push(Object.freeze(cells));
+  }
+  return Object.freeze(rows);
+}
+
+/* On-screen Overview rollup contract, restated from `WorkspaceProjectRow` /
+ * `WorkspaceThemeRow` so the deck is checked cell-for-cell rather than by
+ * flattened substring search. */
+
+function ovStatusPhrase(counts: WorkspaceStatusCounts): string {
+  const buckets = [
+    [counts.notStarted, 'Not started'],
+    [counts.inProgress, 'In progress'],
+    [counts.delivered, 'Delivered'],
+  ] as const;
+  const parts = buckets.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
+  return parts.length > 0 ? parts.join(' · ') : 'No features yet';
+}
+
+function ovPointsPhrase(points: Readonly<{ done: number; total: number }>): string {
+  return points.total === 0 ? 'No estimates' : `${points.done} of ${points.total}`;
+}
+
+function ovPlannedWindow(theme: WorkspaceThemeRow): string {
+  const state = classifyTimelineSpan({ spanStartDate: theme.spanStartDate, spanEndDate: theme.spanEndDate });
+  if (state.kind === 'scheduled') return `${state.startDate} → ${state.endDate}`;
+  if (state.kind === 'not_scheduled') return 'Not scheduled';
+  return state.kind === 'incomplete' ? 'Dates incomplete' : 'Invalid schedule';
+}
+
+function ovRiskLabel(theme: WorkspaceThemeRow): string {
+  if (theme.openFindingCount === 0) return 'Clear';
+  const kinds = (['orphan', 'sequencing', 'effort'] as const).filter((kind) => theme.findingCounts[kind] > 0);
+  return `${theme.openFindingCount} (${kinds.join(', ')})`;
+}
+
+function ovThemeCell(theme: WorkspaceThemeRow): string {
+  const countLabel = theme.featureCount === 0
+    ? 'No features yet'
+    : `${theme.featureCount} ${theme.featureCount === 1 ? 'feature' : 'features'}`;
+  return `${theme.themeName} (${countLabel})`;
+}
+
+/** Locate a slide by its exact subtitle run (table titles, never callout prose). */
+function slideWithSubtitle(slides: readonly string[], subtitle: string): string | undefined {
+  return slides.find((xml) => slideLinesOf(xml).includes(subtitle));
+}
+
+describe('exportSummaryPptx Overview parity', () => {
+  it('renders every Project Rollup and Theme Rollup figure from projectWorkspaceProjectRow', async () => {
+    const analysis = ovAnalysisInput();
+    const row = projectWorkspaceProjectRow(analysis);
+
+    // Fixture sanity: the parity assertions below only prove something if the
+    // fixture actually carries distinct weights, flags and clears.
+    expect(row.themes.map((theme) => theme.strategyShare)).toEqual([20, 60, 20, null]);
+    expect(row.coverage.weightCoveragePercentage).toBe(75);
+    expect(row.openFindingCount).toBeGreaterThan(0);
+    expect(row.themes.filter((theme) => theme.openFindingCount > 0).length).toBe(2);
+    expect(row.themes.filter((theme) => theme.openFindingCount === 0).length).toBe(2);
+
+    const result = await exportSummaryPptx(ovInput(analysis));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    expect(result.value.filename).toBe('overview-programme-overview.pptx');
+    expect(result.value.mimeType).toBe(PPTX_MIME);
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+
+    const slides = await allSlideXml(result.value.bytes);
+    const text = slides.map(slideTextOf).join('\n');
+    expect(text).toContain('Portfolio Overview Summary');
+
+    /* Project Rollup: every labelled metric paired with its exact value. */
+    const projectSlide = slideWithSubtitle(slides, 'Project Rollup');
+    expect(projectSlide).toBeDefined();
+    const projectRows = extractTableRows(projectSlide as string);
+    expect(projectRows).toEqual([
+      ['Metric', 'Value'],
+      ['Features total', String(row.featureCount)],
+      ['Delivery status', ovStatusPhrase(row.statusCounts)],
+      ['Story points', ovPointsPhrase(row.points)],
+      ['Unestimated features', String(row.points.unestimated)],
+      ['Open risks', String(row.openFindingCount)],
+      [
+        'Coverage',
+        `Weight ${row.coverage.weightCoveragePercentage}% · Effort ${row.coverage.effortCoveragePercentage}% · Schedule ${row.coverage.scheduleCoveragePercentage}%`,
+      ],
+    ]);
+    // Pin the derived figures too, so a wrong *projection* cannot pass by
+    // matching a wrong deck.
+    expect(projectRows).toEqual([
+      ['Metric', 'Value'],
+      ['Features total', '5'],
+      ['Delivery status', '3 Not started · 1 In progress · 1 Delivered'],
+      ['Story points', '6 of 13'],
+      ['Unestimated features', '1'],
+      ['Open risks', '1'],
+      ['Coverage', 'Weight 75% · Effort 50% · Schedule 0%'],
+    ]);
+
+    /* Theme Rollup: one ordered six-cell row per theme, cell for cell. */
+    const themeSlide = slideWithSubtitle(slides, 'Theme Rollup');
+    expect(themeSlide).toBeDefined();
+    const themeRows = extractTableRows(themeSlide as string);
+    expect(row.themes.length).toBe(4);
+    expect(themeRows).toEqual([
+      ['Theme', 'Weight', 'Feature status', 'Points', 'Planned window', 'Risk'],
+      ...row.themes.map((theme) => [
+        ovThemeCell(theme),
+        theme.strategyShare === null ? 'Not set' : `${theme.strategyShare}%`,
+        ovStatusPhrase(theme.statusCounts),
+        ovPointsPhrase(theme.points),
+        ovPlannedWindow(theme),
+        ovRiskLabel(theme),
+      ]),
+    ]);
+    // The rows are complete and correctly attributed: swapping any two themes'
+    // planned-window cells (or weights, statuses, points, risks) fails here.
+    expect(themeRows.slice(1)).toEqual([
+      ['Scheduled Theme (3 features)', '20%', '1 Not started · 1 In progress · 1 Delivered', '6 of 8', '2026-01-01 → 2026-06-30', '1 (effort)'],
+      ['Unscheduled Theme (1 feature)', '60%', '1 Not started', '0 of 2', 'Not scheduled', '1 (effort)'],
+      ['Incomplete Theme (No features yet)', '20%', 'No features yet', 'No estimates', 'Dates incomplete', 'Clear'],
+      ['Invalid Theme (No features yet)', 'Not set', 'No features yet', 'No estimates', 'Invalid schedule', 'Clear'],
+    ]);
+
+    /* Scope Exclusions & Notes: every non-zero exclusion, line for line. */
+    const calloutSlide = slides.find((xml) => slideLinesOf(xml).includes('Scope Exclusions & Notes'));
+    expect(calloutSlide).toBeDefined();
+    const calloutLines = slideLinesOf(calloutSlide as string);
+    for (const note of [
+      '2 themes not fully scheduled (excluded from planned timeline spans; still listed in Theme Rollup)',
+      '1 theme with an invalid schedule (excluded from planned timeline spans; still listed in Theme Rollup)',
+      '1 feature unestimated (excluded from story-point totals; still included in feature and status counts)',
+      '1 feature without a theme (excluded from Theme Rollup rows; still included in Project Rollup totals)',
+    ]) {
+      expect(calloutLines).toContain(note);
+    }
+  });
+
+  it('omits the exclusions callout slide when nothing is excluded', async () => {
+    const cleanNodes: readonly Node[] = [
+      ovTheme(210, 'Clean Theme', '2026-01-01', '2026-02-01'),
+      ovFeature(211, ovId(210), 'Clean Feature', { effortPoints: 2, deliveryStatus: 'delivered' }),
+    ];
+    const analysis = ovAnalysisInput({ projectName: 'Clean Programme', projectRevision: 1, nodes: cleanNodes });
+    const result = await exportSummaryPptx(ovInput(analysis));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+    const slides = await allSlideXml(result.value.bytes);
+    const text = slides.map(slideTextOf).join('\n');
+    expect(text).not.toContain('Scope Exclusions & Notes');
+    expect(text).toContain('Clean Theme (1 feature)');
+    expect(text).toContain('2 of 2');
+
+    // Zero exclusions still renders the theme's complete rollup row.
+    const themeSlide = slideWithSubtitle(slides, 'Theme Rollup');
+    expect(themeSlide).toBeDefined();
+    expect(extractTableRows(themeSlide as string).slice(1)).toEqual([
+      ['Clean Theme (1 feature)', 'Not set', '1 Delivered', '2 of 2', '2026-01-01 → 2026-02-01', 'Clear'],
+    ]);
+  });
+
+  it('exports an empty revision-0 Overview as header-only rollup tables', async () => {
+    const analysis = ovAnalysisInput({ projectName: 'Empty Programme', projectRevision: 0, nodes: [] });
+    const result = await exportSummaryPptx(ovInput(analysis));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    expect(result.value.filename).toBe('empty-programme-overview.pptx');
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+    const slides = await allSlideXml(result.value.bytes);
+    const text = slides.map(slideTextOf).join('\n');
+
+    expect(text).toContain('Project Rollup');
+    expect(text).toContain('Features total\n0');
+    expect(text).toContain('No features yet');
+    expect(text).toContain('No estimates');
+
+    // The Theme Rollup slide keeps its column headers with zero data rows.
+    const themeSlide = slideWithSubtitle(slides, 'Theme Rollup');
+    expect(themeSlide).toBeDefined();
+    // Header-only: exactly one row, no theme names beyond the header row.
+    expect(extractTableRows(themeSlide as string)).toEqual([
+      ['Theme', 'Weight', 'Feature status', 'Points', 'Planned window', 'Risk'],
+    ]);
+    expect(slideTextOf(themeSlide as string)).not.toContain('Not scheduled');
+
+    const projectSlide = slideWithSubtitle(slides, 'Project Rollup');
+    expect(projectSlide).toBeDefined();
+    expect(extractTableRows(projectSlide as string)).toEqual([
+      ['Metric', 'Value'],
+      ['Features total', '0'],
+      ['Delivery status', 'No features yet'],
+      ['Story points', 'No estimates'],
+      ['Unestimated features', '0'],
+      ['Open risks', '0'],
+      ['Coverage', 'Weight 0% · Effort 0% · Schedule 0%'],
+    ]);
+  });
+
+  it('paginates more than 12 themes into Theme Rollup (cont.) slides with repeated headers', async () => {
+    const nodes: Node[] = [];
+    for (let i = 0; i < 15; i += 1) {
+      const themeId = ovId(300 + i * 2);
+      nodes.push(ovTheme(300 + i * 2, `Theme ${String(i + 1).padStart(2, '0')}`, '2026-01-01', '2026-06-30'));
+      nodes.push(ovFeature(301 + i * 2, themeId, `Feature ${i + 1}`, { effortPoints: 1, deliveryStatus: 'delivered' }));
+    }
+    const analysis = ovAnalysisInput({ projectName: 'Paged Programme', projectRevision: 2, nodes });
+    const result = await exportSummaryPptx(ovInput(analysis));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+    const slides = await allSlideXml(result.value.bytes);
+    const continuationSlides = slides.filter((xml) => slideLinesOf(xml).includes('Theme Rollup (cont.)'));
+    expect(continuationSlides.length).toBeGreaterThanOrEqual(1);
+    // Column headers repeat on each continuation page, with cell boundaries intact.
+    const themePages = slides.filter(
+      (xml) => slideLinesOf(xml).includes('Theme Rollup') || slideLinesOf(xml).includes('Theme Rollup (cont.)'),
+    );
+    expect(themePages.length).toBeGreaterThanOrEqual(2);
+    const themeNames: string[] = [];
+    for (const xml of themePages) {
+      const rows = extractTableRows(xml);
+      expect(rows[0]).toEqual(['Theme', 'Weight', 'Feature status', 'Points', 'Planned window', 'Risk']);
+      for (const cells of rows.slice(1)) {
+        expect(cells).toHaveLength(6);
+        expect(cells[4]).toBe('2026-01-01 → 2026-06-30');
+        themeNames.push(cells[0]);
+      }
+    }
+    // Every theme appears exactly once across the paginated slides.
+    expect(themeNames).toEqual(
+      Array.from({ length: 15 }, (_, i) => `Theme ${String(i + 1).padStart(2, '0')} (1 feature)`),
+    );
+    const text = slides.map(slideTextOf).join('\n');
+    for (let i = 0; i < 15; i += 1) {
+      expect(text).toContain(`Theme ${String(i + 1).padStart(2, '0')}`);
+    }
+  });
+
+  it('strips XML-forbidden control characters from project and theme names', async () => {
+    const nodes: readonly Node[] = [
+      ovTheme(410, 'Bad\u0001 Theme\u000b', '2026-01-01', '2026-02-01'),
+      ovFeature(411, ovId(410), 'Feature\u0007 One', { effortPoints: 1, deliveryStatus: 'delivered' }),
+    ];
+    const analysis = ovAnalysisInput({ projectName: 'Proj\u0000ect\u0002 Name', projectRevision: 1, nodes });
+    const result = await exportSummaryPptx(ovInput(analysis));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+    const slides = await allSlideXml(result.value.bytes);
+    const text = slides.map(slideTextOf).join('\n');
+    expect(text).toContain('Bad Theme');
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+  });
+
+  it('produces byte-identical slide XML for repeated Overview runs with the same generatedAt', async () => {
+    const analysis = ovAnalysisInput();
+    const first = await exportSummaryPptx(ovInput(analysis));
+    const second = await exportSummaryPptx(ovInput(analysis));
+    if (!first.ok || !second.ok) throw new Error('expected both Overview exports to succeed');
     expect(await allSlideXml(second.value.bytes)).toEqual(await allSlideXml(first.value.bytes));
   });
 });

@@ -392,13 +392,17 @@ describe('ExportPreviewModalView for an Overview scope', () => {
     expect(isSummaryViewScope(undefined)).toBe(false);
   });
 
-  it('shows the Overview sentence verbatim, hides narrative options and blocks PowerPoint', () => {
+  it('shows the Overview sentence verbatim, hides narrative options and enables PowerPoint', () => {
+    // FP-f56aecbb (Slice 3b): Overview's PowerPoint deck now ships, so the format
+    // radio is enabled for summary scopes exactly like ForecastSummary while Word
+    // stays the default.
     const state = createExportPreviewDialogState('docx');
+    const dispatched: ExportPreviewDialogAction[] = [];
     const onConfirm = vi.fn();
     const tree = expand(
       createElement(ExportPreviewModalView, {
         state,
-        dispatch: () => {},
+        dispatch: (action: ExportPreviewDialogAction) => dispatched.push(action),
         sentence: overviewSentence,
         docxCounts: counts,
         scope: overviewScope,
@@ -411,11 +415,57 @@ describe('ExportPreviewModalView for an Overview scope', () => {
     expect(textOf(findByTestId(tree, 'export-preview-sentence'))).toBe(overviewSentence);
     expect(findByTestId(tree, 'export-docx-options')).toBeNull();
     expect(findByTestId(tree, 'export-format-docx')?.props['aria-checked']).toBe(true);
-    expect(findByTestId(tree, 'export-format-pptx')?.props.disabled).toBe(true);
-    expect(findByTestId(tree, 'export-format-pptx')?.props['aria-disabled']).toBe(true);
+    const pptx = findByTestId(tree, 'export-format-pptx');
+    expect(pptx?.props.disabled).toBeFalsy();
+    expect(pptx?.props['aria-disabled']).toBeFalsy();
+    expect(pptx?.props.title).toBeUndefined();
 
     (findByTestId(tree, 'export-confirm')?.props.onClick as () => void)();
-    expect(onConfirm).toHaveBeenCalledWith('docx', { includeBriefs: true, includeOpenQuestions: true });
+    expect(onConfirm).toHaveBeenLastCalledWith('docx', { includeBriefs: true, includeOpenQuestions: true });
+
+    // Selecting PowerPoint switches the dialog state and keeps the sentence unadorned.
+    (pptx?.props.onClick as () => void)();
+    expect(dispatched).toEqual([{ type: 'setFormat', format: 'pptx' }]);
+    const pptxState = reduceExportPreviewDialogState(createExportPreviewDialogState('docx'), dispatched[0]);
+    const pptxTree = expand(
+      createElement(ExportPreviewModalView, {
+        state: pptxState,
+        dispatch: () => {},
+        sentence: overviewSentence,
+        docxCounts: counts,
+        scope: overviewScope,
+        onClose: () => {},
+        onConfirm,
+      }),
+    );
+    expect(findByTestId(pptxTree, 'export-docx-options')).toBeNull();
+    expect(textOf(findByTestId(pptxTree, 'export-preview-sentence'))).toBe(overviewSentence);
+    expect(findByTestId(pptxTree, 'export-format-pptx')?.props['aria-checked']).toBe(true);
+    (findByTestId(pptxTree, 'export-confirm')?.props.onClick as () => void)();
+    expect(onConfirm).toHaveBeenLastCalledWith('pptx', { includeBriefs: true, includeOpenQuestions: true });
+  });
+
+  it('locks PowerPoint for an Overview scope while a confirmation is busy', () => {
+    const state = createExportPreviewDialogState('docx');
+    const dispatched: ExportPreviewDialogAction[] = [];
+    const tree = expand(
+      createElement(ExportPreviewModalView, {
+        state,
+        dispatch: (action: ExportPreviewDialogAction) => dispatched.push(action),
+        sentence: overviewSentence,
+        docxCounts: counts,
+        scope: overviewScope,
+        busy: true,
+        onClose: () => {},
+        onConfirm: () => {},
+      }),
+    );
+
+    const pptx = findByTestId(tree, 'export-format-pptx');
+    expect(pptx?.props.disabled).toBe(true);
+    expect(pptx?.props['aria-disabled']).toBe(true);
+    (pptx?.props.onClick as () => void)();
+    expect(dispatched).toEqual([]);
   });
 
   it('resolvePreviewSentence omits narrative segments for a summary scope', () => {

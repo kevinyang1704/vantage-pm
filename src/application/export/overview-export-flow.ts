@@ -12,6 +12,7 @@ import { formatExportScopeSentence } from './format-export-scope-sentence';
 import { resolveOverviewExportScope, summarizeDocxExportCounts } from './project-document';
 import { EXPORT_MIME_TYPES } from '../../adapters/platform/save-generated-file';
 import type { exportDocumentDocx } from './export-document-docx.use-case';
+import type { exportSummaryPptx } from './export-summary-pptx.use-case';
 
 export interface OverviewProjectRef {
   readonly id: string;
@@ -109,6 +110,7 @@ export interface OverviewExportControllerPorts {
   readonly onConfirmBusyChange: (busy: boolean) => void;
   readonly onStatusMessage: (message: string) => void;
   readonly exportDocumentDocx: typeof exportDocumentDocx;
+  readonly exportSummaryPptx: typeof exportSummaryPptx;
   readonly publishExport: (pkg: GeneratedPackage) => Promise<PublishResult>;
   /** Injected clock (FR-55); defaults to the wall clock. */
   readonly now?: () => string;
@@ -212,7 +214,6 @@ export function createOverviewExportController(ports: OverviewExportControllerPo
         ports.onStatusMessage(message);
         closePreview();
       };
-      if (format !== 'docx') return blockAndClose('Export blocked: PowerPoint export is not yet available for Overview.');
       // maxAttempts: 1 — a save or command that starts or finishes mid-read blocks
       // rather than silently exporting a different revision than was previewed.
       const snapshot = await capture(projectId, isPreviewStillLive, 1);
@@ -225,12 +226,20 @@ export function createOverviewExportController(ports: OverviewExportControllerPo
       const staleCheck = checkExportScopeFresh(preview.scope.projectRevision, snapshot.model.projectRevision);
       if (staleCheck && !staleCheck.ok && staleCheck.failure.kind === 'ScopeStale') return blockAndClose(formatFailure(staleCheck.failure));
       const { project, model, dismissals } = snapshot;
-      const gen = await ports.exportDocumentDocx({
-        scope: buildOverviewScope(project, model, dismissals), phases: model.phases ?? [],
-        nodes: outlineToDomainNodes(model), projectName: project.name, projectId: project.id,
-        projectRevision: model.projectRevision, generatedAt: now(), locale,
-        openQuestionsByNode: openQuestionsByNode(model), options: docxOptions,
-      });
+      const scope = buildOverviewScope(project, model, dismissals);
+      const nodes = outlineToDomainNodes(model);
+      const phases = model.phases ?? [];
+      // PowerPoint renders the same rollup projection; Word adds authored narrative.
+      const gen = format === 'pptx'
+        ? await ports.exportSummaryPptx({
+            scope, phases, nodes, projectName: project.name, projectId: project.id,
+            projectRevision: model.projectRevision, generatedAt: now(), locale,
+          })
+        : await ports.exportDocumentDocx({
+            scope, phases, nodes, projectName: project.name, projectId: project.id,
+            projectRevision: model.projectRevision, generatedAt: now(), locale,
+            openQuestionsByNode: openQuestionsByNode(model), options: docxOptions,
+          });
       if (!isPreviewStillLive()) return;
       if (!gen.ok) return blockAndClose(`Export failed: ${gen.error}`);
       // A command may commit a newer revision (or delete the project) and drain the
@@ -251,9 +260,18 @@ export function createOverviewExportController(ports: OverviewExportControllerPo
       if (postRenderProject.name !== project.name) return blockAndClose(SNAPSHOT_BLOCK_MESSAGES.SnapshotInvalidated);
       const docPkg: GeneratedPackage = {
         bytes: new Uint8Array(gen.value.bytes), filename: gen.value.filename,
-        mimeType: gen.value.mimeType || EXPORT_MIME_TYPES.docx, sourceProjectRevision: model.projectRevision,
+        mimeType: gen.value.mimeType || EXPORT_MIME_TYPES[format], sourceProjectRevision: model.projectRevision,
       };
-      const published = await ports.publishExport(docPkg);
+      // `saveGeneratedFile` can reject rather than resolve (e.g. a failed Blob/object URL),
+      // so a rejected publication must report through the same live-preview guard.
+      let published: PublishResult;
+      try {
+        published = await ports.publishExport(docPkg);
+      } catch (err) {
+        return blockAndClose(formatFailure({
+          kind: 'PublicationFailed', detail: err instanceof Error ? err.message : String(err),
+        }));
+      }
       // A late publish completion must never overwrite newer feedback or close a newer preview.
       if (!isPreviewStillLive()) return;
       ports.onStatusMessage(published.ok ? `Exported ${published.filename}.` : formatFailure(published.failure));

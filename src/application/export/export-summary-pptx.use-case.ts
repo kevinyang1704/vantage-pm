@@ -1,11 +1,11 @@
 /**
- * Export a summary DocumentProjection to PowerPoint (FP-6752346b, Slice 3a). Builds the projection via
+ * Export a summary DocumentProjection to PowerPoint (FP-6752346b). Builds the projection via
  * the pure `projectExportDocument` builder, requests bytes from ExportWorkerClient and returns a typed
  * Result; never throws past this boundary. The injected clock supplies `generatedAt` (FR-55, AD-12).
- * Slice 3a covers `ForecastSummary`; the `Overview` scope variant arrives with FP-bdbf8c65.
+ * Slice 3a covers `ForecastSummary`; Slice 3b (FP-f56aecbb) adds the `Overview` scope variant.
  */
 
-import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../contracts/view-scope';
 import type { Phase } from '../../domain/phase/phase.entity';
 import type { Node } from '../../domain/tree/node.entity';
 import { projectExportDocument } from './project-document';
@@ -16,7 +16,7 @@ import { createUuidV7 } from '../../../spikes/phase-0-durability/src/command-rec
 export type AppResult<T, E = string> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: E }>;
 
 /** Summary scopes export tables/callouts rather than narrative sections. */
-export type SummaryExportScope = ForecastSummaryScope;
+export type SummaryExportScope = ForecastSummaryScope | OverviewScope;
 
 export interface ExportSummaryPptxUseCaseInput {
   readonly scope: SummaryExportScope; // resolved summary scope
@@ -32,7 +32,8 @@ export interface ExportSummaryPptxUseCaseInput {
 
 export function buildSummaryPptxFilename(projectName: string, scopeKind?: ViewScope['kind']): string {
   const slug = projectName.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'project';
-  return `${slug}-${scopeKind === 'ForecastSummary' ? 'forecast' : 'summary'}.pptx`;
+  const suffix = scopeKind === 'Overview' ? 'overview' : scopeKind === 'ForecastSummary' ? 'forecast' : 'summary';
+  return `${slug}-${suffix}.pptx`;
 }
 
 export async function exportSummaryPptx(

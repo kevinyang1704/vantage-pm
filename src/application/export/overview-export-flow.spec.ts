@@ -9,8 +9,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { createOutlineReadModel, type OutlineReadModel } from '../outline/outline-read-model';
+import JSZip from 'jszip';
+import { createOutlineReadModel, outlineToDomainNodes, type OutlineReadModel } from '../outline/outline-read-model';
 import type { PublishResult } from '../../contracts/export-publish';
+import { EXPORT_MIME_TYPES } from '../../adapters/platform/save-generated-file';
+import { validatePptx } from '../../../tests/support/oracles/office-package.oracle';
+import { projectWorkspaceProjectRow } from '../workspace/workspace-overview.projection';
+import { exportSummaryPptx } from './export-summary-pptx.use-case';
 import type { OverviewScope } from '../../contracts/view-scope';
 import type { GeneratedPackage } from './publish-export';
 import {
@@ -26,12 +31,14 @@ const PROJECT_B = '019ffe40-0000-7000-8000-000000000002';
 const THEME_ID = '019ffe40-0000-7000-8000-000000000010';
 const FEATURE_ID = '019ffe40-0000-7000-8000-000000000011';
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void } {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function model(projectId: string, revision: number): OutlineReadModel {
@@ -73,10 +80,11 @@ interface ExportGate {
   resolve: (outcome: ExportOutcome) => void;
 }
 
-/** Publish gate: `entered` waits for the publication, `resolve` settles it with any result. */
+/** Publish gate: `entered` waits for the publication, `resolve`/`reject` settles it. */
 interface PublishGate {
   entered: () => Promise<void>;
   resolve: (result: PublishResult) => void;
+  reject: (error: unknown) => void;
 }
 
 interface Fixture {
@@ -104,6 +112,9 @@ interface Fixture {
   gateExport: () => ExportGate;
   gatePublish: () => PublishGate;
   exportCalls: () => number;
+  docxExportCalls: () => number;
+  pptxExportCalls: () => number;
+  setPublishRejection: (error: Error | null) => void;
 }
 
 function fixture(): Fixture {
@@ -122,6 +133,9 @@ function fixture(): Fixture {
   let exportGate: { entered: ReturnType<typeof deferred<boolean>>; outcome: ReturnType<typeof deferred<ExportOutcome>> } | null = null;
   let publishGate: { entered: ReturnType<typeof deferred<boolean>>; outcome: ReturnType<typeof deferred<PublishResult>> } | null = null;
   let exportCalls = 0;
+  let docxExportCalls = 0;
+  let pptxExportCalls = 0;
+  let publishRejection: Error | null = null;
 
   const previews: OverviewExportPreview[] = [];
   const statuses: string[] = [];
@@ -169,6 +183,7 @@ function fixture(): Fixture {
     },
     exportDocumentDocx: async () => {
       exportCalls += 1;
+      docxExportCalls += 1;
       if (exportFailure !== null) return { ok: false as const, error: exportFailure };
       const gate = exportGate;
       if (gate) {
@@ -177,6 +192,25 @@ function fixture(): Fixture {
         return gate.outcome.promise;
       }
       return { ok: true as const, value: { bytes: new ArrayBuffer(8), filename: 'project-a-overview.docx', mimeType: 'x' } };
+    },
+    exportSummaryPptx: async () => {
+      exportCalls += 1;
+      pptxExportCalls += 1;
+      if (exportFailure !== null) return { ok: false as const, error: exportFailure };
+      const gate = exportGate;
+      if (gate) {
+        exportGate = null;
+        gate.entered.resolve(true);
+        return gate.outcome.promise;
+      }
+      return {
+        ok: true as const,
+        value: {
+          bytes: new ArrayBuffer(8),
+          filename: 'project-a-overview.pptx',
+          mimeType: EXPORT_MIME_TYPES.pptx,
+        },
+      };
     },
     publishExport: async (pkg): Promise<PublishResult> => {
       published.push(pkg);
@@ -188,6 +222,8 @@ function fixture(): Fixture {
         gate.entered.resolve(true);
         return gate.outcome.promise;
       }
+      // Some platform paths reject instead of resolving to a typed failure.
+      if (publishRejection !== null) throw publishRejection;
       return { ok: true, filename: pkg.filename, savedVia: 'DownloadFallback' };
     },
     now: () => '2026-12-13T00:00:00.000Z',
@@ -273,9 +309,15 @@ function fixture(): Fixture {
           await pending.entered.promise;
         },
         resolve: (result) => pending.outcome.resolve(result),
+        reject: (error) => pending.outcome.reject(error),
       };
     },
     exportCalls: () => exportCalls,
+    docxExportCalls: () => docxExportCalls,
+    pptxExportCalls: () => pptxExportCalls,
+    setPublishRejection: (error) => {
+      publishRejection = error;
+    },
   };
 }
 
@@ -541,12 +583,162 @@ describe('createOverviewExportController — confirm', () => {
     expect(fx.statuses[0]).toContain('The project changed (revision 3 → 9)');
   });
 
-  it('blocks PowerPoint for Overview without publishing', async () => {
+  // FP-f56aecbb (Slice 3b) intentionally replaces Slice 3a's "blocks PowerPoint"
+  // guard: an Overview preview confirmed as PowerPoint now publishes a deck.
+  it('publishes an Overview PowerPoint deck on the happy path without calling the Word exporter', async () => {
     const fx = fixture();
     await fx.openPreview(PROJECT_A);
     await fx.confirm('pptx');
+
+    expect(fx.pptxExportCalls()).toBe(1);
+    expect(fx.docxExportCalls()).toBe(0);
+    expect(fx.published).toHaveLength(1);
+    expect(fx.published[0].filename).toBe('project-a-overview.pptx');
+    expect(fx.published[0].mimeType).toBe(EXPORT_MIME_TYPES.pptx);
+    expect(fx.published[0].sourceProjectRevision).toBe(3);
+    expect(fx.statuses).toEqual(['Exported project-a-overview.pptx.']);
+    expect(fx.busy()).toEqual([true, false]);
+  });
+
+  it('falls back to the PPTX mime type when the exporter reports an empty one', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gate = fx.gateExport();
+    const confirming = fx.confirm('pptx');
+    await gate.entered();
+    gate.resolve({ ok: true, value: { bytes: new ArrayBuffer(8), filename: 'project-a-overview.pptx', mimeType: '' } });
+    await confirming;
+
+    expect(fx.published).toHaveLength(1);
+    expect(fx.published[0].mimeType).toBe(EXPORT_MIME_TYPES.pptx);
+    expect(fx.published[0].filename).toBe('project-a-overview.pptx');
+  });
+
+  it('blocks a failed Overview PowerPoint render without publishing', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    fx.setExportFailure('renderer exploded');
+    await fx.confirm('pptx');
     expect(fx.published).toHaveLength(0);
-    expect(fx.statuses).toEqual(['Export blocked: PowerPoint export is not yet available for Overview.']);
+    expect(fx.statuses).toEqual(['Export failed: renderer exploded']);
+  });
+
+  it('reports a rejected publication while the Overview PowerPoint preview is live', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    fx.setPublishRejection(new Error('object URL unavailable'));
+    // A rejected publication must not reject the confirmation promise.
+    await fx.confirm('pptx');
+
+    expect(fx.published).toHaveLength(1);
+    expect(fx.statuses).toHaveLength(1);
+    expect(fx.statuses[0]).toContain('The generated document could not be saved: object URL unavailable');
+    expect(fx.closeCount()).toBe(1);
+    expect(fx.busy()).toEqual([true, false]);
+  });
+
+  it('suppresses a rejected publication for a dismissed preview and leaves the replacement untouched', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gateA = fx.gatePublish();
+    const confirmingA = fx.confirm('pptx');
+    await gateA.entered();
+
+    // The user dismisses A and reopens a replacement preview for the same project.
+    fx.closePreview();
+    await fx.openPreview(PROJECT_A);
+    const closedBefore = fx.closeCount();
+    gateA.reject(new Error('object URL unavailable'));
+    await confirmingA;
+
+    expect(fx.statuses).toEqual([]);
+    expect(fx.closeCount()).toBe(closedBefore);
+    // The replacement preview still publishes and reports its own feedback.
+    await fx.confirm('pptx');
+    expect(fx.published).toHaveLength(2);
+    expect(fx.statuses).toEqual(['Exported project-a-overview.pptx.']);
+    expect(fx.closeCount()).toBe(closedBefore + 1);
+  });
+
+  it('keeps an in-flight replacement confirmation busy and locked when a dismissed publication rejects late', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gateA = fx.gatePublish();
+    const confirmingA = fx.confirm('pptx');
+    await gateA.entered();
+
+    fx.closePreview();
+    await fx.openPreview(PROJECT_A);
+    const gateB = fx.gatePublish();
+    const confirmingB = fx.confirm('docx');
+    await gateB.entered();
+    const busyBefore = [...fx.busy()];
+    const closedBefore = fx.closeCount();
+    const exportsBefore = fx.exportCalls();
+
+    gateA.reject(new Error('object URL unavailable'));
+    await confirmingA;
+    expect(fx.statuses).toEqual([]);
+    expect(fx.closeCount()).toBe(closedBefore);
+    expect(fx.busy()).toEqual(busyBefore);
+    // B is still confirming, so a duplicate confirm remains a no-op.
+    await fx.confirm('docx');
+    expect(fx.exportCalls()).toBe(exportsBefore);
+
+    gateB.resolve({ ok: true, filename: 'fresh-b.docx', savedVia: 'DownloadFallback' });
+    await confirmingB;
+    expect(fx.statuses).toEqual(['Exported fresh-b.docx.']);
+    expect(fx.closeCount()).toBe(closedBefore + 1);
+  });
+
+  it('refuses a stale Overview PowerPoint preview before rendering', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    fx.setRevision(9);
+    await fx.confirm('pptx');
+    expect(fx.pptxExportCalls()).toBe(0);
+    expect(fx.published).toHaveLength(0);
+    expect(fx.statuses[0]).toContain('The project changed (revision 3 → 9)');
+  });
+
+  it('refuses an Overview PowerPoint render overtaken by a newer revision', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gate = fx.gateExport();
+    const confirming = fx.confirm('pptx');
+    await gate.entered();
+    fx.setRevision(4);
+    gate.resolve({ ok: true, value: { bytes: new ArrayBuffer(8), filename: 'stale.pptx', mimeType: EXPORT_MIME_TYPES.pptx } });
+    await confirming;
+    expect(fx.published).toHaveLength(0);
+    expect(fx.statuses).toHaveLength(1);
+    expect(fx.statuses[0]).toContain('The project changed (revision 3 → 4)');
+  });
+
+  it('publishes nothing when the Overview PowerPoint preview is dismissed mid-render', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const release = fx.deferExport();
+    const confirming = fx.confirm('pptx');
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    fx.closePreview();
+    release();
+    await confirming;
+    expect(fx.published).toHaveLength(0);
+  });
+
+  it('suppresses a late rejected Overview PowerPoint publication after dismissal', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gate = fx.gatePublish();
+    const confirming = fx.confirm('pptx');
+    await gate.entered();
+    fx.closePreview();
+    const closedBefore = fx.closeCount();
+    gate.reject(new Error('object URL unavailable'));
+    await confirming;
+    expect(fx.statuses).toEqual([]);
+    expect(fx.closeCount()).toBe(closedBefore);
   });
 
   it('blocks a project deleted between preview and confirm', async () => {
@@ -815,5 +1007,90 @@ describe('OverviewScope immutability', () => {
     expect(Object.isFrozen(scope)).toBe(true);
     expect(Object.isFrozen(scope.orderedNodeIds)).toBe(true);
     expect(Object.isFrozen(scope.project)).toBe(true);
+  });
+});
+
+describe('createOverviewExportController — Overview PowerPoint parity', () => {
+  /** Slide XML text runs, decoded, so assertions speak in rendered words. */
+  async function deckText(bytes: ArrayBuffer): Promise<string> {
+    const zip = await JSZip.loadAsync(bytes);
+    const parts = Object.keys(zip.files)
+      .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+      .sort((a, b) => Number(a.replace(/\D/g, '')) - Number(b.replace(/\D/g, '')));
+    const texts: string[] = [];
+    for (const part of parts) {
+      const xml = await zip.file(part)!.async('string');
+      const pattern = /<a:t>([^<]*)<\/a:t>/g;
+      let match: RegExpExecArray | null;
+      while ((match = pattern.exec(xml)) !== null) {
+        texts.push(
+          match[1]
+            .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'").replace(/&amp;/g, '&'),
+        );
+      }
+    }
+    return texts.join('\n');
+  }
+
+  /** The production wiring: only the export port is real, everything else is the fake store. */
+  function parityFixture(): { fx: ReturnType<typeof fixture>; readModel: OutlineReadModel; published: GeneratedPackage[] } {
+    const fx = fixture();
+    const readModel = model(PROJECT_A, 3);
+    const ports: OverviewExportControllerPorts = {
+      ...fx.ports,
+      queryProjectNodes: async () => readModel,
+      exportSummaryPptx,
+    };
+    const controller = createOverviewExportController(ports);
+    return {
+      fx: {
+        ...fx,
+        openPreview: (projectId) => controller.openPreview(projectId),
+        confirm: (format = 'docx') =>
+          controller.confirmPreview(fx.previews[fx.previews.length - 1], format, {
+            includeBriefs: true, includeOpenQuestions: true,
+          }),
+        closePreview: () => controller.closePreview(),
+      },
+      readModel,
+      published: fx.published,
+    };
+  }
+
+  it('publishes a real Overview .pptx whose slides match the on-screen rollup row', async () => {
+    const { fx, readModel } = parityFixture();
+    await fx.openPreview(PROJECT_A);
+    await fx.confirm('pptx');
+
+    expect(fx.published).toHaveLength(1);
+    const pkg = fx.published[0];
+    expect(pkg.filename).toBe('project-a-overview.pptx');
+    expect(pkg.mimeType).toBe(EXPORT_MIME_TYPES.pptx);
+    expect(pkg.sourceProjectRevision).toBe(3);
+    expect(fx.statuses).toEqual(['Exported project-a-overview.pptx.']);
+
+    const bytes = pkg.bytes.buffer.slice(
+      pkg.bytes.byteOffset, pkg.bytes.byteOffset + pkg.bytes.byteLength,
+    ) as ArrayBuffer;
+    expect((await validatePptx(bytes)).valid).toBe(true);
+
+    // The on-screen authority for the exact same settled snapshot.
+    const row = projectWorkspaceProjectRow({
+      projectId: PROJECT_A, projectName: 'Project A', projectRevision: 3,
+      nodes: outlineToDomainNodes(readModel), phases: [], unlockEdges: [], dismissals: [],
+    });
+    const text = await deckText(bytes);
+    expect(text).toContain('Project A');
+    expect(text).toContain('Portfolio Overview Summary');
+    expect(text).toContain('Project Rollup');
+    expect(text).toContain('Theme Rollup');
+    expect(text).toContain(String(row.featureCount));
+    expect(text).toContain(`${row.statusCounts.inProgress} In progress`);
+    expect(text).toContain(`${row.points.done} of ${row.points.total}`);
+    for (const theme of row.themes) {
+      expect(text).toContain(theme.themeName);
+    }
+    expect(text).toContain('2026-01-01 → 2026-06-30');
   });
 });
