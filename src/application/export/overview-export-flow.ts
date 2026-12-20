@@ -254,9 +254,10 @@ export function createOverviewExportController(ports: OverviewExportControllerPo
         mimeType: gen.value.mimeType || EXPORT_MIME_TYPES.docx, sourceProjectRevision: model.projectRevision,
       };
       const published = await ports.publishExport(docPkg);
+      // A late publish completion must never overwrite newer feedback or close a newer preview.
+      if (!isPreviewStillLive()) return;
       ports.onStatusMessage(published.ok ? `Exported ${published.filename}.` : formatFailure(published.failure));
-      // A late publish completion must never close a newer preview.
-      if (activePreviewId === preview.previewId) closePreview();
+      closePreview();
     } finally {
       // Only the confirmation owning the current preview may clear the lock.
       if (activePreviewId === preview.previewId) {

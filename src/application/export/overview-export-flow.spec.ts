@@ -73,6 +73,12 @@ interface ExportGate {
   resolve: (outcome: ExportOutcome) => void;
 }
 
+/** Publish gate: `entered` waits for the publication, `resolve` settles it with any result. */
+interface PublishGate {
+  entered: () => Promise<void>;
+  resolve: (result: PublishResult) => void;
+}
+
 interface Fixture {
   ports: OverviewExportControllerPorts;
   previews: OverviewExportPreview[];
@@ -96,6 +102,7 @@ interface Fixture {
   gateNodeReads: (projectIds?: readonly string[]) => NodeReadGate;
   deferExport: () => () => void;
   gateExport: () => ExportGate;
+  gatePublish: () => PublishGate;
   exportCalls: () => number;
 }
 
@@ -113,6 +120,7 @@ function fixture(): Fixture {
   let nodeReadHook: ((projectId: string) => void) | null = null;
   const gates = new Map<string, { entered: ReturnType<typeof deferred<boolean>>; released: ReturnType<typeof deferred<boolean>> }>();
   let exportGate: { entered: ReturnType<typeof deferred<boolean>>; outcome: ReturnType<typeof deferred<ExportOutcome>> } | null = null;
+  let publishGate: { entered: ReturnType<typeof deferred<boolean>>; outcome: ReturnType<typeof deferred<PublishResult>> } | null = null;
   let exportCalls = 0;
 
   const previews: OverviewExportPreview[] = [];
@@ -172,6 +180,14 @@ function fixture(): Fixture {
     },
     publishExport: async (pkg): Promise<PublishResult> => {
       published.push(pkg);
+      const gate = publishGate;
+      if (gate) {
+        // One-shot: a replacement preview may register its own gate while this
+        // publication is still pending.
+        publishGate = null;
+        gate.entered.resolve(true);
+        return gate.outcome.promise;
+      }
       return { ok: true, filename: pkg.filename, savedVia: 'DownloadFallback' };
     },
     now: () => '2026-12-13T00:00:00.000Z',
@@ -247,6 +263,16 @@ function fixture(): Fixture {
           await pending.entered.promise;
         },
         resolve: (outcome) => pending.outcome.resolve(outcome),
+      };
+    },
+    gatePublish: () => {
+      const pending = { entered: deferred<boolean>(), outcome: deferred<PublishResult>() };
+      publishGate = pending;
+      return {
+        entered: async () => {
+          await pending.entered.promise;
+        },
+        resolve: (result) => pending.outcome.resolve(result),
       };
     },
     exportCalls: () => exportCalls,
@@ -664,6 +690,97 @@ describe('createOverviewExportController — confirm', () => {
     await fx.confirm();
     expect(fx.published).toHaveLength(1);
     expect(fx.published[0].sourceProjectRevision).toBe(1);
+  });
+
+  it('suppresses stale publication success feedback and leaves a same-project replacement preview open when dismissed mid-publish', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gateA = fx.gatePublish();
+    const confirmingA = fx.confirm();
+    await gateA.entered();
+    // The user dismisses A and reopens a replacement preview for the same project,
+    // so only the preview id separates the two confirmations.
+    fx.closePreview();
+    await fx.openPreview(PROJECT_A);
+    const closedBefore = fx.closeCount();
+    gateA.resolve({ ok: true, filename: 'stale-a.docx', savedVia: 'DownloadFallback' });
+    await confirmingA;
+    expect(fx.statuses).toEqual([]);
+    expect(fx.closeCount()).toBe(closedBefore);
+    // The replacement preview still publishes and reports its own feedback.
+    await fx.confirm();
+    expect(fx.published).toHaveLength(2);
+    expect(fx.published[1].sourceProjectRevision).toBe(3);
+    expect(fx.statuses).toEqual(['Exported project-a-overview.docx.']);
+    expect(fx.closeCount()).toBe(closedBefore + 1);
+  });
+
+  it('keeps an in-flight replacement confirmation locked and busy when a dismissed publication completes late', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gateA = fx.gatePublish();
+    const confirmingA = fx.confirm();
+    await gateA.entered();
+    fx.closePreview();
+    await fx.openPreview(PROJECT_A);
+    const gateB = fx.gatePublish();
+    const confirmingB = fx.confirm();
+    await gateB.entered();
+    const busyBefore = [...fx.busy()];
+    expect(busyBefore).toEqual([true, false, true]);
+    const closedBefore = fx.closeCount();
+    const exportsBefore = fx.exportCalls();
+    expect(exportsBefore).toBe(2);
+    gateA.resolve({ ok: true, filename: 'stale-a.docx', savedVia: 'DownloadFallback' });
+    await confirmingA;
+    expect(fx.statuses).toEqual([]);
+    expect(fx.closeCount()).toBe(closedBefore);
+    expect(fx.busy()).toEqual(busyBefore);
+    // B is still confirming: a duplicate confirm must remain a no-op.
+    await fx.confirm();
+    expect(fx.exportCalls()).toBe(exportsBefore);
+    expect(fx.published).toHaveLength(2);
+    gateB.resolve({ ok: true, filename: 'fresh-b.docx', savedVia: 'DownloadFallback' });
+    await confirmingB;
+    expect(fx.statuses).toEqual(['Exported fresh-b.docx.']);
+    expect(fx.closeCount()).toBe(closedBefore + 1);
+    expect(fx.busy()).toEqual([true, false, true, false]);
+  });
+
+  it('does not overwrite newer preview feedback when a dismissed publication fails late', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gate = fx.gatePublish();
+    const confirmingA = fx.confirm();
+    await gate.entered();
+    // A is dismissed and a replacement preview on another project completes first.
+    fx.closePreview();
+    fx.setSelectedProject(PROJECT_B);
+    await fx.openPreview(PROJECT_B);
+    await fx.confirm();
+    expect(fx.statuses).toEqual(['Exported project-a-overview.docx.']);
+    const closedBefore = fx.closeCount();
+    gate.resolve({ ok: false, failure: { kind: 'PublicationFailed', detail: 'disk full' } });
+    await confirmingA;
+    expect(fx.statuses).toHaveLength(1);
+    expect(fx.statuses).toEqual(['Exported project-a-overview.docx.']);
+    expect(fx.closeCount()).toBe(closedBefore);
+  });
+
+  it('suppresses stale publication feedback when the selected project changes mid-publish without closing', async () => {
+    const fx = fixture();
+    await fx.openPreview(PROJECT_A);
+    const gate = fx.gatePublish();
+    const confirming = fx.confirm();
+    await gate.entered();
+    // The project switch happens without a modal close.
+    fx.setSelectedProject(PROJECT_B);
+    gate.resolve({ ok: true, filename: 'stale-a.docx', savedVia: 'DownloadFallback' });
+    await confirming;
+    expect(fx.statuses).toEqual([]);
+    expect(fx.closeCount()).toBe(0);
+    // The finally block still clears the confirmation lock for the owning preview.
+    expect(fx.busy()).toEqual([true, false]);
   });
 });
 
