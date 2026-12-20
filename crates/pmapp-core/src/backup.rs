@@ -111,14 +111,74 @@ pub fn sync_parent_dir(_path: &Path) -> Result<(), RepositoryError> {
 // than `NotFound`. `Path::exists()` does neither, so a dangling symlink or an
 // unreadable directory entry used to look like free space.
 
+/// A 64-bit Windows file index (`BY_HANDLE_FILE_INFORMATION`) with the 32-bit
+/// volume serial number that scopes it.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Windows64Identity {
+    volume: u32,
+    file_index: u64,
+}
+
+/// Platform-specific file identity. The tag is significant: a 128-bit Windows
+/// file id and a 64-bit file index are different representations, so
+/// `PartialEq` stays strict and cross-representation matching happens only in
+/// [`FileIdentity::may_alias`].
+#[derive(Debug, Clone, Copy, Eq)]
+enum FileIdentityKind {
+    #[cfg(unix)]
+    Unix { dev: u64, ino: u64 },
+    #[cfg(any(windows, test))]
+    Windows128 {
+        volume: u64,
+        file_id: u128,
+        /// Optional 64-bit identity read from the same handle, used only by
+        /// `FileIdentity::may_alias` to bridge asymmetric fallback.
+        fallback64: Option<Windows64Identity>,
+    },
+    #[cfg(any(windows, test))]
+    Windows64(Windows64Identity),
+    #[cfg(not(any(unix, windows)))]
+    #[allow(dead_code)]
+    Unsupported(std::convert::Infallible),
+}
+
+impl PartialEq for FileIdentityKind {
+    /// Strict tagged equality for ownership checks (`==`,
+    /// `matches_symlink_path`, `remove_if_owned_regular_file`,
+    /// `rename_no_clobber`): a 128-bit file id and a 64-bit file index never
+    /// compare equal here.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            #[cfg(unix)]
+            (Self::Unix { dev: dev_a, ino: ino_a }, Self::Unix { dev: dev_b, ino: ino_b }) => {
+                dev_a == dev_b && ino_a == ino_b
+            }
+            // `fallback64` is deliberately ignored: it only helps `may_alias`
+            // bridge asymmetric fallback, it is not part of the identity.
+            #[cfg(any(windows, test))]
+            (
+                Self::Windows128 { volume: volume_a, file_id: file_id_a, .. },
+                Self::Windows128 { volume: volume_b, file_id: file_id_b, .. },
+            ) => volume_a == volume_b && file_id_a == file_id_b,
+            #[cfg(any(windows, test))]
+            (Self::Windows64(id_a), Self::Windows64(id_b)) => id_a == id_b,
+            #[cfg(not(any(unix, windows)))]
+            (Self::Unsupported(infallible), _) => match *infallible {},
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    }
+}
+
 /// Identity of a regular file, pinned to the underlying file rather than its
-/// name: `(dev, ino)` on Unix and `(volume serial number, 128-bit file id)` on
-/// Windows. Two names share an identity only when they are hard links to the
-/// same file, so a file swapped in under a checked name never matches.
+/// name: `(dev, ino)` on Unix and `(volume serial number, file id)` on Windows.
+/// Two names share an identity only when they are hard links to the same file,
+/// so a file swapped in under a checked name never matches. Platforms with
+/// neither a Unix inode nor a Windows file id report no identity at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileIdentity {
-    volume: u64,
-    file: u128,
+    kind: FileIdentityKind,
 }
 
 impl FileIdentity {
@@ -155,16 +215,35 @@ impl FileIdentity {
         Self::from_symlink_path(path).as_ref() == Some(self)
     }
 
+    /// Cross-representation alias test, used only by [`paths_alias`]: strict
+    /// equality first, then a bridge across asymmetric Windows fallback where
+    /// one handle reported a 128-bit file id and another handle to the same
+    /// file fell back to the 64-bit index. Only verified common identifiers
+    /// bridge the pair — a `fallback64` captured from the same handle, or an
+    /// embedded 64-bit NTFS file index scoped by the same 32-bit volume
+    /// serial — so unrelated same-volume files (notably ReFS ids with no
+    /// captured `fallback64`) never compare as aliases.
+    pub fn may_alias(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        #[cfg(any(windows, test))]
+        if let Some(aliases) = windows_128_aliases_64(&self.kind, &other.kind) {
+            return aliases;
+        }
+        false
+    }
+
     #[cfg(unix)]
     fn query_path(_path: &Path, meta: &fs::Metadata, _follow: bool) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        Some(Self { volume: meta.dev(), file: u128::from(meta.ino()) })
+        Some(Self { kind: FileIdentityKind::Unix { dev: meta.dev(), ino: meta.ino() } })
     }
 
     #[cfg(unix)]
     fn query_file(_file: &fs::File, meta: &fs::Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        Some(Self { volume: meta.dev(), file: u128::from(meta.ino()) })
+        Some(Self { kind: FileIdentityKind::Unix { dev: meta.dev(), ino: meta.ino() } })
     }
 
     /// Windows metadata carries no file id, so the path is opened (sharing
@@ -178,21 +257,85 @@ impl FileIdentity {
 
     #[cfg(windows)]
     fn query_file(file: &fs::File, _meta: &fs::Metadata) -> Option<Self> {
-        let (volume, file) = windows_identity::file_id(file)?;
-        Some(Self { volume, file })
+        windows_identity::file_id(file)
     }
 
-    /// Platforms with neither a Unix inode nor a Windows file id can only
-    /// tell that the path is a regular file.
+    /// Wraps a 64-bit Windows file index as a standalone identity, used when a
+    /// handle yields no usable 128-bit file id.
+    #[cfg(any(windows, test))]
+    fn from_windows_64(id: Windows64Identity) -> Self {
+        Self { kind: FileIdentityKind::Windows64(id) }
+    }
+
+    /// Platforms with neither a Unix inode nor a Windows file id cannot tell
+    /// two regular files apart, so they fail closed and report no identity.
     #[cfg(not(any(unix, windows)))]
     fn query_path(_path: &Path, _meta: &fs::Metadata, _follow: bool) -> Option<Self> {
-        Some(Self { volume: 0, file: 0 })
+        None
     }
 
     #[cfg(not(any(unix, windows)))]
     fn query_file(_file: &fs::File, _meta: &fs::Metadata) -> Option<Self> {
-        Some(Self { volume: 0, file: 0 })
+        None
     }
+}
+
+/// Validates a 64-bit Windows file index, rejecting the all-zero and
+/// all-ones (`FILE_INVALID_FILE_ID`) sentinels.
+#[cfg(any(windows, test))]
+fn windows_file_index_64_raw(volume: u32, high: u32, low: u32) -> Option<Windows64Identity> {
+    let file_index = (u64::from(high) << 32) | u64::from(low);
+    if file_index == 0 || file_index == u64::MAX {
+        return None;
+    }
+    Some(Windows64Identity { volume, file_index })
+}
+
+/// Validates a 128-bit Windows file id, rejecting the all-zero and all-`0xFF`
+/// (`FILE_INVALID_FILE_ID`) sentinels.
+#[cfg(any(windows, test))]
+fn windows_file_id_128(
+    volume: u64,
+    identifier: [u8; 16],
+    fallback64: Option<Windows64Identity>,
+) -> Option<FileIdentity> {
+    let file_id = u128::from_le_bytes(identifier);
+    if file_id == 0 || file_id == u128::MAX {
+        return None;
+    }
+    Some(FileIdentity { kind: FileIdentityKind::Windows128 { volume, file_id, fallback64 } })
+}
+
+/// Bridges a `Windows128` identity and a `Windows64` identity in either order,
+/// returning `None` when neither side is a cross-representation pair.
+///
+/// A captured `fallback64` is exact: it is read from the same handle, so it
+/// matches the same file and rejects distinct files on the same or a different
+/// volume. Without one, the only verified common identifier is an embedded
+/// 64-bit NTFS file index scoped by the same 32-bit volume serial; a ReFS id,
+/// whose upper 64 bits a 64-bit index cannot carry, has nothing comparable and
+/// never aliases a `Windows64` identity, so unrelated same-volume files are not
+/// equated.
+#[cfg(any(windows, test))]
+fn windows_128_aliases_64(left: &FileIdentityKind, right: &FileIdentityKind) -> Option<bool> {
+    let (volume, file_id, fallback64, other64) = match (left, right) {
+        (
+            FileIdentityKind::Windows128 { volume, file_id, fallback64 },
+            FileIdentityKind::Windows64(other64),
+        )
+        | (
+            FileIdentityKind::Windows64(other64),
+            FileIdentityKind::Windows128 { volume, file_id, fallback64 },
+        ) => (*volume, *file_id, *fallback64, *other64),
+        _ => return None,
+    };
+    if let Some(fallback) = fallback64 {
+        return Some(fallback == other64);
+    }
+    // A 128-bit volume serial number only carries the 32-bit serial that the
+    // 64-bit index records, so the comparison is on the low 32 bits.
+    let same_volume = (volume as u32) == other64.volume;
+    Some(same_volume && file_id == u128::from(other64.file_index))
 }
 
 /// Windows file ids and handle-based deletion. Stable `std` exposes neither
@@ -208,8 +351,12 @@ mod windows_identity {
     use windows_sys::Win32::Storage::FileSystem::{
         FileDispositionInfo, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
         SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_ID_INFO,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    use super::{
+        windows_file_id_128, windows_file_index_64_raw, FileIdentity, Windows64Identity,
     };
 
     /// Opens `path` for metadata only, sharing everything so no other writer
@@ -232,14 +379,27 @@ mod windows_identity {
             .open(path)
     }
 
-    /// `(volume serial number, file id)` of an open file. Prefers the 128-bit
-    /// id (unique on ReFS as well as NTFS) and falls back to the 64-bit index
-    /// on file systems that do not report one.
-    pub(super) fn file_id(file: &fs::File) -> Option<(u64, u128)> {
+    /// File identity of an open file. The 64-bit index is read first so a
+    /// 128-bit id can carry it as a `fallback64` bridge; the 128-bit id is
+    /// preferred when it is not a sentinel, and the 64-bit index is used alone
+    /// when the file system reports no usable 128-bit id.
+    pub(super) fn file_id(file: &fs::File) -> Option<FileIdentity> {
         let handle = file.as_raw_handle() as _;
         // SAFETY: `handle` is a valid open handle owned by `file` for the
         // duration of the call, and each buffer is the size passed.
         unsafe {
+            let fallback64: Option<Windows64Identity> = {
+                let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+                if GetFileInformationByHandle(handle, &mut info) == 0 {
+                    None
+                } else {
+                    windows_file_index_64_raw(
+                        info.dwVolumeSerialNumber,
+                        info.nFileIndexHigh,
+                        info.nFileIndexLow,
+                    )
+                }
+            };
             let mut info: FILE_ID_INFO = std::mem::zeroed();
             if GetFileInformationByHandleEx(
                 handle,
@@ -248,15 +408,26 @@ mod windows_identity {
                 std::mem::size_of::<FILE_ID_INFO>() as u32,
             ) != 0
             {
-                return Some((info.VolumeSerialNumber, u128::from_le_bytes(info.FileId.Identifier)));
+                if let Some(id) =
+                    windows_file_id_128(info.VolumeSerialNumber, info.FileId.Identifier, fallback64)
+                {
+                    return Some(id);
+                }
             }
-            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-            if GetFileInformationByHandle(handle, &mut info) != 0 {
-                let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-                return Some((u64::from(info.dwVolumeSerialNumber), u128::from(index)));
-            }
+            fallback64.map(FileIdentity::from_windows_64)
         }
-        None
+    }
+
+    /// Creates `path` exclusively with the access rights needed to write it and
+    /// later delete it through the same handle, so cleanup never unlinks a file
+    /// some other writer swapped onto the name.
+    pub(super) fn create_new_for_write_and_delete(path: &Path) -> std::io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)
     }
 
     /// Marks the file behind `file` for deletion. The handle, not the name,
@@ -295,8 +466,15 @@ pub fn path_is_absent(path: &Path) -> bool {
 }
 
 /// True when the two paths name the same file: equal, resolving to the same
-/// canonical path, or the same [`FileIdentity`] with or without following a
-/// symlink. Never creates anything.
+/// canonical path, or resolving to the same regular file.
+///
+/// On a supported platform with a usable identity on both sides, the identity
+/// comparison covers hard links, symlinks, two symlinks pointing at distinct
+/// hard links of the same regular file, and asymmetric Windows 128-bit/64-bit
+/// fallback representations of one file (via [`FileIdentity::may_alias`]).
+/// When either path is absent or has no usable `FileIdentity` — including on
+/// platforms with neither inodes nor Windows file ids — only raw path equality
+/// and `fs::canonicalize` equality apply. Never creates anything.
 pub fn paths_alias(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -306,21 +484,12 @@ pub fn paths_alias(a: &Path, b: &Path) -> bool {
             return true;
         }
     }
-    // A symlink at either path (following it) and a hard link both share the
-    // target's identity; comparing without following covers hard links.
-    let followed = FileIdentity::from_followed_path;
-    let not_followed = FileIdentity::from_symlink_path;
-    if let (Some(followed_a), Some(not_followed_b)) = (followed(a), not_followed(b)) {
-        if followed_a == not_followed_b {
-            return true;
-        }
-    }
-    if let (Some(not_followed_a), Some(followed_b)) = (not_followed(a), followed(b)) {
-        if not_followed_a == followed_b {
-            return true;
-        }
-    }
-    matches!((not_followed(a), not_followed(b)), (Some(id_a), Some(id_b)) if id_a == id_b)
+    // Following symlinks on both sides resolves every alias of the same regular
+    // file — hard link, symlink, or symlink to a hard link — to one identity.
+    matches!(
+        (FileIdentity::from_followed_path(a), FileIdentity::from_followed_path(b)),
+        (Some(id_a), Some(id_b)) if id_a.may_alias(&id_b)
+    )
 }
 
 /// Deletes a stale *regular* file, leaving anything else alone. A symlink,
@@ -446,21 +615,63 @@ pub fn rename_no_clobber(
 ///
 /// `create_new` refuses an existing file *and* an existing symlink, so a
 /// symlink planted at a staging path can never redirect the write into its
-/// target. On any write or sync error the created file is removed only if it
-/// is still the one this call created.
+/// target. A platform that cannot identify a file is refused before anything is
+/// created, and on any identity, write, or sync error the created file is
+/// removed only if it is still the one this call created. On Windows that is
+/// enforced with handle-based deletion, so a replacement swapped onto `path` is
+/// never touched.
 pub fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<FileIdentity, RepositoryError> {
+    write_new_synced_with(path, bytes, cfg!(any(unix, windows)), FileIdentity::from_file)
+}
+
+/// [`write_new_synced`] with the platform-support check and the identity probe
+/// injected, so the unsupported-platform and identity-failure paths are
+/// reachable in tests on every platform.
+fn write_new_synced_with<F>(
+    path: &Path,
+    bytes: &[u8],
+    supported: bool,
+    identify: F,
+) -> Result<FileIdentity, RepositoryError>
+where
+    F: FnOnce(&fs::File) -> Option<FileIdentity>,
+{
+    if !supported {
+        return Err(RepositoryError::Internal);
+    }
+    #[cfg(windows)]
+    let mut file = windows_identity::create_new_for_write_and_delete(path)
+        .map_err(|_| RepositoryError::Internal)?;
+    #[cfg(not(windows))]
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|_| RepositoryError::Internal)?;
-    let id = FileIdentity::from_file(&file).ok_or(RepositoryError::Internal)?;
+    // Without an identity there is nothing to pin cleanup to. On Windows the
+    // freshly created handle is deleted by handle, never by name; elsewhere the
+    // name is left alone rather than risk unlinking a replacement.
+    let Some(id) = identify(&file) else {
+        #[cfg(windows)]
+        let _ = windows_identity::delete_by_handle(&file);
+        drop(file);
+        return Err(RepositoryError::Internal);
+    };
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
     if written.is_err() {
-        remove_if_owned_regular_file(path, &id);
+        #[cfg(windows)]
+        {
+            let _ = windows_identity::delete_by_handle(&file);
+            drop(file);
+        }
+        #[cfg(not(windows))]
+        {
+            drop(file);
+            remove_if_owned_regular_file(path, &id);
+        }
         return Err(RepositoryError::Internal);
     }
+    drop(file);
     if sync_parent_dir(path).is_err() {
         remove_if_owned_regular_file(path, &id);
         return Err(RepositoryError::Internal);
@@ -490,6 +701,7 @@ mod tests {
         fs::symlink_metadata(path).unwrap().file_type().is_symlink()
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn rename_no_clobber_moves_when_target_absent() {
         let dir = temp_dir("noclobber-move");
@@ -503,6 +715,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn rename_no_clobber_refuses_existing_target() {
         let dir = temp_dir("noclobber-existing");
@@ -522,6 +735,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn rename_no_clobber_preserves_replaced_target_when_source_unlink_fails() {
         let dir = temp_dir("noclobber-unlink-fail");
@@ -708,6 +922,16 @@ mod tests {
         let hard = dir.join("hard");
         fs::hard_link(&staging, &hard).unwrap();
         assert!(paths_alias(&hard, &staging), "a hard link aliases the same inode");
+        assert!(paths_alias(&link, &hard), "a symlink aliases a hard link to its target");
+        assert!(paths_alias(&hard, &link), "aliasing is symmetric");
+
+        // Two symlinks naming distinct hard links of the same file still alias
+        // even though neither pair of canonical paths matches.
+        let link_to_hard = dir.join("link-to-hard");
+        symlink_to(&hard, &link_to_hard);
+        assert!(paths_alias(&link, &link_to_hard), "symlinks to distinct hard links alias");
+        assert!(paths_alias(&link_to_hard, &link), "aliasing is symmetric");
+        assert!(!paths_alias(&link_to_hard, &dir.join("missing")), "a missing path never aliases");
 
         let other = dir.join("other");
         fs::write(&other, b"x").unwrap();
@@ -716,6 +940,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn file_identity_tracks_the_file_not_the_name() {
         let dir = temp_dir("identity-swap");
@@ -745,6 +970,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn remove_if_owned_regular_file_preserves_swapped_in_regular_file() {
         let dir = temp_dir("remove-if-owned-swap");
@@ -767,6 +993,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn rename_no_clobber_refuses_swapped_in_source() {
         let dir = temp_dir("noclobber-swapped-source");
@@ -786,6 +1013,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn paths_alias_detects_hard_link() {
         let dir = temp_dir("alias-hard-link");
@@ -799,6 +1027,209 @@ mod tests {
         assert!(paths_alias(&hard, &staging), "a hard link aliases the same file");
         assert!(paths_alias(&staging, &hard), "aliasing is symmetric");
         assert!(!paths_alias(&other, &staging), "an equal-content copy is a different file");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_file_id_rejects_invalid_sentinels_and_distinguishes_representations() {
+        // Both Windows representations reject the empty and invalid sentinels,
+        // so a file system that reports only sentinels yields no identity.
+        assert_eq!(windows_file_id_128(7, [0u8; 16], None), None, "the all-zero id is a sentinel");
+        assert_eq!(windows_file_id_128(7, [0xffu8; 16], None), None, "FILE_INVALID_FILE_ID is a sentinel");
+        assert_eq!(windows_file_index_64_raw(7, 0, 0), None, "an all-zero index is a sentinel");
+        assert_eq!(
+            windows_file_index_64_raw(7, u32::MAX, u32::MAX),
+            None,
+            "an all-ones index is a sentinel"
+        );
+
+        let raw64 = windows_file_index_64_raw(7, 0, 42).expect("a real index is valid");
+        assert_eq!(raw64, Windows64Identity { volume: 7, file_index: 42 });
+        let id64 = FileIdentity::from_windows_64(raw64);
+        let mut ntfs_identifier = [0u8; 16];
+        ntfs_identifier[..8].copy_from_slice(&42u64.to_le_bytes());
+        let id128_with_fallback =
+            windows_file_id_128(7, ntfs_identifier, Some(raw64)).expect("a real id is valid");
+        let id128_without_fallback =
+            windows_file_id_128(7, ntfs_identifier, None).expect("a real id is valid");
+
+        // Ownership checks use strict tagged equality: the 128-bit id ignores
+        // its `fallback64` bridge, but never equals a 64-bit representation.
+        assert_eq!(
+            id128_with_fallback, id128_without_fallback,
+            "fallback64 must not affect Windows128 equality"
+        );
+        assert_ne!(id128_with_fallback, id64, "a 128-bit id never equals a 64-bit index");
+        assert_eq!(id64, FileIdentity::from_windows_64(raw64));
+        assert_ne!(id64, FileIdentity::from_windows_64(Windows64Identity { volume: 7, file_index: 43 }));
+        assert_ne!(id64, FileIdentity::from_windows_64(Windows64Identity { volume: 8, file_index: 42 }));
+
+        // Alias matching bridges the two representations symmetrically.
+        assert!(id128_with_fallback.may_alias(&id64), "a captured fallback bridges the pair");
+        assert!(id64.may_alias(&id128_with_fallback), "aliasing is symmetric");
+        assert!(id128_without_fallback.may_alias(&id64), "an embedded NTFS id bridges the pair");
+        assert!(id64.may_alias(&id128_without_fallback), "aliasing is symmetric");
+        assert!(id128_without_fallback.may_alias(&id128_with_fallback), "equal ids alias");
+
+        // A mismatching fallback is authoritative: the two handles are
+        // different files, even on the same volume.
+        let other64 = FileIdentity::from_windows_64(Windows64Identity { volume: 7, file_index: 99 });
+        assert!(!id128_with_fallback.may_alias(&other64), "a mismatching fallback must not alias");
+        assert!(!other64.may_alias(&id128_with_fallback), "aliasing is symmetric");
+
+        // Without a fallback, a distinct 64-bit index on the same volume is a
+        // different file, and a distinct volume serial is never bridged.
+        let distinct_ntfs_identifier = {
+            let mut identifier = [0u8; 16];
+            identifier[..8].copy_from_slice(&99u64.to_le_bytes());
+            identifier
+        };
+        let distinct_ntfs =
+            windows_file_id_128(7, distinct_ntfs_identifier, None).expect("a real id is valid");
+        assert!(!distinct_ntfs.may_alias(&id64), "a different NTFS file id must not alias");
+        assert!(!id64.may_alias(&distinct_ntfs), "aliasing is symmetric");
+        let other_volume = FileIdentity::from_windows_64(Windows64Identity { volume: 9, file_index: 42 });
+        assert!(!id128_without_fallback.may_alias(&other_volume), "a different volume serial must not alias");
+        assert!(!other_volume.may_alias(&id128_without_fallback), "aliasing is symmetric");
+
+        // A ReFS id has non-zero upper bits, which the 64-bit index cannot
+        // carry, so the two representations bridge only through the fallback64
+        // read from the same handle: the same file aliases, distinct files on
+        // the same volume do not.
+        let refs_identifier = [0x11u8; 16];
+        let refs_with_fallback =
+            windows_file_id_128(7, refs_identifier, Some(raw64)).expect("a real id is valid");
+        let refs_without_fallback =
+            windows_file_id_128(7, refs_identifier, None).expect("a real id is valid");
+        assert_eq!(
+            refs_with_fallback, refs_without_fallback,
+            "fallback64 must not affect ReFS Windows128 equality"
+        );
+        assert!(refs_with_fallback.may_alias(&refs_without_fallback), "equal ReFS ids alias");
+        assert!(refs_with_fallback.may_alias(&id64), "a captured fallback bridges a ReFS id");
+        assert!(id64.may_alias(&refs_with_fallback), "aliasing is symmetric");
+        assert!(!refs_with_fallback.may_alias(&other64), "a distinct ReFS file must not alias");
+        assert!(!other64.may_alias(&refs_with_fallback), "aliasing is symmetric");
+
+        // Without a captured fallback a ReFS id shares no verified identifier
+        // with any 64-bit index, so unrelated same-volume files stay distinct.
+        assert!(!refs_without_fallback.may_alias(&id64), "an unbridged ReFS id must not alias");
+        assert!(!id64.may_alias(&refs_without_fallback), "aliasing is symmetric");
+        assert!(!refs_without_fallback.may_alias(&other64), "an unbridged ReFS id must not alias");
+        assert!(!other64.may_alias(&refs_without_fallback), "aliasing is symmetric");
+
+        // A different volume serial is never bridged.
+        assert!(!refs_with_fallback.may_alias(&other_volume), "a ReFS id on another volume must not alias");
+        assert!(!other_volume.may_alias(&refs_with_fallback), "aliasing is symmetric");
+        assert!(!refs_without_fallback.may_alias(&other_volume), "a ReFS id on another volume must not alias");
+        assert!(!other_volume.may_alias(&refs_without_fallback), "aliasing is symmetric");
+    }
+
+    #[test]
+    fn write_new_synced_with_rejects_unsupported_platform_without_creating_file() {
+        let dir = temp_dir("write-new-unsupported");
+        let path = dir.join("file");
+        let probed = std::cell::Cell::new(false);
+
+        let result = write_new_synced_with(&path, b"payload", false, |_file| {
+            probed.set(true);
+            None
+        });
+
+        assert_eq!(result.unwrap_err(), RepositoryError::Internal);
+        assert!(path_is_absent(&path), "nothing may be created on an unsupported platform");
+        assert!(!probed.get(), "the identity probe must not run before the platform check");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn write_new_synced_with_identity_failure_preserves_replacement() {
+        let dir = temp_dir("write-new-identity-failure");
+
+        // The created file is moved aside and a replacement takes its name
+        // before identity acquisition fails: cleanup must never delete the
+        // replacement.
+        let swapped = dir.join("swapped");
+        let hook_path = swapped.clone();
+        let hook_moved = dir.join("swapped.moved-away");
+        let hook_moved_target = hook_moved.clone();
+        let result = write_new_synced_with(&swapped, b"payload", true, move |_file| {
+            fs::rename(&hook_path, &hook_moved_target).unwrap();
+            fs::write(&hook_path, b"replacement").unwrap();
+            None
+        });
+        assert_eq!(result.unwrap_err(), RepositoryError::Internal);
+        assert_eq!(
+            fs::read(&swapped).unwrap(),
+            b"replacement".to_vec(),
+            "a replacement swapped onto the name must survive cleanup"
+        );
+        #[cfg(windows)]
+        assert!(path_is_absent(&hook_moved), "the created handle is deleted by handle, not by name");
+
+        // Without a swap the created file is cleaned up: on Windows through the
+        // handle itself, and on Unix the name is left alone because cleanup
+        // cannot be pinned to a verified identity.
+        let clean = dir.join("clean");
+        let result = write_new_synced_with(&clean, b"payload", true, |_file| None);
+        assert_eq!(result.unwrap_err(), RepositoryError::Internal);
+        #[cfg(windows)]
+        assert!(path_is_absent(&clean), "the empty created file must not be left behind");
+        #[cfg(not(windows))]
+        assert!(
+            is_regular_file(&clean),
+            "without an identity the name must not be unlinked blindly"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn remove_if_owned_regular_file_unlinks_only_target_hard_link() {
+        let dir = temp_dir("remove-if-owned-hard-link");
+        let original = dir.join("original");
+        let hard = dir.join("hard");
+        let id = write_new_synced(&original, b"ours").unwrap();
+        fs::hard_link(&original, &hard).unwrap();
+        assert_eq!(
+            FileIdentity::from_symlink_path(&hard),
+            Some(id),
+            "a hard link shares the original file's identity"
+        );
+
+        assert!(remove_if_owned_regular_file(&hard, &id), "the named hard link is ours to remove");
+        assert!(path_is_absent(&hard), "the named hard link must be gone");
+        assert_eq!(fs::read(&original).unwrap(), b"ours".to_vec(), "the original link must survive");
+        assert_eq!(FileIdentity::from_symlink_path(&original), Some(id), "the file identity is unchanged");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    #[test]
+    fn unsupported_platform_identity_fails_closed() {
+        let dir = temp_dir("unsupported-identity");
+        let file = dir.join("file");
+        let other = dir.join("other");
+        fs::write(&file, b"x").unwrap();
+        fs::write(&other, b"y").unwrap();
+
+        // Without inodes or Windows file ids, every regular file would look
+        // identical, so no identity is reported at all.
+        assert_eq!(FileIdentity::from_symlink_path(&file), None);
+        assert_eq!(FileIdentity::from_file(&fs::File::open(&file).unwrap()), None);
+
+        let unsupported = dir.join("unsupported");
+        assert_eq!(write_new_synced(&unsupported, b"payload").unwrap_err(), RepositoryError::Internal);
+        assert!(path_is_absent(&unsupported), "a refused write must not create the file");
+
+        assert!(paths_alias(&file, &file), "a path still aliases itself");
+        assert!(paths_alias(&dir.join(".").join("file"), &file), "canonical paths still alias");
+        assert!(!paths_alias(&file, &other), "path equality alone must not alias distinct files");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -836,6 +1267,23 @@ mod tests {
         assert!(paths_alias(&link, &target), "a symlink aliases its target");
         assert_eq!(write_new_synced(&link, b"payload").unwrap_err(), RepositoryError::Internal);
         assert_eq!(fs::read(&target).unwrap(), b"target-bytes".to_vec(), "nothing may be written through the link");
+
+        // A symlink to a *different* hard link of our file still aliases it,
+        // which canonical paths alone cannot see.
+        let hard = dir.join("hard");
+        fs::hard_link(&target, &hard).unwrap();
+        assert!(paths_alias(&link, &hard), "a symlink aliases a hard link to its target");
+        assert!(paths_alias(&hard, &link), "aliasing is symmetric");
+        let link_to_hard = dir.join("link-to-hard");
+        if try_symlink_file(&hard, &link_to_hard).is_some() {
+            assert!(paths_alias(&link, &link_to_hard), "symlinks to distinct hard links alias");
+            assert!(paths_alias(&link_to_hard, &link), "aliasing is symmetric");
+            assert_eq!(
+                FileIdentity::from_symlink_path(&link_to_hard),
+                None,
+                "a symlink to a hard link is still not a regular-file identity"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

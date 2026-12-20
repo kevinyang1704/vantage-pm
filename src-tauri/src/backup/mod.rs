@@ -3287,6 +3287,152 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // Runs on every platform: package aliasing goes through `paths_alias`, which
+    // uses a Unix `(dev, ino)` or a Windows file id, so a distinct hard-link name
+    // for the staging file is refused on the Windows CI runner too.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn restore_rejects_hard_linked_package_aliasing_staging() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-hard-link-alias").await;
+        fs::create_dir_all(&backup_dir).unwrap();
+        let staging = backup_dir.join("restore-staging.sqlite");
+
+        // The package *is* the staging file under a different name: a distinct
+        // package name whose storage is the same regular file must be refused
+        // before its bytes are staged over it.
+        let package = build_valid_package(&dir);
+        let archive_bytes = fs::read(&package).unwrap();
+        fs::write(&staging, &archive_bytes).unwrap();
+        let hard_link = dir.join("hard-link-package.pmapp");
+        fs::hard_link(&staging, &hard_link).unwrap();
+        assert_ne!(hard_link, staging, "the hard link must be a distinct name");
+        let digest = inspect_candidate(&hard_link).unwrap().confirmation_digest;
+
+        let err = restore_from_candidate(&runtime, &hard_link, &db_path, &backup_dir)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::InvalidRequest);
+        assert_eq!(fs::read(&staging).unwrap(), archive_bytes, "the aliased staging file must not change");
+        assert_eq!(fs::read(&hard_link).unwrap(), archive_bytes, "the aliased package must not change");
+        assert!(runtime.is_open(), "a refused restore must not close the runtime");
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+
+        let err = restore_package(&runtime, &hard_link, &db_path, &backup_dir, &digest)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::InvalidRequest);
+        assert_eq!(fs::read(&staging).unwrap(), archive_bytes, "the aliased staging file must not change");
+        assert_eq!(fs::read(&hard_link).unwrap(), archive_bytes, "the aliased package must not change");
+        assert!(runtime.is_open(), "a refused restore must not close the runtime");
+        assert!(!runtime.is_intake_paused());
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Runs on every platform: the staged candidate is caught by its
+    // `FileIdentity` (Unix `(dev, ino)`, Windows file id) rather than by a
+    // symlink, so the swap is detected on the Windows CI runner too.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn restore_from_candidate_rejects_staging_replaced_with_regular_db_after_close() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-staging-swapped-db").await;
+        let package = build_valid_package(&dir);
+        let replacement_db = dir.join("replacement.sqlite");
+        seeded_external_db(&replacement_db, "0198b000-0000-7000-8000-0000000000b6", "Replacement");
+        let replacement_bytes = fs::read(&replacement_db).unwrap();
+
+        fs::create_dir_all(&backup_dir).unwrap();
+        let staging = backup_dir.join("restore-staging.sqlite");
+        let mut hooks = RestoreHooks::default();
+        let (hook_staging, hook_replacement) = (staging.clone(), replacement_db.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::AfterClose {
+                return None;
+            }
+            // The staged candidate is replaced with a *different* regular
+            // database; promoting it would install (and open) the wrong file.
+            let (staging, replacement) = (hook_staging.clone(), hook_replacement.clone());
+            Some(Box::pin(async move {
+                fs::rename(&replacement, &staging).unwrap();
+            }) as StageWork)
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(runtime.is_open(), "the live database must be reopened");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists(), "the recovered database needs no recovery marker");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert_eq!(
+            fs::read(&staging).unwrap(),
+            replacement_bytes,
+            "the replacement swapped onto staging must survive untouched"
+        );
+        assert!(
+            path_is_absent(&append_suffix(&staging, "-wal")),
+            "the replacement must never be opened"
+        );
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Runs on every platform: the swap happens after the live database moved to
+    // `.prior`, so this exercises the no-clobber promote on regular files.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn restore_from_candidate_rolls_back_when_staging_replaced_with_regular_db_before_promote() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-staging-swapped-promote").await;
+        let package = build_valid_package(&dir);
+        let replacement_db = dir.join("replacement.sqlite");
+        seeded_external_db(&replacement_db, "0198b000-0000-7000-8000-0000000000b7", "Replacement");
+        let replacement_bytes = fs::read(&replacement_db).unwrap();
+
+        fs::create_dir_all(&backup_dir).unwrap();
+        let staging = backup_dir.join("restore-staging.sqlite");
+        let mut hooks = RestoreHooks::default();
+        let (hook_staging, hook_replacement) = (staging.clone(), replacement_db.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::BeforePromote {
+                return None;
+            }
+            // The live database has already moved to `.prior`: swapping a
+            // different regular database onto staging must abort the promote
+            // and roll the prior copy back.
+            let (staging, replacement) = (hook_staging.clone(), hook_replacement.clone());
+            Some(Box::pin(async move {
+                fs::rename(&replacement, &staging).unwrap();
+            }) as StageWork)
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(runtime.is_open(), "the prior database must be rolled back and reopened");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists(), "a recovered rollback clears the recovery marker");
+        assert!(path_is_absent(&append_suffix(&db_path, ".prior")), "the prior copy was rolled back");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+        assert_eq!(
+            fs::read(&staging).unwrap(),
+            replacement_bytes,
+            "the replacement swapped onto staging must survive untouched"
+        );
+        assert!(
+            path_is_absent(&append_suffix(&staging, "-wal")),
+            "the replacement must never be opened"
+        );
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn restore_from_candidate_preserves_unexpected_db_file_and_prior_on_promote_collision() {
         let (dir, db_path, backup_dir, runtime) = live_runtime("restore-promote-collision").await;
