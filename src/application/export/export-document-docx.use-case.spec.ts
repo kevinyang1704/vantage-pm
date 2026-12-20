@@ -9,7 +9,10 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import JSZip from 'jszip';
-import type { OutlineVisibleScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, OutlineVisibleScope } from '../../contracts/view-scope';
+import { createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
+import type { ForecastResult } from '../../domain/forecast/forecast-result';
+import { resolveForecastSummaryScope } from './project-document';
 import type { ExportDocxResult, ExportGanttPptxResult } from '../../contracts/export-protocol';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
@@ -547,5 +550,211 @@ describe('Feature 1-Pager DOCX content (BF-29d1d7ab)', () => {
     if (!request || request.type !== 'ExportDocx') throw new Error('expected an ExportDocx request');
     expect(request.metadataRows).toBeUndefined();
     expect(request.dependencyLines).toBeUndefined();
+  });
+});
+
+
+/* ── Forecast summary DOCX export (FP-68a77f18) ───────────────────────────── */
+
+describe('ForecastSummary DOCX export', () => {
+  const FP = '019ffe40-0000-7000-8000-000000000001';
+  const THEME_F = '019ffe40-0000-7000-8000-000000000010';
+  const F1 = '019ffe40-0000-7000-8000-000000000011';
+  const F2 = '019ffe40-0000-7000-8000-000000000012';
+  const MISSING = '019ffe40-0000-7000-8000-000000000013';
+
+  const forecastNodes: readonly Node[] = [
+    createNode({ id: THEME_F, projectId: FP, position: 0n, title: 'Payments Theme', nodeType: 'Theme' }),
+    createNode({ id: F1, projectId: FP, parentId: THEME_F, position: 0n, title: 'Checkout', nodeType: 'Feature', effortPoints: 10 }),
+    createNode({ id: F2, projectId: FP, parentId: THEME_F, position: 1n, title: 'Refunds', nodeType: 'Feature', effortPoints: 10 }),
+  ];
+
+  const forecastPlan = createForecastPlan({
+    projectId: FP,
+    selectedFeatureIds: [F1, F2, MISSING],
+    blockedFeatureIds: [F1],
+    planningLevel: 'Feature',
+    configuration: {
+      pointsPerSprint: 10,
+      sprintLengthDays: 14,
+      cadence: 'fixed-contiguous',
+      startSprintOrdinal: 10,
+      startDate: '2026-09-07',
+    },
+    policyVersion: 'shared-capacity-v1',
+    parallelGroups: [],
+  });
+
+  const conditionalResult: ForecastResult = {
+    state: 'conditional',
+    projectId: FP,
+    projectRevision: PROJECT_REVISION,
+    policyVersion: 'shared-capacity-v1',
+    materialFingerprint: 'fp',
+    coverage: { selectedCount: 3, estimatedCount: 2, ratio: { numerator: 2, denominator: 3 } },
+    totalKnownPoints: 20,
+    arithmetic: {
+      totalPoints: 20,
+      pointsPerSprint: 10,
+      requiredSprints: { numerator: 2, denominator: 1 },
+      occupiedSprints: 2,
+      completionSprint: 11,
+      completionDate: '2026-09-20',
+      sprintLengthDays: 14,
+      startSprintOrdinal: 10,
+      startDate: '2026-09-07',
+    },
+    assumptions: {
+      policyVersion: 'shared-capacity-v1',
+      cadence: 'fixed-contiguous',
+      groupingPremise: 'sequential-only',
+      rounding: 'ceil-once',
+    },
+    issues: [{ code: 'CONDITIONAL_BLOCKER', field: 'blockedFeatureIds', message: 'Blocked items present' }],
+    allocation: {
+      timelines: [
+        {
+          featureId: F1,
+          estimate: 10,
+          isMilestone: false,
+          startOffset: { numerator: 0, denominator: 1 },
+          finishOffset: { numerator: 1, denominator: 1 },
+          startSprintOrdinal: 10,
+          completionSprintOrdinal: 10,
+          startDate: '2026-09-07',
+          completionDate: '2026-09-20',
+          parallelGroupIndex: null,
+        },
+        {
+          featureId: F2,
+          estimate: 10,
+          isMilestone: false,
+          startOffset: { numerator: 1, denominator: 1 },
+          finishOffset: { numerator: 2, denominator: 1 },
+          startSprintOrdinal: 11,
+          completionSprintOrdinal: 11,
+          startDate: '2026-09-21',
+          completionDate: '2026-10-04',
+          parallelGroupIndex: null,
+        },
+      ],
+      events: [],
+    },
+  };
+
+  const withheldResult: ForecastResult = {
+    ...conditionalResult,
+    state: 'incomplete',
+    arithmetic: null,
+    coverage: { selectedCount: 3, estimatedCount: 0, ratio: { numerator: 0, denominator: 1 } },
+    totalKnownPoints: 0,
+    issues: [{ code: 'MISSING_ESTIMATE', field: 'estimates', message: 'One or more items have no estimate.' }],
+    allocation: null,
+  };
+
+  function forecastScope(result: ForecastResult): ForecastSummaryScope {
+    return resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      nodes: forecastNodes,
+      plan: forecastPlan,
+      result,
+    });
+  }
+
+  function input(result: ForecastResult): ExportDocumentDocxUseCaseInput {
+    return {
+      scope: forecastScope(result),
+      phases: [],
+      nodes: forecastNodes,
+      projectName: 'Forecast Project',
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      generatedAt: '2026-08-24T00:00:00Z',
+      locale: 'en-US',
+    };
+  }
+
+  function xmlFromBytes(bytes: ArrayBuffer): Promise<string> {
+    return JSZip.loadAsync(bytes).then((zip) => zip.file('word/document.xml')!.async('string'));
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('names Forecast exports <slug>-forecast.docx and leaves other kinds as <slug>-project.docx', () => {
+    expect(buildDocumentDocxFilename('Forecast Project', 'ForecastSummary')).toBe('forecast-project-forecast.docx');
+    expect(buildDocumentDocxFilename('Forecast Project')).toBe('forecast-project-project.docx');
+    expect(buildDocumentDocxFilename('Forecast Project', 'OutlineVisible')).toBe('forecast-project-project.docx');
+    expect(buildDocumentDocxFilename('Forecast Project', 'GanttVisible')).toBe('forecast-project-project.docx');
+  });
+
+  it('produces a valid DOCX for a conditional Forecast scope with callouts, milestones and ranked rows', async () => {
+    const result = await exportDocumentDocx(input(conditionalResult));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    expect(result.value.filename).toBe('forecast-project-forecast.docx');
+
+    const validation = await validateDocx(result.value.bytes);
+    expect(validation.valid).toBe(true);
+    expect(validation.isZip).toBe(true);
+
+    const text = validation.extractedText.join('\n');
+    expect(text).toContain('Forecast Summary');
+    // The oracle extracts raw <w:t> text, so `&` stays XML-escaped.
+    expect(text).toContain('Forecast Completion &amp; Assumptions');
+    expect(text).toContain('Conditional (blocked items)');
+    expect(text).toContain('Sprint 11 (2026-09-20)');
+    expect(text).toContain('shared-capacity-v1 · fixed-contiguous · sequential-only · ceil-once');
+    expect(text).toContain('Policy &amp; cadence');
+    expect(text).toContain('Conditional Forecast — Active Blockers');
+    expect(text).toContain('Checkout — blocked (no delay assumed)');
+    expect(text).toContain('Delivery Milestones');
+    expect(text).toContain('Sprint 10');
+    expect(text).toContain('Ranked Schedule');
+    expect(text).toContain('Blocked (conditional)');
+    expect(text).toContain('(removed Feature)');
+    // A summary document never reports a meaningless outline section count.
+    expect(text).not.toContain('0 Sections');
+
+    // Callouts and tables must each be separated by a paragraph, otherwise Word
+    // merges adjacent <w:tbl> elements.
+    const xml = await xmlFromBytes(result.value.bytes);
+    expect(xml).toContain('<w:tbl>');
+    expect(xml).not.toContain('</w:tbl><w:tbl');
+    expect(xml).toMatch(/<\/w:tbl><w:p[ >]/);
+  });
+
+  it('produces a valid DOCX for an incomplete/withheld Forecast scope', async () => {
+    const result = await exportDocumentDocx(input(withheldResult));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    const validation = await validateDocx(result.value.bytes);
+    expect(validation.valid).toBe(true);
+
+    const text = validation.extractedText.join('\n');
+    expect(text).toContain('Incomplete');
+    expect(text).toContain('Withheld');
+    expect(text).toContain('Scope Notes &amp; Exclusions');
+    // The note uses the singular planning-level noun, per the projection contract.
+    expect(text).toContain('3 unestimated feature excluded from ready timelines.');
+    expect(text).toContain('One or more items have no estimate.');
+    expect(text).toContain('No shipping milestones available');
+
+    const xml = await xmlFromBytes(result.value.bytes);
+    expect(xml).not.toContain('</w:tbl><w:tbl');
+    // The `&` in the callout title is XML-escaped inside the document part.
+    expect(xml).toContain('Scope Notes &amp; Exclusions');
+  });
+
+  it('renders byte-identical word/document.xml across repeated runs with the same generatedAt', async () => {
+    const first = await exportDocumentDocx(input(conditionalResult));
+    const second = await exportDocumentDocx(input(conditionalResult));
+    if (!first.ok || !second.ok) throw new Error('expected both Forecast exports to succeed');
+
+    const xml1 = await xmlFromBytes(first.value.bytes);
+    const xml2 = await xmlFromBytes(second.value.bytes);
+    expect(xml1).toBe(xml2);
   });
 });

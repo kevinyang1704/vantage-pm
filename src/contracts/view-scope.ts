@@ -12,12 +12,16 @@
  */
 
 import type { GanttWindowScope } from './gantt';
+import type { ForecastNodeLevel, ForecastPlan } from '../domain/forecast/forecast-plan.entity';
+import type { ForecastResult } from '../domain/forecast/forecast-result';
+import type { DeliveryMilestone } from '../application/forecast/delivery-board-projection';
 
 export type ScopeExclusionReason =
   | 'collapsed'
   | 'zoom-out-of-scope'
   | 'undated'
-  | 'out-of-window';
+  | 'out-of-window'
+  | 'unestimated';
 
 export interface ScopeExclusion {
   readonly nodeId: string;
@@ -55,4 +59,24 @@ export interface GanttVisibleScope {
   readonly collapsedCount: number;
 }
 
-export type ViewScope = OutlineVisibleScope | VisualFocusScope | GanttVisibleScope;
+/**
+ * Forecast view projection scope (G4 cross-view parity): the settled forecast
+ * plan/result plus the delivery milestones and conditional blockers derived
+ * from it. Pure derived projection — every figure is carried through from the
+ * forecast domain functions verbatim, never recomputed here.
+ */
+export interface ForecastSummaryScope {
+  readonly kind: 'ForecastSummary';
+  readonly projectId: string;
+  readonly projectRevision: number;
+  readonly planningLevel: ForecastNodeLevel;
+  readonly orderedNodeIds: readonly string[];
+  readonly plan: ForecastPlan;
+  readonly result: ForecastResult;
+  readonly milestones: readonly DeliveryMilestone[];
+  readonly blockedItemIds: readonly string[];
+  readonly blockedItemTitles: readonly string[];
+  readonly unestimatedCount: number;
+}
+
+export type ViewScope = OutlineVisibleScope | VisualFocusScope | GanttVisibleScope | ForecastSummaryScope;

@@ -11,7 +11,8 @@
  * their contract shapes). Undated-excluded segment is omitted when zero.
  */
 
-import type { ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import type { ForecastNodeLevel } from '../../domain/forecast/forecast-plan.entity';
 import type { NodeType } from '../../domain/tree/node.entity';
 import type { DocxExportPreviewSummary } from '../../contracts/document';
 
@@ -46,11 +47,42 @@ export function appendDocxPreviewToSentence(baseSentence: string, summary: DocxE
   return [baseSentence, ...formatDocxPreviewSegments(summary)].join(' · ');
 }
 
+/** Singular noun per forecast planning level (scope-size segment). */
+export const PLANNING_LEVEL_NOUN: Readonly<Record<ForecastNodeLevel, string>> = Object.freeze({
+  Theme: 'theme',
+  Component: 'component',
+  Feature: 'feature',
+});
+
+/**
+ * Forecast summary segments: included scope items at the plan's planning
+ * level, delivery milestones, conditional blockers (> 0), unestimated
+ * exclusions (> 0). Every count is read from the resolved scope verbatim.
+ */
+export function formatForecastSummaryScopeSegments(scope: ForecastSummaryScope): readonly string[] {
+  const segments: string[] = [
+    pluralize(scope.orderedNodeIds.length, PLANNING_LEVEL_NOUN[scope.planningLevel]),
+    pluralize(scope.milestones.length, 'delivery milestone'),
+  ];
+  if (scope.blockedItemIds.length > 0) {
+    segments.push(pluralize(scope.blockedItemIds.length, 'conditional blocker'));
+  }
+  if (scope.unestimatedCount > 0) {
+    segments.push(`${scope.unestimatedCount} unestimated excluded`);
+  }
+  return segments;
+}
+
 export function formatExportScopeSentence(
   scope: ViewScope,
   nodes: readonly ScopeNodeRef[],
   docxSummary?: DocxExportPreviewSummary,
 ): string {
+  if (scope.kind === 'ForecastSummary') {
+    const forecastBase = formatForecastSummaryScopeSegments(scope).join(' · ');
+    return docxSummary ? appendDocxPreviewToSentence(forecastBase, docxSummary) : forecastBase;
+  }
+
   const nodeTypeById = new Map(nodes.map((n) => [n.id, n.nodeType]));
 
   let themeCount = 0;

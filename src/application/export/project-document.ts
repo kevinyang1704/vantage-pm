@@ -15,12 +15,20 @@
  */
 
 import type { DeliveryStatus, Node } from '../../domain/tree/node.entity';
+import { createForecastPlan, type ForecastNodeLevel, type ForecastPlan } from '../../domain/forecast/forecast-plan.entity';
+import type { ForecastResult } from '../../domain/forecast/forecast-result';
+import {
+  buildDeliveryBoard,
+  type DeliverySourceRow,
+} from '../forecast/delivery-board-projection';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
 import type { Phase } from '../../domain/phase/phase.entity';
 import type {
+  DocumentCallout,
   DocumentProjection,
   DocumentSectionNode,
+  DocumentSummaryTable,
   DocxExportOptions,
   DocxExportPreviewSummary,
   DocxProjectionCounts,
@@ -33,8 +41,8 @@ import {
   resolveDocxExportOptions,
   sanitizeDocxXmlText,
 } from '../../contracts/document';
-import type { ViewScope } from '../../contracts/view-scope';
-import { projectDocument } from '../document/document.projection';
+import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import { projectDocument, type ProjectDocumentInput } from '../document/document.projection';
 import { deriveNodeSchedule } from '../../domain/tree/schedule.policy';
 import { resolveEffectiveField } from '../../domain/tree/field-inheritance.policy';
 import { formatNodeTypeTag } from '../../domain/tree/node-type.policy';
@@ -286,7 +294,7 @@ export interface SummarizeDocxExportPreviewInput {
 export function summarizeDocxExportCounts(
   input: Omit<SummarizeDocxExportPreviewInput, 'options'>,
 ): DocxProjectionCounts {
-  const projection = projectDocument({
+  const projection = projectExportDocument({
     projectId: '',
     projectRevision: input.scope.projectRevision,
     projectName: '',
@@ -303,4 +311,371 @@ export function summarizeDocxExportCounts(
 
 export function summarizeDocxExportPreview(input: SummarizeDocxExportPreviewInput): DocxExportPreviewSummary {
   return applyDocxOptionsToPreview(summarizeDocxExportCounts(input), input.options);
+}
+
+/* ── Forecast view export scope + Word summary projection (G4 parity) ────────
+   The Forecast view exports its own projection: live completion dates,
+   assumptions, conditional blockers, delivery milestones and the ranked
+   schedule. Every figure is carried through verbatim from the settled
+   `ForecastResult` / `ForecastPlan`; this module only arranges them. */
+
+/** Singular planning-level noun for scope notes. */
+const FORECAST_LEVEL_NOUN: Record<ForecastNodeLevel, string> = {
+  Theme: 'theme',
+  Component: 'component',
+  Feature: 'feature',
+};
+
+/** Display label per ForecastResult.state (carried through, never recomputed). */
+const FORECAST_STATE_LABEL: Record<ForecastResult['state'], string> = {
+  ready: 'Ready',
+  conditional: 'Conditional (blocked items)',
+  incomplete: 'Incomplete',
+  empty: 'Empty',
+  'zero-work': 'Zero work',
+  invalid: 'Invalid',
+  overflow: 'Overflow',
+};
+
+export interface ResolveForecastSummaryScopeInput {
+  readonly projectId: string;
+  readonly projectRevision: number;
+  readonly nodes: readonly Node[];
+  readonly plan: ForecastPlan;
+  readonly result: ForecastResult;
+  /** Milestone group label per scope item; defaults to the settled `nodes` ancestor walk. */
+  readonly groupTitle?: (id: string) => string | null;
+}
+
+/**
+ * Derive the Forecast export scope from one settled snapshot.
+ *
+ * Milestones come from `buildDeliveryBoard` (shipping sprints only); the
+ * blocker lists keep only selected items that exist in `nodes`, match the
+ * plan's planning level and are not delivered — exactly the membership rule
+ * `normalizeForecastInputs` applies with `today`, so the scope stays aligned
+ * with `ForecastResult.state`. Removed/retyped references stay in
+ * `orderedNodeIds` so the Ranked Schedule still shows them as invalid.
+ */
+export function resolveForecastSummaryScope(input: ResolveForecastSummaryScopeInput): ForecastSummaryScope {
+  const { plan, result } = input;
+  const level = plan.planningLevel;
+  const nodeById = new Map(input.nodes.map((n) => [n.id, n] as const));
+
+  const rows: DeliverySourceRow[] = plan.selectedFeatureIds.map((id) => {
+    const node = nodeById.get(id);
+    if (node && node.nodeType === level) {
+      return {
+        id: node.id,
+        title: node.title,
+        effortPoints: node.effortPoints,
+        effortPointsDone: node.effortPointsDone,
+        deliveryStatus: node.deliveryStatus,
+      };
+    }
+    return {
+      id,
+      title: node?.title ?? `(removed ${level})`,
+      effortPoints: null,
+      invalid: true,
+    };
+  });
+
+  const groupTitle =
+    input.groupTitle ??
+    ((id: string): string | null => {
+      const seen = new Set<string>();
+      let parentId = nodeById.get(id)?.parentId ?? null;
+      while (parentId !== null && !seen.has(parentId)) {
+        seen.add(parentId);
+        const parent = nodeById.get(parentId);
+        if (!parent) return null;
+        if (parent.nodeType === 'Theme' || parent.nodeType === 'Component') return parent.title;
+        parentId = parent.parentId;
+      }
+      return null;
+    });
+
+  const board = buildDeliveryBoard({ result, plan, rows, groupTitle });
+  const milestones = Object.freeze(board.milestones.filter((milestone) => milestone.ships));
+
+  const blockedFeatureIds = new Set(plan.blockedFeatureIds);
+  const seenBlocked = new Set<string>();
+  const blockedItemIds: string[] = [];
+  const blockedItemTitles: string[] = [];
+  for (const id of plan.selectedFeatureIds) {
+    if (seenBlocked.has(id) || !blockedFeatureIds.has(id)) continue;
+    seenBlocked.add(id);
+    const node = nodeById.get(id);
+    if (!node || node.nodeType !== level || node.deliveryStatus === 'delivered') continue;
+    blockedItemIds.push(id);
+    blockedItemTitles.push(node.title);
+  }
+
+  const unestimatedCount = Math.max(
+    0,
+    result.coverage.selectedCount - result.coverage.estimatedCount,
+  );
+
+  return Object.freeze({
+    kind: 'ForecastSummary' as const,
+    projectId: input.projectId,
+    projectRevision: input.projectRevision,
+    planningLevel: level,
+    orderedNodeIds: Object.freeze([...plan.selectedFeatureIds]),
+    plan,
+    result,
+    milestones,
+    blockedItemIds: Object.freeze(blockedItemIds),
+    blockedItemTitles: Object.freeze(blockedItemTitles),
+    unestimatedCount,
+  });
+}
+
+export type ForecastExportScopeResolution =
+  | Readonly<{ ok: true; scope: ForecastSummaryScope }>
+  | Readonly<{ ok: false; cause: string }>;
+
+export interface ResolveForecastViewExportInput {
+  readonly projectId: string;
+  readonly projectRevision: number;
+  readonly nodes: readonly Node[];
+  readonly plan: ForecastPlan | null;
+  readonly result: ForecastResult | null;
+  readonly pending: boolean;
+  readonly error: string | null;
+  readonly groupTitle?: (id: string) => string | null;
+}
+
+/**
+ * Resolve the Forecast export scope from the live forecast state, refusing to
+ * export anything that is still updating, errored, missing, or settled at
+ * another project revision (G4 parity: never stale projections).
+ */
+export function resolveForecastViewExport(
+  input: ResolveForecastViewExportInput,
+): ForecastExportScopeResolution {
+  if (input.pending) {
+    return Object.freeze({ ok: false as const, cause: 'The forecast is still updating. Try again in a moment.' });
+  }
+  if (input.error) {
+    return Object.freeze({ ok: false as const, cause: input.error });
+  }
+  if (
+    !input.result ||
+    input.result.projectId !== input.projectId ||
+    input.result.projectRevision !== input.projectRevision
+  ) {
+    return Object.freeze({
+      ok: false as const,
+      cause: 'The forecast has not settled for the current revision. Try again in a moment.',
+    });
+  }
+  if (input.plan !== null && input.plan.projectId !== input.projectId) {
+    return Object.freeze({ ok: false as const, cause: 'The forecast plan does not match the active project.' });
+  }
+  const effectivePlan = input.plan ?? createForecastPlan({ projectId: input.projectId });
+  return Object.freeze({
+    ok: true as const,
+    scope: resolveForecastSummaryScope({
+      projectId: input.projectId,
+      projectRevision: input.projectRevision,
+      nodes: input.nodes,
+      plan: effectivePlan,
+      result: input.result,
+      groupTitle: input.groupTitle,
+    }),
+  });
+}
+
+/**
+ * Project the Forecast export scope into a DocumentProjection. Pure: zero
+ * forecast arithmetic and no clock read — every figure is carried through
+ * from the settled `ForecastResult`, `ForecastPlan` and `buildDeliveryBoard`.
+ */
+export function projectForecastSummaryDocument(
+  input: Omit<ProjectDocumentInput, 'scope'> & { readonly scope: ForecastSummaryScope },
+): DocumentProjection {
+  const scope = input.scope;
+  const plan = scope.plan;
+  const result = scope.result;
+  const arithmetic = result.arithmetic;
+  const configuration = plan.configuration;
+  const level = plan.planningLevel;
+  const levelNoun = FORECAST_LEVEL_NOUN[level];
+  const nodeById = new Map(input.nodes.map((n) => [n.id, n] as const));
+  const timelineById = new Map(
+    (result.allocation?.timelines ?? []).map((timeline) => [timeline.featureId, timeline] as const),
+  );
+
+  const callouts: DocumentCallout[] = [];
+  if (scope.blockedItemIds.length > 0) {
+    const lines: string[] = ['Blocked items are scheduled with no assumed delay, so completion dates may slip.'];
+    for (let i = 0; i < scope.blockedItemIds.length; i++) {
+      const title = sanitizeDocxXmlText(scope.blockedItemTitles[i] ?? scope.blockedItemIds[i]);
+      lines.push(`${title} — blocked (no delay assumed)`);
+    }
+    callouts.push(
+      Object.freeze({
+        tone: 'warning' as const,
+        title: sanitizeDocxXmlText('Conditional Forecast — Active Blockers'),
+        lines: Object.freeze(lines),
+      }),
+    );
+  }
+
+  const noteLines: string[] = [];
+  if (scope.unestimatedCount > 0) {
+    noteLines.push(`${scope.unestimatedCount} unestimated ${levelNoun} excluded from ready timelines.`);
+  }
+  for (const issue of result.issues) {
+    if (issue.code === 'CONDITIONAL_BLOCKER') continue;
+    noteLines.push(sanitizeDocxXmlText(issue.message));
+  }
+  if (noteLines.length > 0) {
+    callouts.push(
+      Object.freeze({
+        tone: 'info' as const,
+        title: 'Scope Notes & Exclusions',
+        lines: Object.freeze(noteLines),
+      }),
+    );
+  }
+
+  const completionValue =
+    arithmetic && arithmetic.completionSprint !== null && arithmetic.completionDate !== null
+      ? `Sprint ${arithmetic.completionSprint} (${arithmetic.completionDate})${
+          arithmetic.asOfDate ? ` · as of ${arithmetic.asOfDate}` : ''
+        }`
+      : 'Withheld';
+  const completionRows: (readonly string[])[] = [
+    ['State', FORECAST_STATE_LABEL[result.state]],
+    ['Completion', completionValue],
+    ['Planning level', level],
+    [
+      'Scope coverage',
+      `${result.coverage.estimatedCount} / ${result.coverage.selectedCount} estimated (${result.totalKnownPoints} pts)`,
+    ],
+    [
+      'Policy & cadence',
+      `${result.assumptions.policyVersion} · ${result.assumptions.cadence} · ${result.assumptions.groupingPremise} · ${result.assumptions.rounding}`,
+    ],
+    [
+      'Team capacity',
+      configuration.pointsPerSprint !== null ? `${configuration.pointsPerSprint} pts/sprint` : 'Unconfigured',
+    ],
+    [
+      'Sprint cadence',
+      configuration.sprintLengthDays !== null
+        ? `${configuration.sprintLengthDays} days · starts Sprint ${configuration.startSprintOrdinal ?? '—'} (${configuration.startDate ?? '—'})`
+        : 'Unconfigured',
+    ],
+  ].map((row) => Object.freeze(row.map((cell) => sanitizeDocxXmlText(cell))));
+
+  const milestoneRows: (readonly string[])[] =
+    scope.milestones.length > 0
+      ? scope.milestones.map((milestone) =>
+          Object.freeze([
+            sanitizeDocxXmlText(`Sprint ${milestone.sprint}`),
+            sanitizeDocxXmlText(milestone.dateRange),
+            sanitizeDocxXmlText(milestone.label),
+            String(milestone.featureCount),
+            String(milestone.blockedCount),
+          ]),
+        )
+      : [Object.freeze(['—', '—', 'No shipping milestones available', '0', '0'])];
+
+  const blockedSet = new Set(scope.blockedItemIds);
+  const rankedRows: (readonly string[])[] = scope.orderedNodeIds.map((id, index) => {
+    const rank = String(index + 1);
+    const node = nodeById.get(id);
+    if (!node || node.nodeType !== level) {
+      return Object.freeze([
+        rank,
+        sanitizeDocxXmlText(`(removed ${level})`),
+        '—',
+        'Withheld',
+        'Withheld',
+        'Invalid reference',
+      ]);
+    }
+    const title = sanitizeDocxXmlText(node.title);
+    if (node.deliveryStatus === 'delivered') {
+      return Object.freeze([
+        rank,
+        title,
+        node.effortPoints !== null ? `${node.effortPoints} pt` : '—',
+        'Delivered',
+        'Delivered',
+        'Delivered',
+      ]);
+    }
+    const timeline = timelineById.get(id);
+    const points = node.effortPoints !== null ? `${node.effortPoints} pt` : 'Unestimated';
+    const start =
+      timeline && timeline.startSprintOrdinal !== null && timeline.startDate !== null
+        ? `Sprint ${timeline.startSprintOrdinal} (${timeline.startDate})`
+        : 'Withheld';
+    const finish =
+      timeline && timeline.completionSprintOrdinal !== null && timeline.completionDate !== null
+        ? `Sprint ${timeline.completionSprintOrdinal} (${timeline.completionDate})`
+        : 'Withheld';
+    let status: string;
+    if (blockedSet.has(id)) {
+      status = finish === 'Withheld' ? 'Blocked (withheld)' : 'Blocked (conditional)';
+    } else if (node.effortPoints === null) {
+      status = 'Unestimated';
+    } else if (timeline && timeline.completionSprintOrdinal !== null) {
+      status = 'Scheduled';
+    } else {
+      status = 'Withheld';
+    }
+    return Object.freeze([rank, title, points, start, finish, status]);
+  });
+
+  const summaryTables: DocumentSummaryTable[] = [
+    Object.freeze({
+      title: 'Forecast Completion & Assumptions',
+      columns: Object.freeze(['Metric', 'Value']),
+      rows: Object.freeze(completionRows),
+    }),
+    Object.freeze({
+      title: 'Delivery Milestones',
+      columns: Object.freeze(['Sprint', 'Date Range', 'Deliverables', 'Items', 'Blocked']),
+      rows: Object.freeze(milestoneRows),
+    }),
+    Object.freeze({
+      title: 'Ranked Schedule',
+      columns: Object.freeze(['Rank', 'Item', 'Points', 'Start', 'Finish', 'Status']),
+      rows: Object.freeze(rankedRows),
+    }),
+  ];
+
+  return Object.freeze({
+    projectId: input.projectId,
+    projectRevision: input.projectRevision,
+    projectName: sanitizeDocxXmlText(input.projectName),
+    generatedAt: input.generatedAt,
+    locale: input.locale,
+    sections: Object.freeze([]),
+    exclusions: Object.freeze({
+      totalProjectNodes: input.nodes.length,
+      includedNodeCount: scope.orderedNodeIds.length,
+      undatedCount: 0,
+      collapsedCount: 0,
+      outOfWindowCount: 0,
+    }),
+    style: DEFAULT_DOCUMENT_STYLE,
+    subtitle: 'Forecast Summary',
+    summaryTables: Object.freeze(summaryTables),
+    callouts: Object.freeze(callouts),
+  });
+}
+
+/** Dispatch a scope to its projection builder (Forecast summary vs. outline document). */
+export function projectExportDocument(input: ProjectDocumentInput): DocumentProjection {
+  if (input.scope.kind === 'ForecastSummary') {
+    return projectForecastSummaryDocument({ ...input, scope: input.scope });
+  }
+  return projectDocument(input);
 }

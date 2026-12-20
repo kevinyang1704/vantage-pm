@@ -3,7 +3,7 @@
  *
  * Application-layer orchestration: accepts the resolved ViewScope plus
  * in-memory phases/nodes, builds the DocumentProjection via the pure
- * `projectDocument` builder, requests bytes from the ExportWorkerClient, and
+ * `projectExportDocument` builder, requests bytes from the ExportWorkerClient, and
  * returns a standard typed Result. Never throws past this boundary.
  *
  * Story 16.4 (E16-FR6): `exportFeatureOnePagerDocx` builds a standalone
@@ -20,8 +20,7 @@ import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
 import type { DocxExportOptions } from '../../contracts/document';
 import type { DocxMetadataRow } from '../../contracts/export-protocol';
-import { projectDocument } from '../document/document.projection';
-import { projectFeatureOnePager, type FeatureOnePagerResult } from './project-document';
+import { projectExportDocument, projectFeatureOnePager, type FeatureOnePagerResult } from './project-document';
 import { buildFeatureOnePagerFilename } from './export-filename';
 import { ExportWorkerClient } from '../../adapters/export-worker/export-worker.client';
 import { DOCX_MIME } from '../../adapters/export-worker/document-docx.renderer';
@@ -60,9 +59,10 @@ export interface ExportFeatureOnePagerUseCaseInput {
   readonly client?: ExportWorkerClient;
 }
 
-export function buildDocumentDocxFilename(projectName: string): string {
+export function buildDocumentDocxFilename(projectName: string, scopeKind?: ViewScope['kind']): string {
   const slug = projectName.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'project';
-  return `${slug}-project.docx`;
+  const suffix = scopeKind === 'ForecastSummary' ? 'forecast' : 'project';
+  return `${slug}-${suffix}.docx`;
 }
 
 /**
@@ -90,7 +90,8 @@ export async function exportDocumentDocx(
   // A caller-supplied `input.client` stays owned by the caller and is left alone.
   let ownedClient: ExportWorkerClient | null = null;
   try {
-    const projection = projectDocument({
+    const filename = buildDocumentDocxFilename(input.projectName, input.scope.kind);
+    const projection = projectExportDocument({
       projectId: input.projectId,
       projectRevision: input.projectRevision,
       projectName: input.projectName,
@@ -112,7 +113,7 @@ export async function exportDocumentDocx(
       projection,
       projectId: input.projectId,
       projectRevision: input.projectRevision,
-      filename: buildDocumentDocxFilename(input.projectName),
+      filename,
       mimeType: DOCX_MIME,
     });
 
@@ -121,7 +122,7 @@ export async function exportDocumentDocx(
         ok: true as const,
         value: Object.freeze({
           bytes: response.bytes as ArrayBuffer,
-          filename: buildDocumentDocxFilename(input.projectName),
+          filename,
           mimeType: DOCX_MIME,
         }),
       });

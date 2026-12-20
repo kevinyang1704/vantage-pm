@@ -75,6 +75,20 @@ export const DEFAULT_DOCUMENT_STYLE: DocumentStyleTokens = Object.freeze({
   headingLevelFontSizesPt: Object.freeze({ 1: 20, 2: 16, 3: 14, 4: 12, 5: 11, 6: 11 }),
 });
 
+/** A compact summary table rendered verbatim (never recomputed) by the DOCX renderer. */
+export interface DocumentSummaryTable {
+  readonly title: string;
+  readonly columns: readonly string[];
+  readonly rows: readonly (readonly string[])[];
+}
+
+/** A shaded callout block (warning/info) rendered above the summary tables. */
+export interface DocumentCallout {
+  readonly tone: 'warning' | 'info';
+  readonly title: string;
+  readonly lines: readonly string[];
+}
+
 export interface DocumentProjection {
   readonly projectId: string;
   readonly projectRevision: number;
@@ -84,6 +98,12 @@ export interface DocumentProjection {
   readonly sections: readonly DocumentSectionNode[]; // pre-order, containment + persisted sibling order (AD-11)
   readonly exclusions: DocumentExclusionSummary;
   readonly style: DocumentStyleTokens;
+  /** Optional banner subtitle; defaults to 'Project Outline & Specification'. */
+  readonly subtitle?: string;
+  /** Summary tables for non-outline export scopes (Forecast, Overview). */
+  readonly summaryTables?: readonly DocumentSummaryTable[];
+  /** Callout blocks rendered above the summary tables (warnings, scope notes). */
+  readonly callouts?: readonly DocumentCallout[];
 }
 
 /** Per-export Word inclusion toggles (export preview dialog). */

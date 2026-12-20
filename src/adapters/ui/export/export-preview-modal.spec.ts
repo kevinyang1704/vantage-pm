@@ -8,14 +8,17 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
-import type { ViewScope } from '../../../contracts/view-scope';
+import type { ForecastSummaryScope, ViewScope } from '../../../contracts/view-scope';
 import type { DocxProjectionCounts } from '../../../contracts/document';
 import {
   ExportPreviewModal,
   ExportPreviewModalView,
   createExportPreviewDialogState,
+  isSummaryViewScope,
   reduceExportPreviewDialogState,
   resolvePreviewSentence,
   type ExportPreviewDialogAction,
@@ -181,5 +184,181 @@ describe('ExportPreviewModal initial render', () => {
     const html = renderToString(createElement(ExportPreviewModal, { ...props, defaultFormat: 'pptx' }));
     expect(html).not.toContain('export-docx-options');
     expect(html).toContain(`>${BASE}</p>`);
+  });
+});
+
+
+/* ── Forecast summary preview: blockers callout, PPTX disabling (FP-68a77f18) ── */
+
+function forecastScope(overrides: Partial<ForecastSummaryScope> = {}): ForecastSummaryScope {
+  return {
+    kind: 'ForecastSummary',
+    projectId: '019ffe30-0000-7000-8000-000000000001',
+    projectRevision: 1,
+    planningLevel: 'Feature',
+    orderedNodeIds: [],
+    plan: { planningLevel: 'Feature' } as ForecastSummaryScope['plan'],
+    result: {} as ForecastSummaryScope['result'],
+    milestones: [],
+    blockedItemIds: [],
+    blockedItemTitles: [],
+    unestimatedCount: 0,
+    ...overrides,
+  };
+}
+
+const FORECAST_SENTENCE = '3 features · 2 delivery milestones · 1 conditional blocker';
+
+describe('ExportPreviewModalView Forecast summary scope', () => {
+  const renderView = (
+    scopeValue: ViewScope,
+    state = createExportPreviewDialogState('docx'),
+    dispatch: (action: ExportPreviewDialogAction) => void = () => {},
+  ) =>
+    expand(
+      createElement(ExportPreviewModalView, {
+        state,
+        dispatch,
+        sentence: FORECAST_SENTENCE,
+        scope: scopeValue,
+        docxCounts: counts,
+        onClose: () => {},
+        onConfirm: () => {},
+      }),
+    );
+
+  it('renders a conditional-blocker callout naming each blocked item and the caveat', () => {
+    const tree = renderView(
+      forecastScope({
+        blockedItemIds: ['019ffe30-0000-7000-8000-000000000011', '019ffe30-0000-7000-8000-000000000012'],
+        blockedItemTitles: ['Payments migration', 'Search indexing'],
+      }),
+    );
+    const callout = findByTestId(tree, 'export-conditional-blocker-callout');
+    expect(callout).not.toBeNull();
+    const text = textOf(callout);
+    expect(text).toContain('Conditional forecast (2 blocked items)');
+    expect(text).toContain('no assumed delay');
+    expect(text).toContain('Payments migration');
+    expect(text).toContain('Search indexing');
+  });
+
+  it('uses the singular form for a single blocked item', () => {
+    const tree = renderView(
+      forecastScope({
+        blockedItemIds: ['019ffe30-0000-7000-8000-000000000011'],
+        blockedItemTitles: ['Payments migration'],
+      }),
+    );
+    expect(textOf(findByTestId(tree, 'export-conditional-blocker-callout'))).toContain(
+      'Conditional forecast (1 blocked item)',
+    );
+  });
+
+  it('suppresses the callout when nothing is blocked or the scope is not a Forecast summary', () => {
+    expect(findByTestId(renderView(forecastScope()), 'export-conditional-blocker-callout')).toBeNull();
+    expect(findByTestId(renderView(scope), 'export-conditional-blocker-callout')).toBeNull();
+  });
+
+  it('renders 25 blockers (including a long unspaced title) with close and confirm controls intact', () => {
+    const ids = Array.from({ length: 25 }, (_, i) => `019ffe30-0000-7000-8000-${String(100 + i).padStart(12, '0')}`);
+    const longTitle = 'X'.repeat(180);
+    const titles = ids.map((_, i) => (i === 7 ? longTitle : `Blocked item ${i}`));
+    const tree = renderView(forecastScope({ blockedItemIds: ids, blockedItemTitles: titles }));
+    const callout = findByTestId(tree, 'export-conditional-blocker-callout');
+    expect(callout).not.toBeNull();
+    expect(textOf(callout)).toContain('Conditional forecast (25 blocked items)');
+    expect(textOf(callout)).toContain(longTitle);
+    expect(findByTestId(tree, 'export-confirm')).not.toBeNull();
+    // Header close control stays reachable above the scroll region.
+    const dialogs = renderToString(
+      createElement(ExportPreviewModalView, {
+        state: createExportPreviewDialogState('docx'),
+        dispatch: () => {},
+        sentence: FORECAST_SENTENCE,
+        scope: forecastScope({ blockedItemIds: ids, blockedItemTitles: titles }),
+        onClose: () => {},
+        onConfirm: () => {},
+      }),
+    );
+    expect(dialogs).toContain('aria-label="Close export preview"');
+    expect(dialogs).toContain('data-testid="export-confirm"');
+  });
+
+  it('constrains modal height, scrolls the body and wraps long blocker titles in CSS', () => {
+    const css = readFileSync(
+      fileURLToPath(new URL('./export-preview-modal.css', import.meta.url)),
+      'utf8',
+    );
+    const rule = (selector: string): string => {
+      const start = css.indexOf(`${selector} {`);
+      if (start < 0) throw new Error(`missing CSS rule for ${selector}`);
+      return css.slice(start, css.indexOf('}', start));
+    };
+
+    const panel = rule('.pm-export-preview');
+    expect(panel).toContain('max-height: calc(100vh - 32px)');
+    expect(panel).toContain('display: flex');
+    expect(panel).toContain('flex-direction: column');
+    expect(panel).toContain('overflow: hidden');
+
+    const body = rule('.pm-export-preview__body');
+    expect(body).toContain('min-height: 0');
+    expect(body).toContain('overflow-y: auto');
+
+    expect(rule('.pm-export-preview__header')).toContain('flex: 0 0 auto');
+    expect(rule('.pm-export-preview__actions')).toContain('flex: 0 0 auto');
+
+    const list = rule('.pm-export-preview__callout-list');
+    expect(list).toContain('overflow-wrap: anywhere');
+    expect(list).toContain('word-break: break-word');
+
+    expect(rule('.pm-export-preview__callout--warning')).toContain('var(--pm-warning)');
+  });
+
+  it('disables PowerPoint, hides Word narrative options and keeps the Forecast sentence unadorned', () => {
+    let state: ExportPreviewDialogState = createExportPreviewDialogState('docx');
+    const dispatch = (action: ExportPreviewDialogAction) => {
+      state = reduceExportPreviewDialogState(state, action);
+    };
+    const render = () =>
+      expand(
+        createElement(ExportPreviewModalView, {
+          state,
+          dispatch,
+          sentence: FORECAST_SENTENCE,
+          scope: forecastScope(),
+          docxCounts: counts,
+          onClose: () => {},
+          onConfirm: () => {},
+        }),
+      );
+
+    let tree = render();
+    const pptx = findByTestId(tree, 'export-format-pptx');
+    expect(pptx?.props.disabled).toBe(true);
+    expect(pptx?.props['aria-disabled']).toBe(true);
+    expect(pptx?.props.title).toBe('PowerPoint summaries are not available for this scope yet.');
+    (pptx?.props.onClick as () => void)();
+    tree = render();
+    expect(state.format).toBe('docx');
+
+    // Narrative Word options are hidden for summary scopes.
+    expect(findByTestId(tree, 'export-docx-options')).toBeNull();
+    expect(findByTestId(tree, 'export-option-include-briefs')).toBeNull();
+    // The sentence keeps no brief/criteria/question suffix.
+    expect(textOf(findByTestId(tree, 'export-preview-sentence'))).toBe(FORECAST_SENTENCE);
+  });
+
+  it('isSummaryViewScope and resolvePreviewSentence recognise summary scopes', () => {
+    expect(isSummaryViewScope('ForecastSummary')).toBe(true);
+    expect(isSummaryViewScope('OutlineVisible')).toBe(false);
+    expect(isSummaryViewScope(undefined)).toBe(false);
+    expect(resolvePreviewSentence(FORECAST_SENTENCE, 'docx', counts, undefined, 'ForecastSummary')).toBe(
+      FORECAST_SENTENCE,
+    );
+    expect(resolvePreviewSentence(BASE, 'docx', counts, undefined, 'OutlineVisible')).toBe(
+      `${BASE} · 4 briefs · 2 items with acceptance criteria (5) · 3 open questions`,
+    );
   });
 });

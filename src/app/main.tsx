@@ -230,7 +230,10 @@ import type { ExportFormat } from '../contracts/export-protocol';
 import { ExportPreviewModal, defaultExportFormatForScope } from '../adapters/ui/export/export-preview-modal';
 import { exportGanttPptx } from '../application/export/export-gantt-pptx.use-case';
 import { exportDocumentDocx, exportFeatureOnePagerDocx } from '../application/export/export-document-docx.use-case';
-import { summarizeDocxExportCounts } from '../application/export/project-document';
+import {
+  resolveForecastViewExport,
+  summarizeDocxExportCounts,
+} from '../application/export/project-document';
 import type { DocxExportOptions, DocxProjectionCounts } from '../contracts/document';
 import { formatExportFailure } from '../adapters/ui/export-feedback';
 import { publishExport, checkExportScopeFresh, type GeneratedPackage } from '../application/export/publish-export';
@@ -466,6 +469,13 @@ function PMAppRoot() {
       }
     >
   >(new Map());
+  /**
+   * Latest live forecast state, readable from async export handlers: after
+   * `settleAndCaptureModel`/`coalescer.flush` yield, a refresh may have landed,
+   * so the export must read the current values rather than a render closure.
+   */
+  const forecastLiveRef = useRef({ plan: forecastPlan, result: forecastResult, pending: forecastPending, error: forecastError });
+  forecastLiveRef.current = { plan: forecastPlan, result: forecastResult, pending: forecastPending, error: forecastError };
   const forecastRequestRef = useRef<{ projectId: string; revision: number; policyVersion?: string; token: string } | null>(null);
   const forecastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Per-project chain of in-flight forecast refreshes (serialized, Story 21.10; hardened, Story 21.13 D1). */
@@ -3832,7 +3842,7 @@ function PMAppRoot() {
       setStatusMessage('Export blocked: no focused theme in the visual tree.');
       return;
     }
-    const outlineCollapsedIds = activeViewId !== 'gantt' && activeViewId !== 'visual'
+    const outlineCollapsedIds = activeViewId === 'outline'
       ? (await queryViewState(projectId, 'outline')).fields.collapsedNodeIds
       : null;
 
@@ -3895,6 +3905,25 @@ function PMAppRoot() {
         nodes: latestNodes,
         unlockEdges: model.unlockEdges ?? [],
       });
+    } else if (activeViewId === 'forecast') {
+      // G4 parity: the Forecast export reads the live forecast state after the
+      // awaits above, and derives milestone group labels from the settled nodes
+      // (no render-captured `forecastGroupTitle` closure).
+      const live = forecastLiveRef.current;
+      const resolved = resolveForecastViewExport({
+        projectId,
+        projectRevision,
+        nodes: latestNodes,
+        plan: live.plan,
+        result: live.result,
+        pending: live.pending,
+        error: live.error,
+      });
+      if (!resolved.ok) {
+        setStatusMessage(`Export blocked: ${resolved.cause}`);
+        return;
+      }
+      scope = resolved.scope;
     } else {
       scope = resolveOutlineExportScope(
         model,
@@ -3968,6 +3997,11 @@ function PMAppRoot() {
     const generatedAt = new Date().toISOString();
 
     if (format === 'pptx') {
+      if (preview.scope.kind === 'ForecastSummary') {
+        setStatusMessage('Export blocked: PowerPoint summaries are not available for Forecast exports.');
+        setExportPreview(null);
+        return;
+      }
       // BF-c080cec2: PowerPoint draws the same Gantt window the user verified.
       let scope: GanttVisibleScopeResult;
       if (preview.ganttCapture) {

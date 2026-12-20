@@ -16,6 +16,13 @@
 .pm-export-preview {
   width: 480px;
   max-width: 90vw;
+  /* Never taller than the viewport: header and actions stay put while the
+     body scrolls, so every blocker and both buttons stay reachable. */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--pm-surface);
   border: 1px solid var(--pm-border);
   border-radius: 8px;
@@ -26,9 +33,18 @@
 }
 
 .pm-export-preview__header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+/* The single vertical scroll region of the dialog. */
+.pm-export-preview__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .pm-export-preview__title {
@@ -93,10 +109,71 @@
   font-weight: 600;
 }
 
+.pm-export-preview__format-btn:disabled {
+  background: transparent;
+  color: var(--pm-text-muted);
+  border-color: var(--pm-border);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.pm-export-preview__format-btn:disabled:hover {
+  background: transparent;
+  color: var(--pm-text-muted);
+}
+
 .pm-export-preview__actions {
+  flex: 0 0 auto;
   display: flex;
   gap: 10px;
   justify-content: flex-end;
+}
+
+/* ── Conditional-blocker callout (summary scopes) ──────────────── */
+
+.pm-export-preview__callout {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--pm-border);
+  border-radius: 6px;
+  background: var(--pm-elevated);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pm-export-preview__callout--warning {
+  border-color: var(--pm-warning);
+  background: color-mix(in srgb, var(--pm-warning) 12%, transparent);
+}
+
+.pm-export-preview__callout-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pm-text-primary);
+}
+
+.pm-export-preview__callout-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--pm-text-secondary);
+}
+
+.pm-export-preview__callout-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--pm-text-secondary);
+  max-height: 160px;
+  overflow-y: auto;
+  /* Long unspaced titles must wrap, never widen the dialog. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .pm-export-preview__btn {

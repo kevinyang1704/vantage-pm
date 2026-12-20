@@ -32,7 +32,12 @@ import {
   ShadingType,
   TableOfContents,
 } from 'docx';
-import type { DocumentProjection, DocumentSectionNode } from '../../contracts/document';
+import type {
+  DocumentCallout,
+  DocumentProjection,
+  DocumentSectionNode,
+  DocumentSummaryTable,
+} from '../../contracts/document';
 import { sanitizeDocxXmlText } from '../../contracts/document';
 import type { DocxMetadataRow } from '../../contracts/export-protocol';
 import { parseMarkdown, parseInline } from '../../domain/markdown/markdown-ast';
@@ -206,6 +211,85 @@ export function metadataTable(rows: readonly DocxMetadataRow[]): Table | null {
   });
 }
 
+/** Shaded 1x1 callout table for summary documents (warning / info palettes). */
+export function summaryCalloutTable(callout: DocumentCallout): Table {
+  const palette =
+    callout.tone === 'warning'
+      ? { fill: 'FFF3D6', titleColor: '8A5A00' }
+      : { fill: 'F1F5F9', titleColor: '334155' };
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            shading: { type: ShadingType.CLEAR, fill: palette.fill },
+            children: [
+              new Paragraph({
+                children: [
+                  new TextRun({
+                    text: sanitizeDocxXmlText(callout.title),
+                    bold: true,
+                    color: palette.titleColor,
+                  }),
+                ],
+                spacing: { before: 60, after: 60 },
+              }),
+              ...callout.lines.map(
+                (line) =>
+                  new Paragraph({
+                    children: [new TextRun({ text: sanitizeDocxXmlText(line) })],
+                    spacing: { before: 30, after: 30 },
+                  }),
+              ),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** Heading + shaded-header data table for summary documents. */
+export function summaryDataTable(table: DocumentSummaryTable): (Paragraph | Table)[] {
+  const heading = new Paragraph({
+    heading: HeadingLevel.HEADING_2,
+    children: [new TextRun({ text: sanitizeDocxXmlText(table.title), bold: true, color: '1E293B' })],
+    spacing: { before: 200, after: 80 },
+  });
+  if (table.columns.length === 0) return [heading];
+  const headerRow = new TableRow({
+    tableHeader: true,
+    children: table.columns.map(
+      (column) =>
+        new TableCell({
+          shading: { type: ShadingType.CLEAR, fill: 'E2E8F0' },
+          children: [
+            new Paragraph({
+              children: [new TextRun({ text: sanitizeDocxXmlText(column), bold: true })],
+            }),
+          ],
+        }),
+    ),
+  });
+  const bodyRows = table.rows.map(
+    (row) =>
+      new TableRow({
+        children: table.columns.map(
+          (_column, index) =>
+            new TableCell({
+              children: [new Paragraph({ children: [new TextRun({ text: sanitizeDocxXmlText(row[index] ?? '') })] })],
+            }),
+        ),
+      }),
+  );
+  const dataTable = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [headerRow, ...bodyRows],
+  });
+  return [heading, dataTable];
+}
+
 export function buildDocxDocument(
   projection: DocumentProjection,
   meta: DocxDocumentMeta,
@@ -230,12 +314,19 @@ export function buildDocxDocument(
     );
 
     const dateStr = meta.generatedAtISO.length >= 10 ? formatDate(meta.generatedAtISO.slice(0, 10)) : meta.generatedAtISO;
+    const subtitle = projection.subtitle
+      ? sanitizeDocxXmlText(projection.subtitle)
+      : 'Project Outline & Specification';
+    // Summary documents carry tables, not outline sections, so the section
+    // count is omitted there instead of reporting a meaningless "0 Sections".
+    const sectionsText =
+      projection.summaryTables !== undefined ? '' : `  ·  ${projection.sections.length} Sections`;
     children.push(
       new Paragraph({
         children: [
-          new TextRun({ text: 'Project Outline & Specification', bold: true, color: '475569' }),
+          new TextRun({ text: subtitle, bold: true, color: '475569' }),
           new TextRun({
-            text: `  ·  Generated ${dateStr}  ·  Revision ${projection.projectRevision}  ·  ${projection.sections.length} Sections`,
+            text: `  ·  Generated ${dateStr}  ·  Revision ${projection.projectRevision}${sectionsText}`,
             color: '64748B',
             italics: true,
           }),
@@ -398,6 +489,19 @@ export function buildDocxDocument(
         }),
       );
     }
+  }
+
+  // 3b. Summary callouts + tables (non-outline scopes). Every block is
+  // followed by a spacer paragraph so adjacent <w:tbl> elements never merge.
+  for (const callout of projection.callouts ?? []) {
+    children.push(summaryCalloutTable(callout));
+    children.push(metadataTableSpacer());
+  }
+  for (const table of projection.summaryTables ?? []) {
+    for (const block of summaryDataTable(table)) {
+      children.push(block);
+    }
+    children.push(metadataTableSpacer());
   }
 
   // 4. Document Footer Stamp

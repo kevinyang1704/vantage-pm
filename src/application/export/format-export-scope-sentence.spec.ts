@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createNode, type Node } from '../../domain/tree/node.entity';
-import type { ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import type { ForecastNodeLevel } from '../../domain/forecast/forecast-plan.entity';
 import {
   appendDocxPreviewToSentence,
   formatDocxPreviewSegments,
   formatExportScopeSentence,
+  formatForecastSummaryScopeSegments,
 } from './format-export-scope-sentence';
 import { applyDocxOptionsToPreview, type DocxProjectionCounts } from './project-document';
 
@@ -165,5 +167,82 @@ describe('Word preview segments (FP-99046823)', () => {
       'base · 2 briefs · 0 items with acceptance criteria (0) · 1 open question',
     );
     expect(formatExportScopeSentence(outline, nodes)).toBe('2 themes · 3 features');
+  });
+});
+
+
+describe('ForecastSummary scope sentence (FP-68a77f18)', () => {
+  function forecastScope(overrides: Partial<ForecastSummaryScope> = {}): ForecastSummaryScope {
+    const planningLevel: ForecastNodeLevel = overrides.planningLevel ?? 'Feature';
+    return {
+      kind: 'ForecastSummary',
+      projectId: P,
+      projectRevision: 1,
+      planningLevel,
+      orderedNodeIds: overrides.orderedNodeIds ?? featureIds.slice(0, 1),
+      plan: { planningLevel } as ForecastSummaryScope['plan'],
+      result: {} as ForecastSummaryScope['result'],
+      milestones: overrides.milestones ?? [],
+      blockedItemIds: overrides.blockedItemIds ?? [],
+      blockedItemTitles: overrides.blockedItemTitles ?? [],
+      unestimatedCount: overrides.unestimatedCount ?? 0,
+      ...overrides,
+    };
+  }
+
+  const milestone = { sprint: 1 } as ForecastSummaryScope['milestones'][number];
+
+  it('formats a Feature scope with one item and one milestone', () => {
+    const scope = forecastScope({ milestones: [milestone] });
+    expect(formatExportScopeSentence(scope, nodes)).toBe('1 feature · 1 delivery milestone');
+  });
+
+  it('formats Component and Theme planning levels with plural counts', () => {
+    const component = forecastScope({
+      planningLevel: 'Component',
+      orderedNodeIds: [...featureIds],
+      milestones: [milestone, milestone],
+    });
+    expect(formatExportScopeSentence(component, nodes)).toBe('3 components · 2 delivery milestones');
+
+    const theme = forecastScope({
+      planningLevel: 'Theme',
+      orderedNodeIds: [...themeIds],
+      milestones: [milestone, milestone, milestone],
+    });
+    expect(formatExportScopeSentence(theme, nodes)).toBe('2 themes · 3 delivery milestones');
+  });
+
+  it('appends conditional blockers only when present', () => {
+    const none = forecastScope({ milestones: [milestone] });
+    expect(formatForecastSummaryScopeSegments(none)).toEqual(['1 feature', '1 delivery milestone']);
+
+    const one = forecastScope({
+      milestones: [milestone],
+      blockedItemIds: [featureIds[0]],
+      blockedItemTitles: ['Feature one'],
+    });
+    expect(formatExportScopeSentence(one, nodes)).toBe(
+      '1 feature · 1 delivery milestone · 1 conditional blocker',
+    );
+
+    const many = forecastScope({
+      milestones: [milestone],
+      blockedItemIds: [featureIds[0], featureIds[1]],
+      blockedItemTitles: ['Feature one', 'Feature two'],
+    });
+    expect(formatExportScopeSentence(many, nodes)).toBe(
+      '1 feature · 1 delivery milestone · 2 conditional blockers',
+    );
+  });
+
+  it('appends unestimated exclusions only when greater than zero', () => {
+    const withExclusions = forecastScope({ milestones: [milestone], unestimatedCount: 4 });
+    expect(formatExportScopeSentence(withExclusions, nodes)).toBe(
+      '1 feature · 1 delivery milestone · 4 unestimated excluded',
+    );
+
+    const zero = forecastScope({ milestones: [milestone], unestimatedCount: 0 });
+    expect(formatExportScopeSentence(zero, nodes)).toBe('1 feature · 1 delivery milestone');
   });
 });

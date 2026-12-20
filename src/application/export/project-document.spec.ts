@@ -11,7 +11,9 @@ import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
-import type { ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import { createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
+import type { ForecastResult } from '../../domain/forecast/forecast-result';
 import type { DocumentProjection } from '../../contracts/document';
 import { projectDocument } from '../document/document.projection';
 import { projectGantt } from '../gantt/gantt.projection';
@@ -20,7 +22,11 @@ import { renderDocx } from '../../adapters/export-worker/document-docx.renderer'
 import { formatExportScopeSentence } from './format-export-scope-sentence';
 import {
   applyDocxOptionsToPreview,
+  projectExportDocument,
   projectFeatureOnePager,
+  projectForecastSummaryDocument,
+  resolveForecastSummaryScope,
+  resolveForecastViewExport,
   resolveDocxExportOptions,
   summarizeDocumentProjection,
   summarizeDocxExportCounts,
@@ -395,5 +401,556 @@ describe('XML 1.0 forbidden characters never reach word/document.xml', () => {
     });
     if (!('projection' in built)) throw new Error(built.error);
     assertClean(await documentXml(built.projection));
+  });
+});
+
+/* ── Forecast summary scope + Word projection (FP-68a77f18) ───────────────── */
+
+describe('resolveForecastSummaryScope', () => {
+  const FP = id(900);
+  const THEME_X = id(901);
+  const THEME_Y = id(902);
+  const F1 = id(903);
+  const F2 = id(904);
+  const F3 = id(905);
+  const REMOVED = id(906);
+  const RETYPED = id(907);
+
+  const forecastNodes: readonly Node[] = [
+    createNode({ id: THEME_X, projectId: FP, position: 0n, title: 'Alpha Theme', nodeType: 'Theme' }),
+    createNode({ id: THEME_Y, projectId: FP, position: 1n, title: 'Beta Theme', nodeType: 'Theme' }),
+    createNode({ id: F1, projectId: FP, parentId: THEME_X, position: 0n, title: 'Feature One', nodeType: 'Feature', effortPoints: 10 }),
+    createNode({ id: F2, projectId: FP, parentId: THEME_X, position: 1n, title: 'Feature Two', nodeType: 'Feature', effortPoints: 10 }),
+    createNode({ id: F3, projectId: FP, parentId: THEME_Y, position: 0n, title: 'Feature Three', nodeType: 'Feature', effortPoints: 30 }),
+    // A node that was retyped after selection: no longer a Feature.
+    createNode({ id: RETYPED, projectId: FP, parentId: THEME_Y, position: 1n, title: 'Retyped Component', nodeType: 'Component', effortPoints: 5 }),
+  ];
+
+  function timeline(featureId: string, startSprint: number, finishSprint: number, extra?: Partial<NonNullable<ForecastResult['allocation']>['timelines'][number]>) {
+    return {
+      featureId,
+      estimate: 10,
+      isMilestone: false,
+      startOffset: { numerator: 0, denominator: 1 },
+      finishOffset: { numerator: 1, denominator: 1 },
+      startSprintOrdinal: startSprint,
+      completionSprintOrdinal: finishSprint,
+      startDate: '2026-09-07',
+      completionDate: '2026-09-20',
+      parallelGroupIndex: null,
+      ...extra,
+    };
+  }
+
+  function forecastResult(overrides: Partial<ForecastResult> = {}): ForecastResult {
+    return {
+      state: 'conditional',
+      projectId: FP,
+      projectRevision: 7,
+      policyVersion: 'shared-capacity-v1',
+      materialFingerprint: 'fp',
+      coverage: { selectedCount: 3, estimatedCount: 2, ratio: { numerator: 2, denominator: 3 } },
+      totalKnownPoints: 50,
+      arithmetic: {
+        totalPoints: 50,
+        pointsPerSprint: 10,
+        requiredSprints: { numerator: 5, denominator: 1 },
+        occupiedSprints: 3,
+        completionSprint: 12,
+        completionDate: '2026-10-18',
+        sprintLengthDays: 14,
+        startSprintOrdinal: 10,
+        startDate: '2026-09-07',
+      },
+      assumptions: {
+        policyVersion: 'shared-capacity-v1',
+        cadence: 'fixed-contiguous',
+        groupingPremise: 'sequential-only',
+        rounding: 'ceil-once',
+      },
+      issues: [],
+      allocation: {
+        timelines: [
+          timeline(F1, 10, 10),
+          timeline(F2, 11, 11),
+          timeline(F3, 12, 12),
+        ],
+        events: [],
+      },
+      ...overrides,
+    };
+  }
+
+  function plan(overrides: { selected?: readonly string[]; blocked?: readonly string[] } = {}) {
+    return createForecastPlan({
+      projectId: FP,
+      selectedFeatureIds: overrides.selected ?? [F1, F2, F3],
+      blockedFeatureIds: overrides.blocked ?? [F2],
+      planningLevel: 'Feature',
+      configuration: {
+        pointsPerSprint: 10,
+        sprintLengthDays: 14,
+        cadence: 'fixed-contiguous',
+        startSprintOrdinal: 10,
+        startDate: '2026-09-07',
+      },
+      policyVersion: 'shared-capacity-v1',
+      parallelGroups: [],
+    });
+  }
+
+  it('derives ordered ids, shipping milestones, blockers and unestimated count verbatim', () => {
+    const scope = resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: 7,
+      nodes: forecastNodes,
+      plan: plan(),
+      result: forecastResult(),
+    });
+    expect(scope.kind).toBe('ForecastSummary');
+    expect(scope.orderedNodeIds).toEqual([F1, F2, F3]);
+    expect(scope.milestones.map((m) => m.sprint)).toEqual([10, 11, 12]);
+    expect(scope.milestones.every((m) => m.ships)).toBe(true);
+    // Milestone labels come from the Theme ancestor walk over the settled nodes.
+    expect(scope.milestones[0].label).toBe('Alpha Theme');
+    expect(scope.milestones[2].label).toBe('Beta Theme');
+    expect(scope.blockedItemIds).toEqual([F2]);
+    expect(scope.blockedItemTitles).toEqual(['Feature Two']);
+    // coverage: 3 selected, 2 estimated → 1 unestimated, carried through verbatim.
+    expect(scope.unestimatedCount).toBe(1);
+    expect(Object.isFrozen(scope)).toBe(true);
+  });
+
+  it('resolves milestone group labels from the settled nodes after an ancestor rename or reparent', () => {
+    const renamed = forecastNodes.map((n) => (n.id === THEME_X ? { ...n, title: 'Renamed Theme' } : n));
+    const scope = resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: 7,
+      nodes: renamed,
+      plan: plan(),
+      result: forecastResult(),
+    });
+    expect(scope.milestones[0].label).toBe('Renamed Theme');
+
+    // Reparent F3 under Alpha Theme: the settled nodes drive the label.
+    const reparented = forecastNodes.map((n) => (n.id === F3 ? { ...n, parentId: THEME_X } : n));
+    const after = resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: 7,
+      nodes: reparented,
+      plan: plan(),
+      result: forecastResult(),
+    });
+    expect(after.milestones[2].label).toBe('Renamed Theme'.replace('Renamed Theme', 'Alpha Theme'));
+
+    // A parent cycle must not hang the ancestor walk.
+    const cyclic = [
+      { ...createNode({ id: THEME_X, projectId: FP, position: 0n, title: 'Loop A', nodeType: 'Theme' }), parentId: id(999) },
+      { ...createNode({ id: F1, projectId: FP, position: 1n, title: 'Feature One', nodeType: 'Feature', effortPoints: 10 }), parentId: THEME_X },
+    ];
+    const safe = resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: 7,
+      nodes: cyclic,
+      plan: plan({ selected: [F1], blocked: [] }),
+      result: forecastResult({
+        state: 'ready',
+        allocation: { timelines: [timeline(F1, 10, 10)], events: [] },
+      }),
+    });
+    expect(safe.orderedNodeIds).toEqual([F1]);
+  });
+
+  it('drops removed, retyped and delivered blockers while keeping them in the ranked schedule', () => {
+    const delivered = id(908);
+    const nodesWithDelivered: readonly Node[] = [
+      ...forecastNodes,
+      createNode({
+        id: delivered,
+        projectId: FP,
+        parentId: THEME_Y,
+        position: 2n,
+        title: 'Delivered Feature',
+        nodeType: 'Feature',
+        effortPoints: 5,
+        deliveryStatus: 'delivered',
+      }),
+    ];
+    const scope = resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: 7,
+      nodes: nodesWithDelivered,
+      plan: plan({
+        selected: [F1, REMOVED, RETYPED, delivered],
+        blocked: [F1, REMOVED, RETYPED, delivered],
+      }),
+      result: forecastResult({
+        coverage: { selectedCount: 4, estimatedCount: 2, ratio: { numerator: 1, denominator: 2 } },
+        allocation: {
+          timelines: [
+            timeline(F1, 10, 10),
+            timeline(REMOVED, 10, 10),
+            timeline(RETYPED, 10, 10),
+            timeline(delivered, 10, 10),
+          ],
+          events: [],
+        },
+      }),
+    });
+    expect(scope.blockedItemIds).toEqual([F1]);
+    expect(scope.blockedItemTitles).toEqual(['Feature One']);
+    // Every selected reference stays in the ordered scope for the ranked table.
+    expect(scope.orderedNodeIds).toEqual([F1, REMOVED, RETYPED, delivered]);
+  });
+});
+
+describe('resolveForecastViewExport', () => {
+  const FP = id(900);
+  const F1 = id(903);
+  const THEME_X = id(901);
+
+  const forecastPlan = createForecastPlan({
+    projectId: FP,
+    selectedFeatureIds: [F1],
+    blockedFeatureIds: [],
+    planningLevel: 'Feature',
+    configuration: {
+      pointsPerSprint: 10,
+      sprintLengthDays: 14,
+      cadence: 'fixed-contiguous',
+      startSprintOrdinal: 1,
+      startDate: '2026-09-07',
+    },
+    policyVersion: 'shared-capacity-v1',
+    parallelGroups: [],
+  });
+
+  const forecastNodes: readonly Node[] = [
+    createNode({ id: THEME_X, projectId: FP, position: 0n, title: 'Theme', nodeType: 'Theme' }),
+    createNode({ id: F1, projectId: FP, parentId: THEME_X, position: 0n, title: 'Feature One', nodeType: 'Feature', effortPoints: 10 }),
+  ];
+
+  const settledResult: ForecastResult = {
+    state: 'ready',
+    projectId: FP,
+    projectRevision: 9,
+    policyVersion: 'shared-capacity-v1',
+    materialFingerprint: 'fp',
+    coverage: { selectedCount: 1, estimatedCount: 1, ratio: { numerator: 1, denominator: 1 } },
+    totalKnownPoints: 10,
+    arithmetic: {
+      totalPoints: 10,
+      pointsPerSprint: 10,
+      requiredSprints: { numerator: 1, denominator: 1 },
+      occupiedSprints: 1,
+      completionSprint: 1,
+      completionDate: '2026-09-20',
+      sprintLengthDays: 14,
+      startSprintOrdinal: 1,
+      startDate: '2026-09-07',
+    },
+    assumptions: {
+      policyVersion: 'shared-capacity-v1',
+      cadence: 'fixed-contiguous',
+      groupingPremise: 'sequential-only',
+      rounding: 'ceil-once',
+    },
+    issues: [],
+    allocation: {
+      timelines: [
+        {
+          featureId: F1,
+          estimate: 10,
+          isMilestone: false,
+          startOffset: { numerator: 0, denominator: 1 },
+          finishOffset: { numerator: 1, denominator: 1 },
+          startSprintOrdinal: 1,
+          completionSprintOrdinal: 1,
+          startDate: '2026-09-07',
+          completionDate: '2026-09-20',
+          parallelGroupIndex: null,
+        },
+      ],
+      events: [],
+    },
+  };
+
+  const base = {
+    projectId: FP,
+    projectRevision: 9,
+    nodes: forecastNodes,
+    plan: forecastPlan,
+    result: settledResult,
+    pending: false,
+    error: null,
+  } as const;
+
+  it('blocks while the forecast is pending, errored, missing or stale', () => {
+    expect(resolveForecastViewExport({ ...base, pending: true })).toEqual({
+      ok: false,
+      cause: 'The forecast is still updating. Try again in a moment.',
+    });
+    expect(resolveForecastViewExport({ ...base, error: 'analysis failed' })).toEqual({
+      ok: false,
+      cause: 'analysis failed',
+    });
+    expect(resolveForecastViewExport({ ...base, result: null })).toEqual({
+      ok: false,
+      cause: 'The forecast has not settled for the current revision. Try again in a moment.',
+    });
+    expect(
+      resolveForecastViewExport({ ...base, result: { ...settledResult, projectRevision: 8 } }),
+    ).toEqual({
+      ok: false,
+      cause: 'The forecast has not settled for the current revision. Try again in a moment.',
+    });
+    expect(
+      resolveForecastViewExport({ ...base, result: { ...settledResult, projectId: id(998) } }),
+    ).toEqual({
+      ok: false,
+      cause: 'The forecast has not settled for the current revision. Try again in a moment.',
+    });
+    expect(
+      resolveForecastViewExport({
+        ...base,
+        plan: createForecastPlan({ projectId: id(997), planningLevel: 'Feature' }),
+      }),
+    ).toEqual({ ok: false, cause: 'The forecast plan does not match the active project.' });
+  });
+
+  it('falls back to an empty plan when the plan is null and the result is settled', () => {
+    const resolved = resolveForecastViewExport({ ...base, plan: null });
+    if (!resolved.ok) throw new Error(resolved.cause);
+    expect(resolved.scope.orderedNodeIds).toEqual([]);
+    expect(resolved.scope.plan.selectedFeatureIds).toEqual([]);
+    expect(resolved.scope.milestones).toEqual([]);
+    expect(resolved.scope.blockedItemIds).toEqual([]);
+  });
+
+  it('returns the resolved scope when the forecast is settled at the captured revision', () => {
+    const resolved = resolveForecastViewExport(base);
+    if (!resolved.ok) throw new Error(resolved.cause);
+    expect(resolved.scope.kind).toBe('ForecastSummary');
+    expect(resolved.scope.orderedNodeIds).toEqual([F1]);
+    expect(resolved.scope.milestones[0].label).toBe('Theme');
+    expect(resolved.scope.unestimatedCount).toBe(0);
+  });
+});
+
+describe('projectForecastSummaryDocument / projectExportDocument', () => {
+  const FP = id(920);
+  const THEME_X = id(921);
+  const F1 = id(922);
+  const F2 = id(923);
+  const MISSING = id(924);
+
+  const forecastNodes: readonly Node[] = [
+    createNode({ id: THEME_X, projectId: FP, position: 0n, title: 'Ctl\u0001 Theme', nodeType: 'Theme' }),
+    createNode({ id: F1, projectId: FP, parentId: THEME_X, position: 0n, title: 'Feature\u0001 One', nodeType: 'Feature', effortPoints: 10 }),
+    createNode({ id: F2, projectId: FP, parentId: THEME_X, position: 1n, title: 'Feature Two', nodeType: 'Feature', effortPoints: 10 }),
+  ];
+
+  const fPlan = createForecastPlan({
+    projectId: FP,
+    selectedFeatureIds: [F1, F2, MISSING],
+    blockedFeatureIds: [F1],
+    planningLevel: 'Feature',
+    configuration: {
+      pointsPerSprint: 10,
+      sprintLengthDays: 14,
+      cadence: 'fixed-contiguous',
+      startSprintOrdinal: 10,
+      startDate: '2026-09-07',
+    },
+    policyVersion: 'shared-capacity-v1',
+    parallelGroups: [],
+  });
+
+  const fResult: ForecastResult = {
+    state: 'conditional',
+    projectId: FP,
+    projectRevision: 5,
+    policyVersion: 'shared-capacity-v1',
+    materialFingerprint: 'fp',
+    coverage: { selectedCount: 3, estimatedCount: 2, ratio: { numerator: 2, denominator: 3 } },
+    totalKnownPoints: 20,
+    arithmetic: {
+      totalPoints: 20,
+      pointsPerSprint: 10,
+      requiredSprints: { numerator: 2, denominator: 1 },
+      occupiedSprints: 2,
+      completionSprint: 11,
+      completionDate: '2026-09-20',
+      sprintLengthDays: 14,
+      startSprintOrdinal: 10,
+      startDate: '2026-09-07',
+      asOfDate: '2026-09-10',
+    },
+    assumptions: {
+      policyVersion: 'shared-capacity-v1',
+      cadence: 'fixed-contiguous',
+      groupingPremise: 'sequential-only',
+      rounding: 'ceil-once',
+    },
+    issues: [
+      { code: 'CONDITIONAL_BLOCKER', field: 'blockedFeatureIds', message: 'Blocked items present' },
+      { code: 'MISSING_ESTIMATE', field: 'estimates', message: 'Estimate\u0001 missing' },
+    ],
+    allocation: {
+      timelines: [
+        {
+          featureId: F1,
+          estimate: 10,
+          isMilestone: false,
+          startOffset: { numerator: 0, denominator: 1 },
+          finishOffset: { numerator: 1, denominator: 1 },
+          startSprintOrdinal: 10,
+          completionSprintOrdinal: 10,
+          startDate: '2026-09-07',
+          completionDate: '2026-09-20',
+          parallelGroupIndex: null,
+        },
+        {
+          featureId: F2,
+          estimate: 10,
+          isMilestone: false,
+          startOffset: { numerator: 1, denominator: 1 },
+          finishOffset: { numerator: 2, denominator: 1 },
+          startSprintOrdinal: 11,
+          completionSprintOrdinal: 11,
+          startDate: '2026-09-21',
+          completionDate: '2026-10-04',
+          parallelGroupIndex: null,
+        },
+      ],
+      events: [],
+    },
+  };
+
+  const scope = resolveForecastSummaryScope({
+    projectId: FP,
+    projectRevision: 5,
+    nodes: forecastNodes,
+    plan: fPlan,
+    result: fResult,
+  });
+
+  const input = {
+    projectId: FP,
+    projectRevision: 5,
+    projectName: 'Forecast\u0001 Project',
+    nodes: forecastNodes,
+    phases: [],
+    generatedAt: '2026-12-13T00:00:00Z',
+    locale: 'en-US',
+    scope,
+  } as const;
+
+  it('projects identical frozen summary documents across repeated calls', () => {
+    const a = projectForecastSummaryDocument(input);
+    const b = projectExportDocument(input);
+    expect(a).toEqual(b);
+    expect(a.subtitle).toBe('Forecast Summary');
+    expect(a.sections).toEqual([]);
+    expect(a.generatedAt).toBe('2026-12-13T00:00:00Z');
+    expect(Object.isFrozen(a)).toBe(true);
+    expect(Object.isFrozen(b)).toBe(true);
+    expect(Object.isFrozen(a.summaryTables)).toBe(true);
+    expect(a.exclusions).toEqual({
+      totalProjectNodes: 3,
+      includedNodeCount: 3,
+      undatedCount: 0,
+      collapsedCount: 0,
+      outOfWindowCount: 0,
+    });
+  });
+
+  it('builds the completion, milestones and ranked schedule tables', () => {
+    const projection = projectForecastSummaryDocument(input);
+    const tables = projection.summaryTables ?? [];
+    expect(tables.map((t) => t.title)).toEqual([
+      'Forecast Completion & Assumptions',
+      'Delivery Milestones',
+      'Ranked Schedule',
+    ]);
+
+    const completion = tables[0];
+    expect(completion.columns).toEqual(['Metric', 'Value']);
+    expect(completion.rows).toEqual([
+      ['State', 'Conditional (blocked items)'],
+      ['Completion', 'Sprint 11 (2026-09-20) · as of 2026-09-10'],
+      ['Planning level', 'Feature'],
+      ['Scope coverage', '2 / 3 estimated (20 pts)'],
+      ['Policy & cadence', 'shared-capacity-v1 · fixed-contiguous · sequential-only · ceil-once'],
+      ['Team capacity', '10 pts/sprint'],
+      ['Sprint cadence', '14 days · starts Sprint 10 (2026-09-07)'],
+    ]);
+
+    const milestones = tables[1];
+    expect(milestones.columns).toEqual(['Sprint', 'Date Range', 'Deliverables', 'Items', 'Blocked']);
+    expect(milestones.rows).toHaveLength(2);
+    expect(milestones.rows[0][0]).toBe('Sprint 10');
+    expect(milestones.rows[0][2]).toBe('Ctl Theme');
+    expect(milestones.rows[0][4]).toBe('1');
+
+    const ranked = tables[2];
+    expect(ranked.columns).toEqual(['Rank', 'Item', 'Points', 'Start', 'Finish', 'Status']);
+    expect(ranked.rows[0]).toEqual([
+      '1',
+      'Feature One',
+      '10 pt',
+      'Sprint 10 (2026-09-07)',
+      'Sprint 10 (2026-09-20)',
+      'Blocked (conditional)',
+    ]);
+    expect(ranked.rows[1][5]).toBe('Scheduled');
+    // Removed reference stays visible as an invalid row.
+    expect(ranked.rows[2]).toEqual(['3', '(removed Feature)', '—', 'Withheld', 'Withheld', 'Invalid reference']);
+  });
+
+  it('sanitizes XML control characters and skips duplicate CONDITIONAL_BLOCKER notes', () => {
+    const projection = projectForecastSummaryDocument(input);
+    expect(projection.projectName).toBe('Forecast Project');
+    const callouts = projection.callouts ?? [];
+    expect(callouts.map((c) => c.tone)).toEqual(['warning', 'info']);
+    expect(callouts[0].title).toBe('Conditional Forecast — Active Blockers');
+    expect(callouts[0].lines).toEqual([
+      'Blocked items are scheduled with no assumed delay, so completion dates may slip.',
+      'Feature One — blocked (no delay assumed)',
+    ]);
+    // The CONDITIONAL_BLOCKER issue duplicates the warning callout, so it is filtered.
+    expect(callouts[1].lines).toEqual([
+      '1 unestimated feature excluded from ready timelines.',
+      'Estimate\u0001 missing'.replace('\u0001', ''),
+    ]);
+  });
+
+  it('omits the blocker callout when nothing is blocked and falls back when milestones are empty', () => {
+    const readyScope: ForecastSummaryScope = Object.freeze({
+      ...scope,
+      result: { ...fResult, state: 'ready' as const, issues: [] },
+      milestones: Object.freeze([]),
+      blockedItemIds: Object.freeze([]),
+      blockedItemTitles: Object.freeze([]),
+      unestimatedCount: 0,
+    });
+    const projection = projectForecastSummaryDocument({ ...input, scope: readyScope });
+    const callouts = projection.callouts ?? [];
+    expect(callouts.find((c) => c.tone === 'warning')).toBeUndefined();
+    const milestones = (projection.summaryTables ?? [])[1];
+    expect(milestones.rows).toEqual([['—', '—', 'No shipping milestones available', '0', '0']]);
+  });
+
+  it('reports all-zero narrative counts for a ForecastSummary scope', () => {
+    expect(summarizeDocxExportCounts({ scope, nodes: forecastNodes })).toEqual({
+      sectionCount: 0,
+      sectionBriefCount: 0,
+      criterionBriefCount: 0,
+      briefItemCount: 0,
+      itemsWithCriteriaCount: 0,
+      acceptanceCriteriaCount: 0,
+      openQuestionItemCount: 0,
+      openQuestionCount: 0,
+    });
   });
 });

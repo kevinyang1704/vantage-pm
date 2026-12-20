@@ -59,13 +59,20 @@ export function reduceExportPreviewDialogState(
   }
 }
 
+/** Summary scopes (Forecast/Overview) export tables, not narrative sections. */
+export function isSummaryViewScope(kind?: ViewScope['kind']): boolean {
+  return kind === 'ForecastSummary';
+}
+
 /** The Word preview line appends brief/criteria/open-question counts; PowerPoint keeps the base sentence. */
 export function resolvePreviewSentence(
   baseSentence: string,
   format: ExportFormat,
   docxCounts?: DocxProjectionCounts,
   docxOptions?: Partial<DocxExportOptions>,
+  scopeKind?: ViewScope['kind'],
 ): string {
+  if (isSummaryViewScope(scopeKind)) return baseSentence;
   if (format !== 'docx' || !docxCounts) return baseSentence;
   return appendDocxPreviewToSentence(baseSentence, applyDocxOptionsToPreview(docxCounts, docxOptions));
 }
@@ -74,6 +81,8 @@ export interface ExportPreviewModalViewProps {
   readonly state: ExportPreviewDialogState;
   readonly dispatch: (action: ExportPreviewDialogAction) => void;
   readonly sentence: string;
+  /** Resolved scope; drives summary-view behaviour (callouts, PPTX disabling). */
+  readonly scope?: ViewScope;
   readonly docxCounts?: DocxProjectionCounts;
   readonly onClose: () => void;
   readonly onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) => void;
@@ -154,6 +163,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
       state={state}
       dispatch={dispatch}
       sentence={sentence}
+      scope={scope}
       docxCounts={docxCounts}
       onClose={onClose}
       onConfirm={onConfirm}
@@ -166,12 +176,16 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
   state,
   dispatch,
   sentence,
+  scope,
   docxCounts,
   onClose,
   onConfirm,
   panelRef,
 }) => {
   const { format } = state;
+  const summaryScope = isSummaryViewScope(scope?.kind);
+  const blockedItemCount =
+    scope?.kind === 'ForecastSummary' ? scope.blockedItemIds.length : 0;
   const docxOptions: DocxExportOptions = Object.freeze({
     includeBriefs: state.includeBriefs,
     includeOpenQuestions: state.includeOpenQuestions,
@@ -195,16 +209,42 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
         </div>
         <div className="pm-export-preview__body pm-phone-panel__body">
           <p className="pm-export-preview__sentence" data-testid="export-preview-sentence">
-            {resolvePreviewSentence(sentence, format, docxCounts, docxOptions)}
+            {resolvePreviewSentence(sentence, format, docxCounts, docxOptions, scope?.kind)}
           </p>
+          {scope?.kind === 'ForecastSummary' && blockedItemCount > 0 && (
+            <div
+              className="pm-export-preview__callout pm-export-preview__callout--warning"
+              role="note"
+              data-testid="export-conditional-blocker-callout"
+            >
+              <p className="pm-export-preview__callout-title">
+                {`Conditional forecast (${blockedItemCount} blocked ${blockedItemCount === 1 ? 'item' : 'items'})`}
+              </p>
+              <p className="pm-export-preview__callout-text">
+                Blocked items are scheduled with no assumed delay; completion dates in this export may slip.
+              </p>
+              <ul className="pm-export-preview__callout-list">
+                {scope.blockedItemIds.map((id, index) => (
+                  <li key={id} className="pm-export-preview__callout-item">
+                    {scope.blockedItemTitles[index] ?? id}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="pm-export-preview__format" role="radiogroup" aria-label="Export format">
             <button
               type="button"
               role="radio"
               aria-checked={format === 'pptx'}
+              aria-disabled={summaryScope}
+              disabled={summaryScope}
+              title={summaryScope ? 'PowerPoint summaries are not available for this scope yet.' : undefined}
               data-testid="export-format-pptx"
               className={`pm-export-preview__format-btn ${format === 'pptx' ? 'pm-export-preview__format-btn--selected' : ''}`}
-              onClick={() => dispatch({ type: 'setFormat', format: 'pptx' })}
+              onClick={() => {
+                if (!summaryScope) dispatch({ type: 'setFormat', format: 'pptx' });
+              }}
             >
               PowerPoint (.pptx)
             </button>
@@ -219,7 +259,7 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
               Word (.docx)
             </button>
           </div>
-          {format === 'docx' && (
+          {format === 'docx' && !summaryScope && (
             <fieldset className="pm-export-preview__options" data-testid="export-docx-options">
               <legend className="pm-export-preview__options-legend">Word content</legend>
               <label className="pm-export-preview__option">
