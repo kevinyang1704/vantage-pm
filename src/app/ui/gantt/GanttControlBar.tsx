@@ -85,11 +85,13 @@ export function observeDesktopExclusionPopoverLayout(popoverEl: HTMLElement, bar
   sync();
   const observerCtor = (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? (typeof ResizeObserver === 'undefined' ? undefined : ResizeObserver);
   const observer = observerCtor ? new observerCtor(() => sync()) : null;
-  for (const el of [barEl, (barEl ?? popoverEl).closest('.pm-gantt-view')]) if (el) observer?.observe(el);
+  const containerEl = (barEl ?? popoverEl).closest('.pm-gantt-view');
+  for (const el of [barEl, containerEl]) if (el) observer?.observe(el);
   const onChange = (): void => sync(), bound: [EventTarget, string][] = [[win, 'resize'], [win, 'orientationchange']];
   const mql = typeof win.matchMedia === 'function' ? win.matchMedia(PHONE_MEDIA_QUERY) : null;
   if (mql) bound.push([mql, 'change']);
   if (win.visualViewport) bound.push([win.visualViewport, 'resize'], [win.visualViewport, 'scroll']);
+  if (containerEl) bound.push([containerEl, 'scroll']); // a scrolling `.pm-gantt-view--empty` moves the bar under the panel
   for (const [target, type] of bound) target.addEventListener(type, onChange);
   return () => { for (const [target, type] of bound) target.removeEventListener(type, onChange); observer?.disconnect(); clear(); };
 }
@@ -277,10 +279,12 @@ export function GanttControlBar({ openExclusionKind, onToggleExclusionKind, ...r
     return () => { window.removeEventListener('keydown', onKeyDown); document.removeEventListener('pointerdown', onPointerDown); };
   }, [activeKind, isControlled]);
 
+  // Empty <-> populated toggles the empty-state padding and the Fit button: re-measure pre-paint, without resubscribing on a fresh callback identity.
+  const hasResetToProjectSpan = rest.onResetToProjectSpan !== undefined;
   useIsoLayoutEffect(() => {   // desktop panel bounds follow live geometry; the phone sheet is stylesheet-only
     const popoverEl = popoverRef.current;
     return activeKind === null || popoverEl === null ? undefined : observeDesktopExclusionPopoverLayout(popoverEl, barRef.current);
-  }, [activeKind, rest.undatedCount, rest.outOfWindowCount]);
+  }, [activeKind, rest.undatedCount, rest.outOfWindowCount, hasResetToProjectSpan]);
 
   return (<GanttControlBarView {...rest} activeExclusionKind={activeKind} onToggleKind={toggleKind} rightRef={rightRef} barRef={barRef} popoverRef={popoverRef}
     onDismissExclusion={() => { if (activeKind !== null) toggleKind(activeKind); }} />);

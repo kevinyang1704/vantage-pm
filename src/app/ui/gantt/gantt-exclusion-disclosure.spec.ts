@@ -1714,4 +1714,257 @@ describe('observeDesktopExclusionPopoverLayout — simulated DOM', () => {
     expect(popover.styleValues.size).toBe(0);
     expect(popover.attributes.size).toBe(0);
   });
+
+  it('keeps a short wrapped empty state unclipped at the top and scrolls its disclosure trigger into reach', () => {
+    const emptyBlock = /\.pm-gantt-view--empty \{([\s\S]*?)\n\}/.exec(viewCss)?.[1] ?? '';
+    expect(emptyBlock).not.toBe('');
+    // `flex-start` pins the padded bar below the top edge; the auto margins still centre the copy in free space.
+    expect(emptyBlock).toContain('justify-content: flex-start;');
+    expect(emptyBlock).not.toContain('justify-content: center');
+    expect(emptyBlock).toContain('overflow-x: hidden;');
+    expect(emptyBlock).toContain('overflow-y: auto;');
+    expect(emptyBlock).toContain('padding: 32px;');
+    expect(EMPTY_PADDING).toBe(32);
+    expect(viewCss).toContain('.pm-gantt-view--empty > .pm-gantt-control-bar { align-self: stretch; flex: 0 0 auto; }');
+    expect(viewCss).toContain('.pm-gantt-view--empty > .pm-gantt-view__empty-title { margin-top: auto; }');
+    expect(viewCss).toContain('.pm-gantt-view--empty > .pm-gantt-view__empty-copy { margin-bottom: auto; }');
+
+    // 800x200: the padded empty state leaves 132px of container for a 3-line wrapped bar.
+    const containerTop = TOOLBAR_H, containerBottom = 200 - STATUS_H;
+    const pinnedBarTop = containerTop + EMPTY_PADDING, pinnedBarBottom = pinnedBarTop + 132;
+    expect(containerBottom).toBe(172);
+    expect(pinnedBarTop).toBe(72);
+    expect(pinnedBarBottom).toBe(204);
+    expect(pinnedBarTop).toBeGreaterThanOrEqual(containerTop);
+    expect(pinnedBarBottom - containerBottom).toBe(32);
+
+    // Scrolling the empty state 32px brings the bottom wrapped row's disclosure trigger inside the scrollport.
+    const scrolledBarTop = pinnedBarTop - EMPTY_PADDING, scrolledBarBottom = pinnedBarBottom - EMPTY_PADDING;
+    expect(scrolledBarTop).toBe(40);
+    expect(scrolledBarBottom).toBe(172);
+    expect(scrolledBarTop).toBeGreaterThanOrEqual(containerTop);
+    expect(scrolledBarBottom).toBeLessThanOrEqual(containerBottom);
+
+    // Opening the disclosure there pins it to the visual viewport, inside [8, 192].
+    const mock = createMockWindow({ height: 200, width: 800 });
+    const container = new MockElement(mockRect(containerTop, containerBottom));
+    const bar = new MockElement(mockRect(scrolledBarTop, scrolledBarBottom), container);
+    const popover = new MockElement(mockRect(scrolledBarBottom + POPOVER_INSET, scrolledBarBottom + POPOVER_INSET + 120), container);
+    const cleanup = observeDesktopExclusionPopoverLayout(
+      popover as unknown as HTMLElement, bar as unknown as HTMLElement, mock.win,
+    );
+    expect(popover.getAttribute('data-desktop-placement')).toBe('viewport');
+    expect(popover.styleValues.get('--pm-gantt-popover-top')).toBe('8px');
+    expect(popover.styleValues.get('--pm-gantt-popover-max-height')).toBe('184px');
+    const viewportTop = Number.parseFloat(popover.styleValues.get('--pm-gantt-popover-top') ?? 'NaN');
+    const viewportMaxHeight = Number.parseFloat(popover.styleValues.get('--pm-gantt-popover-max-height') ?? 'NaN');
+    expect(viewportTop).toBeGreaterThanOrEqual(POPOVER_INSET);
+    expect(viewportTop + viewportMaxHeight).toBeLessThanOrEqual(200 - POPOVER_INSET);
+    expect(container.listenerCount()).toBe(1);
+    cleanup();
+    expect(container.listenerCount()).toBe(0);
+    expect(mock.observers[0].disconnected).toBe(true);
+    expect(popover.styleValues.size).toBe(0);
+    expect(popover.attributes.size).toBe(0);
+
+    // 800x260: the container interior still holds the panel, so scrolling the empty state must re-sync it.
+    const scrollMock = createMockWindow({ height: 260, width: 800 });
+    const scrollContainer = new MockElement(mockRect(TOOLBAR_H, 260 - STATUS_H)); // 40..232
+    const scrollBar = new MockElement(mockRect(TOOLBAR_H + EMPTY_PADDING, TOOLBAR_H + EMPTY_PADDING + 132), scrollContainer); // 72..204
+    const scrollPopover = new MockElement(mockRect(212, 400), scrollContainer);
+    const cleanupScroll = observeDesktopExclusionPopoverLayout(
+      scrollPopover as unknown as HTMLElement, scrollBar as unknown as HTMLElement, scrollMock.win,
+    );
+    expect(scrollPopover.getAttribute('data-desktop-placement')).toBeNull();
+    expect(scrollPopover.styleValues.get('--pm-gantt-popover-top')).toBe('-24px');
+    expect(scrollPopover.styleValues.get('--pm-gantt-popover-max-height')).toBe('176px');
+    expect(scrollContainer.listenerCount()).toBe(1);
+
+    // Scrolling the empty container 40px moves the bar to 32..164 and re-syncs the panel inside [48, 224].
+    scrollBar.setRect(mockRect(32, 164));
+    scrollContainer.dispatch('scroll');
+    expect(scrollPopover.getAttribute('data-desktop-placement')).toBeNull();
+    expect(scrollPopover.styleValues.get('--pm-gantt-popover-top')).toBe('16px');
+    expect(scrollPopover.styleValues.get('--pm-gantt-popover-max-height')).toBe('176px');
+    const resyncedTop = 32 + Number.parseFloat(scrollPopover.styleValues.get('--pm-gantt-popover-top') ?? 'NaN');
+    const resyncedMaxHeight = Number.parseFloat(scrollPopover.styleValues.get('--pm-gantt-popover-max-height') ?? 'NaN');
+    expect(resyncedTop).toBeGreaterThanOrEqual(TOOLBAR_H + POPOVER_INSET);
+    expect(resyncedTop + resyncedMaxHeight).toBeLessThanOrEqual(260 - STATUS_H - POPOVER_INSET);
+    cleanupScroll();
+    expect(scrollContainer.listenerCount()).toBe(0);
+    expect(scrollMock.observers[0].disconnected).toBe(true);
+    expect(scrollPopover.styleValues.size).toBe(0);
+  });
+
+  it('bounds a populated short wrapped bar inside the container or the visual viewport', () => {
+    const cases = [
+      { viewportHeight: 360, expected: 'below' },
+      { viewportHeight: 280, expected: 'container' },
+      { viewportHeight: 200, expected: 'viewport' },
+    ] as const;
+    for (const barHeight of [92, 132]) {
+      for (const { viewportHeight, expected } of cases) {
+        const mock = createMockWindow({ height: viewportHeight, width: 800 });
+        const containerBottom = viewportHeight - STATUS_H;
+        // A populated Gantt has no 32px empty-state padding: the bar starts at the container's top edge.
+        const container = new MockElement(mockRect(TOOLBAR_H, containerBottom));
+        const bar = new MockElement(mockRect(TOOLBAR_H, TOOLBAR_H + barHeight), container);
+        const popover = new MockElement(mockRect(TOOLBAR_H + barHeight + POPOVER_INSET, TOOLBAR_H + barHeight + POPOVER_INSET), container);
+        const cleanup = observeDesktopExclusionPopoverLayout(
+          popover as unknown as HTMLElement, bar as unknown as HTMLElement, mock.win,
+        );
+
+        const maxHeight = Number.parseFloat(popover.styleValues.get('--pm-gantt-popover-max-height') ?? 'NaN');
+        const hasTop = popover.styleValues.has('--pm-gantt-popover-top');
+        const topOffset = hasTop ? Number.parseFloat(popover.styleValues.get('--pm-gantt-popover-top') ?? 'NaN') : null;
+        expect(Number.isFinite(maxHeight)).toBe(true);
+        expect(maxHeight).toBeLessThanOrEqual(GANTT_EXCLUSION_POPOVER_MAX_HEIGHT_PX);
+        expect(popover.getAttribute('data-desktop-placement')).toBe(expected === 'viewport' ? 'viewport' : null);
+
+        if (expected === 'viewport') {
+          expect(topOffset).not.toBeNull();
+          expect(topOffset ?? 0).toBeGreaterThanOrEqual(POPOVER_INSET);
+          expect((topOffset ?? 0) + maxHeight).toBeLessThanOrEqual(viewportHeight - POPOVER_INSET);
+        } else if (expected === 'container') {
+          expect(topOffset).not.toBeNull();
+          // `--pm-gantt-popover-top` is relative to the bar, which starts at the container's top edge.
+          expect(TOOLBAR_H + (topOffset ?? 0)).toBeGreaterThanOrEqual(TOOLBAR_H + POPOVER_INSET);
+          expect(TOOLBAR_H + (topOffset ?? 0) + maxHeight).toBeLessThanOrEqual(containerBottom - POPOVER_INSET);
+        } else {
+          expect(hasTop).toBe(false);
+          const belowTop = TOOLBAR_H + barHeight + POPOVER_INSET;
+          expect(belowTop).toBeGreaterThanOrEqual(TOOLBAR_H + POPOVER_INSET);
+          expect(belowTop + maxHeight).toBeLessThanOrEqual(containerBottom - POPOVER_INSET);
+        }
+
+        expect(mock.observers).toHaveLength(1);
+        cleanup();
+        expect(mock.observers[0].disconnected).toBe(true);
+        expect(container.listenerCount()).toBe(0);
+        expect(mock.windowListeners()).toBe(0);
+        expect(mock.visualViewportListeners()).toBe(0);
+        expect(mock.matchMediaListeners()).toBe(0);
+        expect(popover.styleValues.size).toBe(0);
+        expect(popover.attributes.size).toBe(0);
+      }
+    }
+  });
+
+  it('re-measures the desktop disclosure synchronously across empty/populated transitions without a ResizeObserver tick', async () => {
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const originalWindow = globals.window, originalDocument = globals.document;
+    const mock = createMockWindow({ height: 340, width: 800 });
+    const container = new MockElement(mockRect(TOOLBAR_H, 340 - STATUS_H)); // 40..312
+    const bar = new MockElement(mockRect(TOOLBAR_H + EMPTY_PADDING, TOOLBAR_H + EMPTY_PADDING + 92), container); // 72..164
+    const popover = new MockElement(mockRect(172, 400), container);
+    const documentListeners = new Map<string, Set<() => void>>();
+    const documentStub = {
+      addEventListener: (type: string, listener: () => void): void => {
+        const set = documentListeners.get(type) ?? new Set<() => void>();
+        set.add(listener);
+        documentListeners.set(type, set);
+      },
+      removeEventListener: (type: string, listener: () => void): void => { documentListeners.get(type)?.delete(listener); },
+      listenerCount: (): number => [...documentListeners.values()].reduce((total, set) => total + set.size, 0),
+      querySelector: (): null => null,
+    };
+
+    // Minimal hook runtime: refs attach during commit, before layout effects run (as React does).
+    const states: unknown[] = [];
+    const refs: { current: unknown }[] = [];
+    const effects: { deps?: readonly unknown[]; cleanup?: void | (() => void) }[] = [];
+    let stateIndex = 0, refIndex = 0, effectIndex = 0, pending: (() => void)[] = [];
+    const depsChanged = (a?: readonly unknown[], b?: readonly unknown[]): boolean => !a || !b || a.length !== b.length || a.some((value, index) => !Object.is(value, b[index]));
+    const useIsoEffect = (fn: () => void | (() => void), deps?: readonly unknown[]): void => {
+      const index = effectIndex++;
+      const slot = effects[index];
+      if (slot !== undefined && !depsChanged(slot.deps, deps)) return;
+      pending.push(() => { slot?.cleanup?.(); effects[index] = { deps, cleanup: fn() }; });
+    };
+    const react = {
+      useState: (init: unknown) => {
+        const index = stateIndex++;
+        if (!(index in states)) states[index] = typeof init === 'function' ? (init as () => unknown)() : init;
+        return [states[index], (next: unknown) => { states[index] = typeof next === 'function' ? (next as (value: unknown) => unknown)(states[index]) : next; }];
+      },
+      useRef: (init: unknown) => (refs[refIndex++] ??= { current: init }),
+      useMemo: (fn: () => unknown) => fn(),
+      useEffect: useIsoEffect,
+      useLayoutEffect: useIsoEffect,
+    };
+    const renderBar = (hook: (props: unknown) => unknown, props: unknown): unknown => {
+      stateIndex = refIndex = effectIndex = 0; pending = [];
+      const out = hook(props);
+      refs[1].current = bar; // barRef
+      refs[2].current = popover; // popoverRef
+      for (const run of pending) run();
+      return out;
+    };
+    const unmount = (): void => { for (const slot of effects) { slot?.cleanup?.(); if (slot !== undefined) slot.cleanup = undefined; } };
+    const baseProps = {
+      dateWindowStart: '2026-01-01', dateWindowEnd: '2026-06-30', granularity: 'week',
+      undatedCount: 2, outOfWindowCount: 0, onChangeWindow: () => undefined, openExclusionKind: 'undated',
+    };
+
+    globals.window = mock.win; globals.document = documentStub;
+    try {
+      vi.resetModules();
+      vi.doMock('react', () => ({ __esModule: true, default: {}, ...react }));
+      const { GanttControlBar: hookedBar } = await import('./GanttControlBar');
+      const mount = (props: Record<string, unknown>): unknown => renderBar(hookedBar as unknown as (p: unknown) => unknown, props);
+
+      // 1. Empty mount: the bar sits below the 32px empty-state padding.
+      mount({ ...baseProps });
+      expect(mock.observers).toHaveLength(1);
+      expect(mock.observers[0].observed).toEqual([bar, container]);
+      expect(popover.getAttribute('data-desktop-placement')).toBeNull();
+      expect(popover.styleValues.get('--pm-gantt-popover-top')).toBe('-24px');
+      expect(popover.styleValues.get('--pm-gantt-popover-max-height')).toBe('256px');
+      expect(container.listenerCount()).toBe(1);
+
+      // 2. Empty -> populated: the Fit button mounts and the empty-state padding collapses; no ResizeObserver tick.
+      bar.setRect(mockRect(TOOLBAR_H, TOOLBAR_H + 92)); // 40..132
+      mount({ ...baseProps, onResetToProjectSpan: () => undefined });
+      expect(mock.observers).toHaveLength(2);
+      expect(mock.observers[0].disconnected).toBe(true);
+      expect(mock.observers[1].disconnected).toBe(false);
+      expect(mock.observers[1].observed).toEqual([bar, container]);
+      expect(popover.getAttribute('data-desktop-placement')).toBeNull();
+      expect(popover.styleValues.has('--pm-gantt-popover-top')).toBe(false);
+      expect(popover.styleValues.get('--pm-gantt-popover-max-height')).toBe('164px');
+      expect(container.listenerCount()).toBe(1);
+
+      // 3. A fresh callback reference must not resubscribe: the deps compare presence, not identity.
+      mount({ ...baseProps, onResetToProjectSpan: () => undefined });
+      expect(mock.observers).toHaveLength(2);
+      expect(mock.observers[1].disconnected).toBe(false);
+      expect(popover.styleValues.get('--pm-gantt-popover-max-height')).toBe('164px');
+      expect(container.listenerCount()).toBe(1);
+
+      // 4. Populated -> empty: the Fit button unmounts and the padded empty state returns.
+      bar.setRect(mockRect(TOOLBAR_H + EMPTY_PADDING, TOOLBAR_H + EMPTY_PADDING + 92)); // 72..164
+      mount({ ...baseProps });
+      expect(mock.observers).toHaveLength(3);
+      expect(mock.observers[1].disconnected).toBe(true);
+      expect(mock.observers[2].disconnected).toBe(false);
+      expect(popover.styleValues.get('--pm-gantt-popover-top')).toBe('-24px');
+      expect(popover.styleValues.get('--pm-gantt-popover-max-height')).toBe('256px');
+
+      // 5. Teardown leaves nothing behind.
+      unmount();
+      expect(mock.observers[2].disconnected).toBe(true);
+      expect(container.listenerCount()).toBe(0);
+      expect(mock.windowListeners()).toBe(0);
+      expect(mock.visualViewportListeners()).toBe(0);
+      expect(mock.matchMediaListeners()).toBe(0);
+      expect(documentStub.listenerCount()).toBe(0);
+      expect(popover.styleValues.size).toBe(0);
+      expect(popover.attributes.size).toBe(0);
+    } finally {
+      vi.doUnmock('react');
+      vi.resetModules();
+      globals.window = originalWindow;
+      globals.document = originalDocument;
+    }
+  });
 });

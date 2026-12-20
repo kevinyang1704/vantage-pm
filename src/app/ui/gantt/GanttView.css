@@ -13,7 +13,12 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* Auto margins on the copy centre it when space exists; `flex-start` plus vertical
+     scrolling keeps a wrapped control bar's triggers reachable on short viewports
+     without creating a containment box that would trap `position: fixed` panels. */
+  justify-content: flex-start;
+  overflow-x: hidden;
+  overflow-y: auto;
   height: 100%;
   flex: 1;
   color: var(--pm-text-muted);
