@@ -237,6 +237,7 @@ import {
 import type { DocxExportOptions, DocxProjectionCounts } from '../contracts/document';
 import { formatExportFailure } from '../adapters/ui/export-feedback';
 import { publishExport, checkExportScopeFresh, type GeneratedPackage } from '../application/export/publish-export';
+import { createOverviewExportController, type OverviewExportController, type OverviewExportPreview } from '../application/export/overview-export-flow';
 import { EXPORT_MIME_TYPES, saveGeneratedFile } from '../adapters/platform/save-generated-file';
 import { exportProject, portableBackupFilename } from '../application/portable-file/export-project';
 import { useLocalFileCollaboration } from './use-local-file-collaboration';
@@ -516,6 +517,7 @@ function PMAppRoot() {
   const [activeSurface, setActiveSurface] = useState<ActiveCommandSurface>('none');
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [exportPreview, setExportPreview] = useState<{
+    previewId?: number; // Overview previews: guards confirmation currency.
     sentence: string; scope: ViewScope; format: ExportFormat; docxCounts: DocxProjectionCounts;
     /** BF-c080cec2: the verified Gantt window this preview was built from, if any. */
     ganttCapture: Readonly<{
@@ -524,6 +526,7 @@ function PMAppRoot() {
       sessionSnapshot: GanttExportSessionSnapshot;
     }> | null;
   } | null>(null);
+  const [exportConfirmBusy, setExportConfirmBusy] = useState(false); // Overview confirm in flight.
 
   // Story 27.6/27.7/27.8 (AD-20): collaboration surfaces are OFF unless the
   // build flag is on. These hold the live sync/rejection/presence/share state;
@@ -606,6 +609,7 @@ function PMAppRoot() {
   const [forecastBacklogWidth, setForecastBacklogWidth] = useState<number>(FORECAST_BACKLOG_DEFAULT_WIDTH);
 
   const orchestratorRef = useRef<CommandQueueOrchestrator | null>(null);
+  const overviewExportControllerRef = useRef<OverviewExportController | null>(null);
   const undoEngineRef = useRef<UndoEngine | null>(null);
   const coalescerRef = useRef<ViewStateCoalescer | null>(null);
   // BF-c080cec2: Gantt's `fitted` flag is session-only (never persisted), so the
@@ -3766,6 +3770,49 @@ function PMAppRoot() {
     [],
   );
 
+  // Portfolio Overview export: session state, settlement/revision checks and confirm lock.
+  const overviewExportController = useMemo(
+    () => createOverviewExportController({
+      getSelectedProjectId: () => selectedProjectIdRef.current,
+      getViewMode: () => viewModeRef.current,
+      settle: async (projectId) => {
+        const orchestrator = orchestratorRef.current;
+        if (!orchestrator) return Object.freeze({ ok: false as const, reason: 'QueueNotSettled' as const });
+        const outcome = await settleAndCaptureModel(projectId);
+        return outcome.ok
+          ? Object.freeze({ ok: true as const })
+          : Object.freeze({ ok: false as const, reason: outcome.reason });
+      },
+      isSettledNow: (projectId) =>
+        projectPendingSaves(pendingBodySavesRef.current, projectId).size === 0 &&
+        (orchestratorRef.current?.isQueueSettled(projectId) ?? false),
+      queryProjects,
+      queryProjectNodes,
+      queryDismissals,
+      onOpenPreview: (preview: OverviewExportPreview) => {
+        setExportPreview({
+          previewId: preview.previewId,
+          sentence: preview.sentence,
+          scope: preview.scope,
+          format: preview.format,
+          docxCounts: preview.docxCounts,
+          ganttCapture: null,
+        });
+      },
+      onClosePreview: () => setExportPreview(null),
+      onConfirmBusyChange: setExportConfirmBusy,
+      onStatusMessage: (message) => setStatusMessage(message),
+      exportDocumentDocx,
+      publishExport,
+    }),
+    [settleAndCaptureModel],
+  );
+  overviewExportControllerRef.current = overviewExportController;
+  // A project switch while an Overview preview is open abandons that preview.
+  useEffect(() => {
+    overviewExportControllerRef.current?.closePreview();
+  }, [selectedProjectId]);
+
   // BF-c080cec2: Gantt is the active session only when it is the view the user
   // is looking at; leaving or reopening it, or switching project, starts a new
   // session version (and resets `fitted`, exactly as GanttView does on mount).
@@ -3787,7 +3834,13 @@ function PMAppRoot() {
   // read view state, then settle again and capture the latest model with no
   // await between the final check and the scope resolution.
   const handleExportPreview = useCallback(async () => {
-    if (!selectedProjectId || !outlineModel) return;
+    if (!selectedProjectId) return;
+    // Overview reads its own settled snapshot (there may be no outline model yet).
+    if (viewMode === 'workspace') {
+      await overviewExportController.openPreview(selectedProjectId);
+      return;
+    }
+    if (!outlineModel) return;
     const projectId = selectedProjectId;
     const orchestrator = orchestratorRef.current;
     const coalescer = coalescerRef.current;
@@ -3945,7 +3998,7 @@ function PMAppRoot() {
       docxCounts,
       ganttCapture: previewGanttCapture,
     });
-  }, [selectedProjectId, outlineModel, activeViewId, visualThemeId, zoomRootId, settleAndCaptureModel, viewMode]);
+  }, [selectedProjectId, outlineModel, activeViewId, visualThemeId, zoomRootId, settleAndCaptureModel, viewMode, overviewExportController]);
 
   // Story 8.5: confirm generation + atomic publish with typed failure states.
   // ScopeStale is re-checked at confirm time; retry republishes the same bytes.
@@ -3954,7 +4007,23 @@ function PMAppRoot() {
   // BF-a6189eaf: the snapshot is the latest settled model, briefs included; a
   // brief saved after the preview moves the revision and reads as ScopeStale.
   const handleExportConfirm = useCallback(async (format: ExportFormat, docxOptions: DocxExportOptions) => {
-    if (!selectedProjectId || !outlineModel || !exportPreview) return;
+    if (!exportPreview) return;
+    // Overview confirmations go through the controller (no outline model needed).
+    if (exportPreview.scope.kind === 'Overview') {
+      await overviewExportController.confirmPreview(
+        {
+          previewId: exportPreview.previewId ?? 0,
+          sentence: exportPreview.sentence,
+          scope: exportPreview.scope,
+          format: exportPreview.format,
+          docxCounts: exportPreview.docxCounts,
+        },
+        format,
+        docxOptions,
+      );
+      return;
+    }
+    if (!selectedProjectId || !outlineModel) return;
     const projectId = selectedProjectId;
     const preview = exportPreview;
     const orchestrator = orchestratorRef.current;
@@ -4149,7 +4218,7 @@ function PMAppRoot() {
       setStatusMessage(`${fb.cause} ${fb.resultingState}`);
     }
     setExportPreview(null);
-  }, [selectedProjectId, outlineModel, exportPreview, projects, settleAndCaptureModel]);
+  }, [selectedProjectId, outlineModel, exportPreview, projects, settleAndCaptureModel, overviewExportController]);
 
   // Story 16.4 (E16-FR6): export the focused Feature as a standalone 1-Pager.
   // BF-a6189eaf: exported from the latest settled model, briefs included.
@@ -4922,6 +4991,8 @@ function PMAppRoot() {
             // marks it selected — it must not auto-open a project view
             // (Option A interaction contract). The Current Project section
             // then exposes that project's views for an explicit choice.
+            // Switching the shelf project abandons any Overview export preview.
+            overviewExportControllerRef.current?.closePreview();
             setSelectedProjectId(projectId);
             return;
           }
@@ -5523,19 +5594,24 @@ function PMAppRoot() {
             onExportFeatureOnePager: (nodeId) => void handleExportFeatureOnePager(nodeId),
             onSetNodeEffort: (params) => void handleSetNodeEffort(params),
           }),
-          exportPreview &&
-            createElement(ExportPreviewModal, {
-              sentence: exportPreview.sentence,
-              scope: exportPreview.scope,
-              defaultFormat: exportPreview.format,
-              docxCounts: exportPreview.docxCounts,
-              onClose: () => setExportPreview(null),
-              onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) =>
-                void handleExportConfirm(format, docxOptions),
-            }),
         ),
       },
     ),
+    // Shell-root mount: an Overview preview needs no outline model and survives frame swaps.
+    exportPreview &&
+      createElement(ExportPreviewModal, {
+        sentence: exportPreview.sentence,
+        scope: exportPreview.scope,
+        defaultFormat: exportPreview.format,
+        docxCounts: exportPreview.docxCounts,
+        busy: exportConfirmBusy,
+        onClose: () => {
+          overviewExportControllerRef.current?.closePreview();
+          setExportPreview(null);
+        },
+        onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) =>
+          void handleExportConfirm(format, docxOptions),
+      }),
     createElement(CommandSurfaceHost, {
       activeSurface,
       actions: actionDeclarations,

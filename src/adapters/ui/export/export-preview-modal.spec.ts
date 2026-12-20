@@ -12,7 +12,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
-import type { ForecastSummaryScope, ViewScope } from '../../../contracts/view-scope';
+import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../../contracts/view-scope';
+import type { WorkspaceProjectRow } from '../../../contracts/workspace-overview';
 import type { DocxProjectionCounts } from '../../../contracts/document';
 import {
   ExportPreviewModal,
@@ -360,5 +361,91 @@ describe('ExportPreviewModalView Forecast summary scope', () => {
     expect(resolvePreviewSentence(BASE, 'docx', counts, undefined, 'OutlineVisible')).toBe(
       `${BASE} · 4 briefs · 2 items with acceptance criteria (5) · 3 open questions`,
     );
+  });
+});
+
+describe('ExportPreviewModalView for an Overview scope', () => {
+  const overviewSentence = 'Overview: Overview Programme · 2 themes · 4 features · 1 theme not fully scheduled';
+  const overviewScope = Object.freeze({
+    kind: 'Overview',
+    projectId: '019ffe30-0000-7000-8000-000000000009',
+    projectRevision: 2,
+    orderedNodeIds: Object.freeze([]),
+    project: Object.freeze({ themeCount: 2, featureCount: 4 }) as unknown as WorkspaceProjectRow,
+    undatedThemeCount: 1,
+    invalidScheduleThemeCount: 0,
+    unestimatedFeatureCount: 0,
+  }) as OverviewScope;
+
+  it('identifies summary scopes', () => {
+    expect(isSummaryViewScope('Overview')).toBe(true);
+    expect(isSummaryViewScope('OutlineVisible')).toBe(false);
+    expect(isSummaryViewScope(undefined)).toBe(false);
+  });
+
+  it('shows the Overview sentence verbatim, hides narrative options and blocks PowerPoint', () => {
+    const state = createExportPreviewDialogState('docx');
+    const onConfirm = vi.fn();
+    const tree = expand(
+      createElement(ExportPreviewModalView, {
+        state,
+        dispatch: () => {},
+        sentence: overviewSentence,
+        docxCounts: counts,
+        scope: overviewScope,
+        onClose: () => {},
+        onConfirm,
+      }),
+    );
+
+    // The rollup tables already carry every figure: no brief/criteria/question counts.
+    expect(textOf(findByTestId(tree, 'export-preview-sentence'))).toBe(overviewSentence);
+    expect(findByTestId(tree, 'export-docx-options')).toBeNull();
+    expect(findByTestId(tree, 'export-format-docx')?.props['aria-checked']).toBe(true);
+    expect(findByTestId(tree, 'export-format-pptx')?.props.disabled).toBe(true);
+    expect(findByTestId(tree, 'export-format-pptx')?.props['aria-disabled']).toBe(true);
+
+    (findByTestId(tree, 'export-confirm')?.props.onClick as () => void)();
+    expect(onConfirm).toHaveBeenCalledWith('docx', { includeBriefs: true, includeOpenQuestions: true });
+  });
+
+  it('resolvePreviewSentence omits narrative segments for a summary scope', () => {
+    expect(resolvePreviewSentence(overviewSentence, 'docx', counts, undefined, 'Overview')).toBe(overviewSentence);
+  });
+});
+
+describe('ExportPreviewModalView while a confirmation is busy', () => {
+  it('locks Confirm and both formats while keeping Cancel and Close active', () => {
+    const state = createExportPreviewDialogState('docx');
+    const onClose = vi.fn();
+    const onConfirm = vi.fn();
+    const tree = expand(
+      createElement(ExportPreviewModalView, {
+        state,
+        dispatch: () => {},
+        sentence: BASE,
+        docxCounts: counts,
+        scope,
+        busy: true,
+        onClose,
+        onConfirm,
+      }),
+    );
+
+    const confirm = findByTestId(tree, 'export-confirm');
+    expect(confirm?.props.disabled).toBe(true);
+    expect(confirm?.props['aria-busy']).toBe(true);
+    expect(confirm?.props['aria-disabled']).toBe(true);
+    expect(findByTestId(tree, 'export-format-docx')?.props.disabled).toBe(true);
+    expect(findByTestId(tree, 'export-format-pptx')?.props.disabled).toBe(true);
+
+    // Cancel and Close stay live, so the user can abandon a stuck confirmation.
+    expect(findByTestId(tree, 'export-cancel')?.props.disabled).toBeUndefined();
+    const close = findByTestId(tree, 'export-close');
+    expect(close?.props.disabled).toBeUndefined();
+    (close?.props.onClick as () => void)();
+    (findByTestId(tree, 'export-cancel')?.props.onClick as () => void)();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 });

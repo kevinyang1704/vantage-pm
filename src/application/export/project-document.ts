@@ -41,7 +41,13 @@ import {
   resolveDocxExportOptions,
   sanitizeDocxXmlText,
 } from '../../contracts/document';
-import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../contracts/view-scope';
+import type { WorkspaceStatusCounts, WorkspaceThemeRow } from '../../contracts/workspace-overview';
+import {
+  projectWorkspaceProjectRow,
+  type ProjectAnalysisInput,
+} from '../workspace/workspace-overview.projection';
+import { classifyTimelineSpan } from '../workspace/workspace-overview-timeline';
 import { projectDocument, type ProjectDocumentInput } from '../document/document.projection';
 import { deriveNodeSchedule } from '../../domain/tree/schedule.policy';
 import { resolveEffectiveField } from '../../domain/tree/field-inheritance.policy';
@@ -672,10 +678,162 @@ export function projectForecastSummaryDocument(
   });
 }
 
+/* Portfolio Overview export (ViewScope 'Overview'). */
+
+/** Theme rollup columns, in the same order and wording `WorkspaceOverview` renders. */
+const THEME_ROLLUP_COLUMNS: readonly string[] = Object.freeze([
+  'Theme',
+  'Weight',
+  'Feature status',
+  'Points',
+  'Planned window',
+  'Risk',
+]);
+const PROJECT_ROLLUP_COLUMNS: readonly string[] = Object.freeze(['Metric', 'Value']);
+
+const pluralize = (count: number, singular: string): string => `${count} ${singular}${count === 1 ? '' : 's'}`;
+
+/**
+ * Resolve the Portfolio Overview scope from the settled snapshot through
+ * `projectWorkspaceProjectRow` — the on-screen rollup authority — so an export
+ * can never drift from `WorkspaceOverview`. No mutable state, no heuristics.
+ */
+export function resolveOverviewExportScope(input: ProjectAnalysisInput): OverviewScope {
+  const project = projectWorkspaceProjectRow(input);
+  const orderedNodeIds = project.themes.flatMap((theme) => [theme.themeId, ...theme.features.map((f) => f.featureId)]);
+
+  // Same two counts `WorkspaceOverview` shows: `not_scheduled`/`incomplete` are
+  // "not fully scheduled"; a reversed or malformed pair is invalid.
+  let undatedThemeCount = 0;
+  let invalidScheduleThemeCount = 0;
+  for (const theme of project.themes) {
+    const { kind } = classifyTimelineSpan({ spanStartDate: theme.spanStartDate, spanEndDate: theme.spanEndDate });
+    if (kind === 'invalid') invalidScheduleThemeCount += 1;
+    else if (kind !== 'scheduled') undatedThemeCount += 1;
+  }
+
+  return Object.freeze({
+    kind: 'Overview' as const,
+    projectId: project.projectId,
+    projectRevision: project.projectRevision,
+    orderedNodeIds: Object.freeze(orderedNodeIds),
+    project,
+    undatedThemeCount,
+    invalidScheduleThemeCount,
+    unestimatedFeatureCount: project.points.unestimated,
+  });
+}
+
+/** Non-zero delivery-status buckets in canonical order, e.g. `2 Not started · 1 Delivered`. */
+function overviewStatusPhrase(counts: WorkspaceStatusCounts, emptyText: string): string {
+  const buckets = [[counts.notStarted, 'Not started'], [counts.inProgress, 'In progress'], [counts.delivered, 'Delivered']] as const;
+  const parts = buckets.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
+  return parts.length > 0 ? parts.join(' · ') : emptyText;
+}
+
+/** Planned-window cell, classified exactly as `WorkspaceOverview` classifies it. */
+function overviewPlannedWindow(theme: WorkspaceThemeRow): string {
+  const state = classifyTimelineSpan({ spanStartDate: theme.spanStartDate, spanEndDate: theme.spanEndDate });
+  if (state.kind === 'scheduled') return `${state.startDate} → ${state.endDate}`;
+  if (state.kind === 'not_scheduled') return 'Not scheduled';
+  return state.kind === 'incomplete' ? 'Dates incomplete' : 'Invalid schedule';
+}
+
+/** Risk cell: `Clear`, or the open count with its non-zero finding kinds. */
+function overviewRiskLabel(theme: WorkspaceThemeRow): string {
+  if (theme.openFindingCount === 0) return 'Clear';
+  const kinds = (['orphan', 'sequencing', 'effort'] as const).filter((kind) => theme.findingCounts[kind] > 0);
+  return `${theme.openFindingCount} (${kinds.join(', ')})`;
+}
+
+function frozenTable(title: string, columns: readonly string[], rows: readonly (readonly string[])[]): DocumentSummaryTable {
+  const safe = (cell: string): string => sanitizeDocxXmlText(cell);
+  return Object.freeze({
+    title: safe(title),
+    columns: Object.freeze(columns.map(safe)),
+    rows: Object.freeze(rows.map((row) => Object.freeze(row.map(safe)))),
+  });
+}
+
+/** Calculation-qualified notes: only non-zero counts, each naming what excludes them. */
+function overviewCallouts(scope: OverviewScope): readonly DocumentCallout[] {
+  const unattributed = scope.project.unattributedFeatureCount;
+  const notes: readonly (readonly [number, string])[] = [
+    [scope.undatedThemeCount, `${pluralize(scope.undatedThemeCount, 'theme')} not fully scheduled (excluded from planned timeline spans; still listed in Theme Rollup)`],
+    [scope.invalidScheduleThemeCount, `${pluralize(scope.invalidScheduleThemeCount, 'theme')} with an invalid schedule (excluded from planned timeline spans; still listed in Theme Rollup)`],
+    [scope.unestimatedFeatureCount, `${pluralize(scope.unestimatedFeatureCount, 'feature')} unestimated (excluded from story-point totals; still included in feature and status counts)`],
+    [unattributed, `${pluralize(unattributed, 'feature')} without a theme (excluded from Theme Rollup rows; still included in Project Rollup totals)`],
+  ];
+  const lines = notes.filter(([count]) => count > 0).map(([, line]) => sanitizeDocxXmlText(line));
+  if (lines.length === 0) return Object.freeze([]);
+  return Object.freeze([
+    Object.freeze({ tone: 'info' as const, title: sanitizeDocxXmlText('Scope Exclusions & Notes'), lines: Object.freeze(lines) }),
+  ]);
+}
+
+export type ProjectOverviewDocumentInput = Omit<ProjectDocumentInput, 'scope'> & { readonly scope: OverviewScope };
+
+/** Pure Portfolio Overview projection: the two on-screen rollup tables plus scope notes. */
+export function projectOverviewDocument(input: ProjectOverviewDocumentInput): DocumentProjection {
+  const { scope } = input;
+  const project = scope.project;
+  const coverage = project.coverage;
+  const pointsPhrase = (points: Readonly<{ done: number; total: number }>): string =>
+    points.total === 0 ? 'No estimates' : `${points.done} of ${points.total}`;
+
+  const projectRollup = frozenTable('Project Rollup', PROJECT_ROLLUP_COLUMNS, [
+    ['Features total', String(project.featureCount)],
+    ['Delivery status', overviewStatusPhrase(project.statusCounts, 'No features yet')],
+    ['Story points', pointsPhrase(project.points)],
+    ['Unestimated features', String(scope.unestimatedFeatureCount)],
+    ['Open risks', String(project.openFindingCount)],
+    [
+      'Coverage',
+      `Weight ${coverage.weightCoveragePercentage}% · Effort ${coverage.effortCoveragePercentage}% · Schedule ${coverage.scheduleCoveragePercentage}%`,
+    ],
+  ]);
+
+  const themeRollup = frozenTable(
+    'Theme Rollup',
+    THEME_ROLLUP_COLUMNS,
+    project.themes.map((theme) => [
+      `${theme.themeName} (${theme.featureCount === 0 ? 'No features yet' : pluralize(theme.featureCount, 'feature')})`,
+      theme.strategyShare === null ? 'Not set' : `${theme.strategyShare}%`,
+      overviewStatusPhrase(theme.statusCounts, 'No features yet'),
+      pointsPhrase(theme.points),
+      overviewPlannedWindow(theme),
+      overviewRiskLabel(theme),
+    ]),
+  );
+
+  return Object.freeze({
+    projectId: input.projectId,
+    projectRevision: input.projectRevision,
+    projectName: sanitizeDocxXmlText(input.projectName),
+    generatedAt: input.generatedAt,
+    locale: input.locale,
+    subtitle: 'Portfolio Overview Summary',
+    sections: Object.freeze([]),
+    summaryTables: Object.freeze([projectRollup, themeRollup]),
+    callouts: overviewCallouts(scope),
+    exclusions: Object.freeze({
+      totalProjectNodes: project.nodeCount,
+      includedNodeCount: scope.orderedNodeIds.length,
+      undatedCount: scope.undatedThemeCount,
+      collapsedCount: 0,
+      outOfWindowCount: 0,
+    }),
+    style: DEFAULT_DOCUMENT_STYLE,
+  });
+}
+
 /** Dispatch a scope to its projection builder (Forecast summary vs. outline document). */
 export function projectExportDocument(input: ProjectDocumentInput): DocumentProjection {
   if (input.scope.kind === 'ForecastSummary') {
     return projectForecastSummaryDocument({ ...input, scope: input.scope });
+  }
+  if (input.scope.kind === 'Overview') {
+    return projectOverviewDocument({ ...input, scope: input.scope });
   }
   return projectDocument(input);
 }

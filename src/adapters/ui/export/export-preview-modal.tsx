@@ -25,6 +25,7 @@ export interface ExportPreviewModalProps {
   /** Authored Word counts (from summarizeDocxExportCounts) shown when Word is selected. */
   readonly docxCounts?: DocxProjectionCounts;
   readonly initialDocxOptions?: Partial<DocxExportOptions>;
+  readonly busy?: boolean; // a confirmation is in flight: Confirm + formats lock
   readonly onClose: () => void;
   readonly onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) => void;
 }
@@ -61,7 +62,7 @@ export function reduceExportPreviewDialogState(
 
 /** Summary scopes (Forecast/Overview) export tables, not narrative sections. */
 export function isSummaryViewScope(kind?: ViewScope['kind']): boolean {
-  return kind === 'ForecastSummary';
+  return kind === 'ForecastSummary' || kind === 'Overview';
 }
 
 /** The Word preview line appends brief/criteria/open-question counts; PowerPoint keeps the base sentence. */
@@ -84,6 +85,7 @@ export interface ExportPreviewModalViewProps {
   /** Resolved scope; drives summary-view behaviour (callouts, PPTX disabling). */
   readonly scope?: ViewScope;
   readonly docxCounts?: DocxProjectionCounts;
+  readonly busy?: boolean; // a confirmation is in flight
   readonly onClose: () => void;
   readonly onConfirm: (format: ExportFormat, docxOptions: DocxExportOptions) => void;
   readonly panelRef?: React.Ref<HTMLDivElement>;
@@ -99,6 +101,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   defaultFormat,
   docxCounts,
   initialDocxOptions,
+  busy,
   onClose,
   onConfirm,
 }) => {
@@ -165,6 +168,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
       sentence={sentence}
       scope={scope}
       docxCounts={docxCounts}
+      busy={busy}
       onClose={onClose}
       onConfirm={onConfirm}
       panelRef={panelRef}
@@ -178,6 +182,7 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
   sentence,
   scope,
   docxCounts,
+  busy = false,
   onClose,
   onConfirm,
   panelRef,
@@ -191,6 +196,7 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
     includeOpenQuestions: state.includeOpenQuestions,
   });
   const authored = docxCounts ? applyDocxOptionsToPreview(docxCounts) : null;
+  const pptxDisabled = summaryScope || busy; // no PowerPoint deck for rollup scopes
   return (
     <div className="pm-export-preview__backdrop" role="dialog" aria-modal="true" aria-labelledby="export-preview-title">
       <div ref={panelRef} className="pm-export-preview pm-phone-panel">
@@ -201,6 +207,7 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
           <button
             type="button"
             className="pm-export-preview__close-btn pm-phone-panel__close"
+            data-testid="export-close"
             onClick={onClose}
             aria-label="Close export preview"
           >
@@ -237,8 +244,8 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
               type="button"
               role="radio"
               aria-checked={format === 'pptx'}
-              aria-disabled={summaryScope}
-              disabled={summaryScope}
+              aria-disabled={pptxDisabled}
+              disabled={pptxDisabled}
               title={summaryScope ? 'PowerPoint summaries are not available for this scope yet.' : undefined}
               data-testid="export-format-pptx"
               className={`pm-export-preview__format-btn ${format === 'pptx' ? 'pm-export-preview__format-btn--selected' : ''}`}
@@ -252,6 +259,8 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
               type="button"
               role="radio"
               aria-checked={format === 'docx'}
+              aria-disabled={busy}
+              disabled={busy}
               data-testid="export-format-docx"
               className={`pm-export-preview__format-btn ${format === 'docx' ? 'pm-export-preview__format-btn--selected' : ''}`}
               onClick={() => dispatch({ type: 'setFormat', format: 'docx' })}
@@ -289,6 +298,7 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
           <button
             type="button"
             className="pm-export-preview__btn pm-export-preview__btn--secondary"
+            data-testid="export-cancel"
             onClick={onClose}
           >
             Cancel
@@ -297,6 +307,9 @@ export const ExportPreviewModalView: React.FC<ExportPreviewModalViewProps> = ({
             type="button"
             className="pm-export-preview__btn pm-export-preview__btn--primary"
             data-testid="export-confirm"
+            aria-busy={busy}
+            aria-disabled={busy}
+            disabled={busy}
             onClick={() => onConfirm(format, docxOptions)}
           >
             Confirm

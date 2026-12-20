@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createNode, type Node } from '../../domain/tree/node.entity';
-import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../contracts/view-scope';
+import type { WorkspaceProjectRow } from '../../contracts/workspace-overview';
 import type { ForecastNodeLevel } from '../../domain/forecast/forecast-plan.entity';
 import {
   appendDocxPreviewToSentence,
@@ -244,5 +245,94 @@ describe('ForecastSummary scope sentence (FP-68a77f18)', () => {
 
     const zero = forecastScope({ milestones: [milestone], unestimatedCount: 0 });
     expect(formatExportScopeSentence(zero, nodes)).toBe('1 feature · 1 delivery milestone');
+  });
+});
+
+/** Minimal frozen Overview project row: only the fields the sentence reads. */
+function overviewScope(overrides: Partial<{ undated: number; invalid: number; unestimated: number; unattributed: number }> = {}): OverviewScope {
+  const project = Object.freeze({
+    projectId: P,
+    projectName: 'Alpha Programme',
+    projectRevision: 3,
+    nodeCount: 4,
+    phaseCount: 0,
+    featureCount: 2,
+    statusCounts: Object.freeze({ notStarted: 2, inProgress: 0, delivered: 0 }),
+    points: Object.freeze({ done: 0, total: 0, unestimated: 2 }),
+    unattributedFeatureCount: overrides.unattributed ?? 0,
+    openFindingCount: 0,
+    coverage: Object.freeze({
+      weightCoveragePercentage: 0,
+      effortCoveragePercentage: 0,
+      scheduleCoveragePercentage: 0,
+    }),
+    themes: Object.freeze([
+      Object.freeze({ themeId: themeIds[0] }),
+      Object.freeze({ themeId: themeIds[1] }),
+    ]),
+  }) as unknown as WorkspaceProjectRow;
+  return Object.freeze({
+    kind: 'Overview',
+    projectId: P,
+    projectRevision: 3,
+    orderedNodeIds: Object.freeze([]),
+    project,
+    undatedThemeCount: overrides.undated ?? 0,
+    invalidScheduleThemeCount: overrides.invalid ?? 0,
+    unestimatedFeatureCount: overrides.unestimated ?? 0,
+  });
+}
+
+describe('formatExportScopeSentence — Overview scope', () => {
+  it('names the project, included rows and every non-zero calculation-qualified exclusion', () => {
+    const scope = overviewScope({ undated: 2, invalid: 1, unestimated: 2, unattributed: 1 });
+    expect(formatExportScopeSentence(scope, nodes)).toBe(
+      'Overview: Alpha Programme · 2 themes · 2 features · 2 undated excluded from timeline'
+        + ' · 1 invalid schedule excluded from timeline · 2 unestimated excluded from points'
+        + ' · 1 without a theme excluded from theme rows',
+    );
+  });
+
+  it('omits every exclusion segment when the counts are zero', () => {
+    expect(formatExportScopeSentence(overviewScope(), nodes)).toBe('Overview: Alpha Programme · 2 themes · 2 features');
+  });
+
+  it('uses singular nouns for one theme and one feature', () => {
+    const scope = overviewScope();
+    const single = Object.freeze({
+      ...scope,
+      project: Object.freeze({ ...scope.project, featureCount: 1, themes: Object.freeze([scope.project.themes[0]]) }),
+    }) as OverviewScope;
+    expect(formatExportScopeSentence(single, nodes)).toBe('Overview: Alpha Programme · 1 theme · 1 feature');
+  });
+
+  it('appends the Word summary only when one is explicitly passed', () => {
+    const summary = applyDocxOptionsToPreview({
+      sectionCount: 0,
+      sectionBriefCount: 0,
+      criterionBriefCount: 0,
+      briefItemCount: 0,
+      itemsWithCriteriaCount: 0,
+      acceptanceCriteriaCount: 0,
+      openQuestionItemCount: 0,
+      openQuestionCount: 0,
+    });
+    expect(formatExportScopeSentence(overviewScope(), nodes, summary)).toBe(
+      'Overview: Alpha Programme · 2 themes · 2 features · 0 briefs · 0 items with acceptance criteria (0) · 0 open questions',
+    );
+  });
+
+  it('states each exclusion by calculation without implying the rows were dropped', () => {
+    // Only undated/unestimated/unattributed: the rollup tables still list every
+    // theme and total, so the sentence must qualify, not remove.
+    const sentence = formatExportScopeSentence(overviewScope({ undated: 2, unestimated: 2, unattributed: 1 }), nodes);
+    expect(sentence).toContain('2 themes · 2 features');
+    expect(sentence).toContain('2 undated excluded from timeline');
+    expect(sentence).toContain('2 unestimated excluded from points');
+    expect(sentence).toContain('1 without a theme excluded from theme rows');
+    expect(sentence).not.toContain('invalid schedule');
+    // Nothing suggests the rows left the rollups: every note is qualified by
+    // its calculation, never by a bare "excluded" segment.
+    expect(sentence).not.toMatch(/ \d+ excluded(?! from)/);
   });
 });

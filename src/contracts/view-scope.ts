@@ -12,6 +12,7 @@
  */
 
 import type { GanttWindowScope } from './gantt';
+import type { WorkspaceProjectRow } from './workspace-overview';
 import type { ForecastNodeLevel, ForecastPlan } from '../domain/forecast/forecast-plan.entity';
 import type { ForecastResult } from '../domain/forecast/forecast-result';
 import type { DeliveryMilestone } from '../application/forecast/delivery-board-projection';
@@ -79,4 +80,22 @@ export interface ForecastSummaryScope {
   readonly unestimatedCount: number;
 }
 
-export type ViewScope = OutlineVisibleScope | VisualFocusScope | GanttVisibleScope | ForecastSummaryScope;
+export type ViewScope = OutlineVisibleScope | VisualFocusScope | GanttVisibleScope | ForecastSummaryScope | OverviewScope;
+
+/**
+ * Portfolio Overview scope: wraps the settled snapshot's own rollup row
+ * (`projectWorkspaceProjectRow`) so an Overview export renders exactly what
+ * `WorkspaceOverview` shows — no competing recomputation, no heuristics.
+ * `undatedThemeCount` (`not_scheduled`/`incomplete`) stays separate from
+ * `invalidScheduleThemeCount` (reversed/malformed dates), as on screen.
+ */
+export interface OverviewScope {
+  readonly kind: 'Overview';
+  readonly projectId: string;
+  readonly projectRevision: number;
+  readonly orderedNodeIds: readonly string[]; // theme ids in row order, each followed by its feature ids
+  readonly project: WorkspaceProjectRow;
+  readonly undatedThemeCount: number;
+  readonly invalidScheduleThemeCount: number;
+  readonly unestimatedFeatureCount: number;
+}

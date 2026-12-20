@@ -7,11 +7,16 @@
  * rendered bytes stay deterministic.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import JSZip from 'jszip';
+import { validateDocx } from '../../../tests/support/oracles/office-package.oracle';
+import { ExportWorkerClient } from '../../adapters/export-worker/export-worker.client';
+import { DOCX_MIME } from '../../adapters/export-worker/document-docx.renderer';
+import { exportDocumentDocx } from './export-document-docx.use-case';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
-import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../contracts/view-scope';
+import type { ProjectAnalysisInput } from '../workspace/workspace-overview.projection';
 import { createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
 import type { ForecastResult } from '../../domain/forecast/forecast-result';
 import type { DocumentProjection } from '../../contracts/document';
@@ -25,6 +30,8 @@ import {
   projectExportDocument,
   projectFeatureOnePager,
   projectForecastSummaryDocument,
+  projectOverviewDocument,
+  resolveOverviewExportScope,
   resolveForecastSummaryScope,
   resolveForecastViewExport,
   resolveDocxExportOptions,
@@ -952,5 +959,359 @@ describe('projectForecastSummaryDocument / projectExportDocument', () => {
       openQuestionItemCount: 0,
       openQuestionCount: 0,
     });
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Portfolio Overview (ViewScope 'Overview')                                   */
+/* -------------------------------------------------------------------------- */
+
+const OV_PROJECT = '019ffe20-0000-7000-8000-000000000101';
+const ov = (n: number) => `019ffe20-0000-7000-8000-${String(n).padStart(12, '0')}`;
+
+function datedTheme(n: number, title: string, start: string | null, end: string | null): Node {
+  return createNode({
+    id: ov(n),
+    projectId: OV_PROJECT,
+    position: BigInt(n),
+    title,
+    nodeType: 'Theme',
+    ...(start !== null ? { startDate: start } : {}),
+    ...(end !== null ? { endDate: end } : {}),
+  });
+}
+
+/**
+ * Mixed-span fixture: one scheduled theme, one wholly unscheduled, one with
+ * only a start date (incomplete), and one with a reversed pair (invalid) —
+ * plus an estimated Feature, an unestimated Feature and a theme-less Feature.
+ */
+function overviewNodes(): readonly Node[] {
+  const scheduled = datedTheme(110, 'Scheduled Theme', '2026-01-01', '2026-06-30');
+  const unscheduled = datedTheme(120, 'Unscheduled Theme', null, null);
+  const incomplete = datedTheme(130, 'Incomplete Theme', '2026-03-01', null);
+  const invalid = datedTheme(140, 'Invalid Theme', '2026-09-30', '2026-01-01');
+  return [
+    scheduled,
+    createNode({
+      id: ov(111), projectId: OV_PROJECT, parentId: scheduled.id, position: 0n,
+      title: 'Estimated Feature', nodeType: 'Feature', effortPoints: 5, deliveryStatus: 'delivered',
+    }),
+    createNode({
+      id: ov(112), projectId: OV_PROJECT, parentId: scheduled.id, position: 1n,
+      title: 'Unestimated Feature', nodeType: 'Feature', deliveryStatus: 'in_progress',
+    }),
+    unscheduled,
+    incomplete,
+    invalid,
+    // No parent: the nearest Theme ancestor is null, so it is unattributed.
+    createNode({
+      id: ov(150), projectId: OV_PROJECT, parentId: null, position: 3n,
+      title: 'Loose Feature', nodeType: 'Feature', effortPoints: 3, deliveryStatus: 'not_started',
+    }),
+  ];
+}
+
+function overviewAnalysisInput(): ProjectAnalysisInput {
+  return Object.freeze({
+    projectId: OV_PROJECT,
+    projectName: 'Overview Programme',
+    projectRevision: 6,
+    nodes: overviewNodes(),
+    phases: [],
+    unlockEdges: [],
+    dismissals: [],
+  });
+}
+
+function overviewProjection(scope: OverviewScope): DocumentProjection {
+  return projectOverviewDocument({
+    projectId: OV_PROJECT,
+    projectRevision: 6,
+    projectName: 'Overview Programme',
+    nodes: overviewNodes(),
+    phases: [],
+    scope,
+    generatedAt: '2026-12-13T00:00:00Z',
+    locale: 'en-US',
+  });
+}
+
+const rollupRow = (projection: DocumentProjection, table: string, label: string): readonly string[] | undefined =>
+  projection.summaryTables
+    ?.find((t) => t.title === table)
+    ?.rows.find((r) => r[0] === label);
+
+describe('resolveOverviewExportScope', () => {
+  it('separates undated/incomplete themes from invalid-schedule themes, like WorkspaceOverview', () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    // not_scheduled + incomplete = 2; reversed pair = 1.
+    expect(scope.undatedThemeCount).toBe(2);
+    expect(scope.invalidScheduleThemeCount).toBe(1);
+    expect(scope.unestimatedFeatureCount).toBe(scope.project.points.unestimated);
+    expect(scope.unestimatedFeatureCount).toBe(1);
+    expect(scope.project.unattributedFeatureCount).toBe(1);
+    expect(scope.projectRevision).toBe(6);
+    expect(Object.isFrozen(scope)).toBe(true);
+    expect(Object.isFrozen(scope.orderedNodeIds)).toBe(true);
+  });
+
+  it('orders node ids as themes in row order with each theme feature after its theme', () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    expect(scope.orderedNodeIds).toEqual([
+      ov(110), ov(111), ov(112), ov(120), ov(130), ov(140),
+    ]);
+  });
+});
+
+describe('projectOverviewDocument', () => {
+  it('renders deterministic Project Rollup and Theme Rollup tables matching the on-screen columns', () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    const projection = overviewProjection(scope);
+    expect(projection.subtitle).toBe('Portfolio Overview Summary');
+    expect(projection.sections).toEqual([]);
+    expect(projection.summaryTables?.map((t) => t.title)).toEqual(['Project Rollup', 'Theme Rollup']);
+    expect(projection.summaryTables?.[0].columns).toEqual(['Metric', 'Value']);
+    expect(projection.summaryTables?.[1].columns).toEqual([
+      'Theme', 'Weight', 'Feature status', 'Points', 'Planned window', 'Risk',
+    ]);
+
+    expect(rollupRow(projection, 'Project Rollup', 'Features total')).toEqual(['Features total', '3']);
+    expect(rollupRow(projection, 'Project Rollup', 'Unestimated features')).toEqual(['Unestimated features', '1']);
+    expect(rollupRow(projection, 'Project Rollup', 'Story points')).toEqual(['Story points', '5 of 8']);
+    expect(rollupRow(projection, 'Project Rollup', 'Delivery status')?.[1]).toContain('1 Delivered');
+
+    // Every theme keeps a row even when its span is unusable — the rollup lists
+    // them and only the planned window says why it has no bar.
+    const windows = Object.fromEntries(
+      (projection.summaryTables?.[1].rows ?? []).map((r) => [r[0].split(' (')[0], r[4]]),
+    );
+    expect(windows['Scheduled Theme']).toBe('2026-01-01 → 2026-06-30');
+    expect(windows['Unscheduled Theme']).toBe('Not scheduled');
+    expect(windows['Incomplete Theme']).toBe('Dates incomplete');
+    expect(windows['Invalid Theme']).toBe('Invalid schedule');
+    expect(projection.summaryTables?.[1].rows).toHaveLength(4);
+  });
+
+  it('emits calculation-qualified callout lines only for non-zero exclusions', () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    const callouts = overviewProjection(scope).callouts ?? [];
+    expect(callouts).toHaveLength(1);
+    expect(callouts[0].title).toBe('Scope Exclusions & Notes');
+    expect(callouts[0].tone).toBe('info');
+    expect(callouts[0].lines).toEqual([
+      '2 themes not fully scheduled (excluded from planned timeline spans; still listed in Theme Rollup)',
+      '1 theme with an invalid schedule (excluded from planned timeline spans; still listed in Theme Rollup)',
+      '1 feature unestimated (excluded from story-point totals; still included in feature and status counts)',
+      '1 feature without a theme (excluded from Theme Rollup rows; still included in Project Rollup totals)',
+    ]);
+  });
+
+  it('omits the callout entirely when nothing is excluded', () => {
+    const cleanNodes: readonly Node[] = [
+      datedTheme(210, 'Clean Theme', '2026-01-01', '2026-02-01'),
+      createNode({
+        id: ov(211), projectId: OV_PROJECT, parentId: ov(210), position: 0n,
+        title: 'Clean Feature', nodeType: 'Feature', effortPoints: 2, deliveryStatus: 'delivered',
+      }),
+    ];
+    const scope = resolveOverviewExportScope({
+      projectId: OV_PROJECT, projectName: 'Clean', projectRevision: 1,
+      nodes: cleanNodes, phases: [], unlockEdges: [], dismissals: [],
+    });
+    expect(scope.undatedThemeCount).toBe(0);
+    expect(scope.invalidScheduleThemeCount).toBe(0);
+    expect(scope.unestimatedFeatureCount).toBe(0);
+    const projection = projectOverviewDocument({
+      projectId: OV_PROJECT, projectRevision: 1, projectName: 'Clean', nodes: cleanNodes,
+      phases: [], scope, generatedAt: '2026-12-13T00:00:00Z', locale: 'en-US',
+    });
+    expect(projection.callouts).toEqual([]);
+  });
+
+  it('sanitizes XML-forbidden characters in titles, rows and callout lines', () => {
+    const dirty = [
+      createNode({
+        id: ov(310), projectId: OV_PROJECT, position: 0n,
+        title: 'Theme\u0007Name', nodeType: 'Theme', startDate: '2026-01-01', endDate: '2026-02-01',
+      }),
+    ];
+    const scope = resolveOverviewExportScope({
+      projectId: OV_PROJECT, projectName: 'Dir\u0000ty', projectRevision: 1,
+      nodes: dirty, phases: [], unlockEdges: [], dismissals: [],
+    });
+    const projection = projectOverviewDocument({
+      projectId: OV_PROJECT, projectRevision: 1, projectName: 'Dir\u0000ty', nodes: dirty,
+      phases: [], scope, generatedAt: '2026-12-13T00:00:00Z', locale: 'en-US',
+    });
+    const json = JSON.stringify(projection);
+    for (const char of ['\u0000', '\u0007']) expect(json).not.toContain(char);
+  });
+});
+
+describe('projectExportDocument / summarizeDocxExportCounts for Overview', () => {
+  it('dispatches Overview to the rollup projection and leaves other scopes untouched', () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    const input = {
+      projectId: OV_PROJECT,
+      projectRevision: 6,
+      projectName: 'Overview Programme',
+      nodes: overviewNodes(),
+      phases: [],
+      scope,
+      generatedAt: '2026-12-13T00:00:00Z',
+      locale: 'en-US',
+    };
+    expect(projectExportDocument(input)).toEqual(projectOverviewDocument(input));
+
+    const narrative = projectExportDocument({
+      projectId: P, projectRevision: 4, projectName: 'Counts', nodes, phases: [],
+      scope: outlineScope, generatedAt: '2026-12-13T00:00:00Z', locale: 'en-US',
+      openQuestionsByNode,
+    });
+    expect(narrative).toEqual(project(nodes));
+    expect(narrative.summaryTables).toBeUndefined();
+  });
+
+  it('reports all-zero narrative counts for an Overview scope', () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    expect(summarizeDocxExportCounts({ scope, nodes: overviewNodes() })).toEqual({
+      sectionCount: 0,
+      sectionBriefCount: 0,
+      criterionBriefCount: 0,
+      briefItemCount: 0,
+      itemsWithCriteriaCount: 0,
+      acceptanceCriteriaCount: 0,
+      openQuestionItemCount: 0,
+      openQuestionCount: 0,
+    });
+  });
+});
+
+describe('Overview Word export (renderDocx / validateDocx)', () => {
+  it('renders valid OOXML with rollup tables, span states and a spacer between every table', async () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    const projection = overviewProjection(scope);
+    const bytes = await renderDocx(projection, { generatedAtISO: '2026-12-13T00:00:00Z' });
+
+    expect((await validateDocx(bytes)).valid).toBe(true);
+
+    const zip = await JSZip.loadAsync(bytes);
+    const xml = (await zip.file('word/document.xml')?.async('string')) ?? '';
+    for (const expected of [
+      'Portfolio Overview Summary',
+      'Project Rollup',
+      'Theme Rollup',
+      '2026-01-01 → 2026-06-30',
+      'Not scheduled',
+      'Dates incomplete',
+      'Invalid schedule',
+      'Scope Exclusions &amp; Notes',
+      'Metric',
+      'Planned window',
+    ]) {
+      expect(xml).toContain(expected);
+    }
+    // Every callout and every rollup table is followed by a spacer paragraph, so
+    // no two <w:tbl> elements are ever adjacent (Word would merge them).
+    expect(xml).not.toContain('</w:tbl><w:tbl>');
+    expect(xml).not.toContain('<w:tbl><w:tbl>');
+    expect(xml).toContain('</w:tbl><w:p');
+  });
+
+  it('strips XML 1.0 control characters from the rendered document body', async () => {
+    const dirty = [
+      createNode({
+        id: ov(410), projectId: OV_PROJECT, position: 0n,
+        title: 'Dirty\u0007Theme', nodeType: 'Theme', startDate: '2026-01-01', endDate: '2026-02-01',
+      }),
+    ];
+    const scope = resolveOverviewExportScope({
+      projectId: OV_PROJECT, projectName: 'Clean\u0000Name', projectRevision: 1,
+      nodes: dirty, phases: [], unlockEdges: [], dismissals: [],
+    });
+    const projection = projectOverviewDocument({
+      projectId: OV_PROJECT, projectRevision: 1, projectName: 'Clean\u0000Name', nodes: dirty,
+      phases: [], scope, generatedAt: '2026-12-13T00:00:00Z', locale: 'en-US',
+    });
+    const bytes = await renderDocx(projection, { generatedAtISO: '2026-12-13T00:00:00Z' });
+    expect((await validateDocx(bytes)).valid).toBe(true);
+    const zip = await JSZip.loadAsync(bytes);
+    const xml = (await zip.file('word/document.xml')?.async('string')) ?? '';
+    expect(xml).not.toContain('\u0000');
+    expect(xml).not.toContain('\u0007');
+    expect(xml).toContain('DirtyTheme');
+  });
+});
+
+describe('exportDocumentDocx with an OverviewScope', () => {
+  const REQUEST_ID = '019ffe20-0000-7000-8000-0000000000ff';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function stubWorker(): () => number {
+    let constructed = 0;
+    class CountingWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: ErrorEvent) => void) | null = null;
+      onmessageerror: (() => void) | null = null;
+      constructor() {
+        constructed += 1;
+      }
+      postMessage(): void {}
+      terminate(): void {}
+    }
+    vi.stubGlobal('Worker', CountingWorker);
+    vi.stubGlobal('window', {});
+    return () => constructed;
+  }
+
+  it('renders the rollups to <slug>-overview.docx and terminates the client it created', async () => {
+    const scope = resolveOverviewExportScope(overviewAnalysisInput());
+    const bytes = await renderDocx(overviewProjection(scope), { generatedAtISO: '2026-12-13T00:00:00Z' }).then(
+      (rendered) => rendered,
+    );
+    const requestSpy = vi.spyOn(ExportWorkerClient.prototype, 'request').mockResolvedValue(
+      Object.freeze({
+        type: 'ExportDocxResult',
+        requestId: REQUEST_ID,
+        format: 'docx',
+        projectId: OV_PROJECT,
+        projectRevision: 6,
+        bytes,
+      }) as never,
+    );
+    const terminateSpy = vi.spyOn(ExportWorkerClient.prototype, 'terminate');
+    const workers = stubWorker();
+
+    const result = await exportDocumentDocx({
+      scope,
+      phases: [],
+      nodes: overviewNodes(),
+      projectName: 'Overview Programme',
+      projectId: OV_PROJECT,
+      projectRevision: 6,
+      generatedAt: '2026-12-13T00:00:00Z',
+      locale: 'en-US',
+    });
+
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    expect(result.value.filename).toBe('overview-programme-overview.docx');
+    expect(result.value.mimeType).toBe(DOCX_MIME);
+    expect((await validateDocx(result.value.bytes)).valid).toBe(true);
+    const zip = await JSZip.loadAsync(result.value.bytes);
+    const xml = (await zip.file('word/document.xml')?.async('string')) ?? '';
+    expect(xml).toContain('Theme Rollup');
+    // The client exportDocumentDocx constructed is terminated; the request payload
+    // carried the rollup tables rather than an outline.
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expect(terminateSpy).toHaveBeenCalledTimes(1);
+    // Exactly one internally created client/worker, and it is terminated.
+    expect(workers()).toBe(1);
+    const request = requestSpy.mock.calls[0][0] as { projection: DocumentProjection };
+    expect(request.projection.summaryTables?.map((t) => t.title)).toEqual(['Project Rollup', 'Theme Rollup']);
   });
 });

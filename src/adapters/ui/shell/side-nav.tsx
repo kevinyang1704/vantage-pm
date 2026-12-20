@@ -569,9 +569,10 @@ export function SideNav({
         </div>
       )}
 
-      {inProject && (
+      {(inProject || selectedProject !== null) && (
         <div className="pm-side-nav__foot">
-          <NavItem icon="jump" label="Jump to item" hint="⌘K" onClick={onOpenJump} />
+          {/* Jump-to-item needs a project view; export also works from Portfolio Overview. */}
+          {inProject && <NavItem icon="jump" label="Jump to item" hint="⌘K" onClick={onOpenJump} />}
           <NavItem icon="export" label="Export document…" data-testid="export-trigger" onClick={onOpenExport} />
         </div>
       )}

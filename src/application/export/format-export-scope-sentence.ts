@@ -11,7 +11,7 @@
  * their contract shapes). Undated-excluded segment is omitted when zero.
  */
 
-import type { ForecastSummaryScope, ViewScope } from '../../contracts/view-scope';
+import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../contracts/view-scope';
 import type { ForecastNodeLevel } from '../../domain/forecast/forecast-plan.entity';
 import type { NodeType } from '../../domain/tree/node.entity';
 import type { DocxExportPreviewSummary } from '../../contracts/document';
@@ -47,6 +47,29 @@ export function appendDocxPreviewToSentence(baseSentence: string, summary: DocxE
   return [baseSentence, ...formatDocxPreviewSegments(summary)].join(' · ');
 }
 
+/** Overview sentence: included themes/features plus non-zero, calculation-qualified exclusions. */
+function formatOverviewScopeSegments(scope: OverviewScope): readonly string[] {
+  const project = scope.project;
+  const segments: string[] = [
+    `Overview: ${project.projectName}`,
+    pluralize(project.themes.length, 'theme'),
+    pluralize(project.featureCount, 'feature'),
+  ];
+  if (scope.undatedThemeCount > 0) {
+    segments.push(`${scope.undatedThemeCount} undated excluded from timeline`);
+  }
+  if (scope.invalidScheduleThemeCount > 0) {
+    segments.push(`${scope.invalidScheduleThemeCount} invalid schedule excluded from timeline`);
+  }
+  if (scope.unestimatedFeatureCount > 0) {
+    segments.push(`${scope.unestimatedFeatureCount} unestimated excluded from points`);
+  }
+  if (project.unattributedFeatureCount > 0) {
+    segments.push(`${project.unattributedFeatureCount} without a theme excluded from theme rows`);
+  }
+  return segments;
+}
+
 /** Singular noun per forecast planning level (scope-size segment). */
 export const PLANNING_LEVEL_NOUN: Readonly<Record<ForecastNodeLevel, string>> = Object.freeze({
   Theme: 'theme',
@@ -78,6 +101,11 @@ export function formatExportScopeSentence(
   nodes: readonly ScopeNodeRef[],
   docxSummary?: DocxExportPreviewSummary,
 ): string {
+  // Overview carries its own rollups, so no node-type counting or node-id lookup.
+  if (scope.kind === 'Overview') {
+    const overviewBase = formatOverviewScopeSegments(scope).join(' · ');
+    return docxSummary ? appendDocxPreviewToSentence(overviewBase, docxSummary) : overviewBase;
+  }
   if (scope.kind === 'ForecastSummary') {
     const forecastBase = formatForecastSummaryScopeSegments(scope).join(' · ');
     return docxSummary ? appendDocxPreviewToSentence(forecastBase, docxSummary) : forecastBase;

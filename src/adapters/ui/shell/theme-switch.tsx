@@ -29,7 +29,7 @@ export function ThemeSwitch(): React.ReactElement {
   // component mounts late — when the navigation drawer opens — after a palette
   // toggle has already changed the root attribute.
   const [preference, setPreference] = useState<ThemePreference>(() =>
-    parseThemePreference(document.documentElement.getAttribute('data-theme')),
+    parseThemePreference(typeof document === 'undefined' ? null : document.documentElement.getAttribute('data-theme')),
   );
 
   // After mount the radio follows the change event, which carries the choice

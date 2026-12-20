@@ -61,7 +61,7 @@ export interface ExportFeatureOnePagerUseCaseInput {
 
 export function buildDocumentDocxFilename(projectName: string, scopeKind?: ViewScope['kind']): string {
   const slug = projectName.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'project';
-  const suffix = scopeKind === 'ForecastSummary' ? 'forecast' : 'project';
+  const suffix = scopeKind === 'Overview' ? 'overview' : scopeKind === 'ForecastSummary' ? 'forecast' : 'project';
   return `${slug}-${suffix}.docx`;
 }
 
@@ -90,7 +90,7 @@ export async function exportDocumentDocx(
   // A caller-supplied `input.client` stays owned by the caller and is left alone.
   let ownedClient: ExportWorkerClient | null = null;
   try {
-    const filename = buildDocumentDocxFilename(input.projectName, input.scope.kind);
+    // Overview scopes carry rollup tables; every other scope keeps the outline.
     const projection = projectExportDocument({
       projectId: input.projectId,
       projectRevision: input.projectRevision,
@@ -103,6 +103,7 @@ export async function exportDocumentDocx(
       openQuestionsByNode: input.openQuestionsByNode,
       options: input.options,
     });
+    const filename = buildDocumentDocxFilename(input.projectName, input.scope.kind);
 
     const client = input.client ?? (ownedClient = new ExportWorkerClient());
     const requestId = createUuidV7();
