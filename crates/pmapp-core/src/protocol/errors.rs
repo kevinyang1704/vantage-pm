@@ -64,6 +64,9 @@ pub enum RepositoryError {
     RestoreRecoveryRequired {
         message: &'static str,
     },
+    /// The restore succeeded and reopened the database, but removing the
+    /// previous database copy failed. The restored database is live.
+    RestoreCleanupFailed,
     /// Internal error — generic, no details leaked.
     Internal,
 }
@@ -145,5 +148,14 @@ mod tests {
         assert!(!message.contains('\\'), "message must not leak a path: {message}");
         assert!(!message.contains("SELECT"), "message must not leak SQL: {message}");
         assert!(!message.contains(".sqlite"), "message must not leak a filename: {message}");
+    }
+
+    #[test]
+    fn restore_cleanup_failed_serializes_without_internal_details() {
+        let json = serde_json::to_value(&RepositoryError::RestoreCleanupFailed).unwrap();
+        assert_eq!(json["code"], "RESTORE_CLEANUP_FAILED");
+        assert!(json.get("sql").is_none());
+        assert!(json.get("path").is_none());
+        assert!(json.get("stack").is_none());
     }
 }

@@ -9,7 +9,7 @@ export type PendingPmappRestore = Readonly<{ path: string; fileName: string; ins
 export type PmappRestoreState =
   | Readonly<{ kind: 'idle' }> | Readonly<{ kind: 'inspecting' }>
   | Readonly<{ kind: 'confirming' | 'restoring'; pending: PendingPmappRestore; error: string | null }>
-  | Readonly<{ kind: 'reload-failed'; pending: PendingPmappRestore; error: string }>;
+  | Readonly<{ kind: 'reload-failed'; pending: PendingPmappRestore; error: string; warning?: string }>;
 export type PmappRestoreLifecycle = Readonly<{ hasPendingWrites: () => boolean; setMutationGate: (engaged: boolean) => void; suspendViewState: () => Promise<void>;
   discardViewState: () => void; resumeViewState: () => void; onRestored: () => Promise<void>; }>;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -18,10 +18,14 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d
 const PENDING_WRITES = 'Finish saving your current edits, then restore the backup again.';
 const PICKER_FAILED = 'The backup file picker could not be opened.';
 const NOT_RESTORED = 'Backup not restored: ';
-const restoreMessage = (fileName: string): string => `Backup “${fileName}” restored.`;
+/** Sanitized: no filesystem paths or filenames. */
+const RESTORE_CLEANUP_WARNING = 'The previous local backup file could not be removed.';
+const restoreMessage = (fileName: string, warning?: string): string =>
+  (warning ? `Backup “${fileName}” restored. ${warning}` : `Backup “${fileName}” restored.`);
 const COPY: Readonly<Record<string, string>> = {
   INVALID_REQUEST: 'This file is not a valid Vantage backup archive.',
   INTEGRITY_FAILED: 'This backup archive failed its integrity checks or uses an incompatible format. Your local data is unchanged.',
+  RESTORE_CLEANUP_FAILED: 'The backup was restored, but the previous local backup file could not be removed.',
   RESTORE_RECOVERY_REQUIRED: 'The backup could not be restored and your local data needs recovery. Close and reopen the app before making changes.',
   STORAGE_FULL: 'There is not enough disk space to restore this backup. Your local data is unchanged.',
   SHUTTING_DOWN: 'The app is closing. Reopen it and try the restore again.',
@@ -30,6 +34,8 @@ export const basenameOf = (path: string): string => path.split(/[\\/]/).pop() ??
 export const isPmappArchivePath = (path: string): boolean => path.toLowerCase().endsWith('.pmapp');
 const codeOf = (error: unknown): string | null => (error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : null);
 export const isRecoveryRequiredError = (error: unknown): boolean => codeOf(error) === 'RESTORE_RECOVERY_REQUIRED';
+/** The swap and reopen succeeded, but the previous local copy could not be removed. */
+export const isRestoreCleanupFailedError = (error: unknown): boolean => codeOf(error) === 'RESTORE_CLEANUP_FAILED';
 export const formatPmappRestoreError = (error: unknown): string =>
   COPY[codeOf(error) ?? ''] ?? 'The backup could not be restored. Your local data is unchanged.';
 export function validatePmappInspection(raw: unknown): PmappInspection {
@@ -60,35 +66,43 @@ export async function inspectArchiveForRestore(path: string, port: PmappBackupPo
   catch (error) { return { ok: false, message: formatPmappRestoreError(error) }; }
 }
 export type PmappCommitOutcome =
-  | Readonly<{ kind: 'ok' }> | Readonly<{ kind: 'blocked-pending-writes'; message: string }>
+  | Readonly<{ kind: 'ok'; warning?: string }> | Readonly<{ kind: 'blocked-pending-writes'; message: string }>
   /** `invalidateConfirmation`: the archive no longer matches the inspected one, so approval must be re-earned. */
   | Readonly<{ kind: 'restore-failed'; message: string; recoveryRequired: boolean; invalidateConfirmation: boolean }>
-  | Readonly<{ kind: 'reload-failed'; message: string }>;
+  | Readonly<{ kind: 'reload-failed'; message: string; warning?: string }>;
 const GENERIC_FAILURE = formatPmappRestoreError(null); // An unexpected lifecycle throw reads like any other refusal.
 const failedOutcome = (): PmappCommitOutcome => ({ kind: 'restore-failed', message: GENERIC_FAILURE, recoveryRequired: false, invalidateConfirmation: false });
 const release = (l: PmappRestoreLifecycle): void => { l.resumeViewState(); l.setMutationGate(false); };
 const RELOAD_FAILED = 'The backup was restored, but the app could not reload it. Retry the reload or reload the window.';
 /** Reload-only retry after a successful swap; never re-runs the native restore. */
-export async function retryPmappPostRestoreReload(lifecycle: PmappRestoreLifecycle): Promise<PmappCommitOutcome> {
-  try { await lifecycle.onRestored(); } catch { return { kind: 'reload-failed', message: RELOAD_FAILED }; }
+export async function retryPmappPostRestoreReload(lifecycle: PmappRestoreLifecycle, warning?: string): Promise<PmappCommitOutcome> {
+  const reported = warning === undefined ? {} : { warning };
+  try { await lifecycle.onRestored(); } catch { return { kind: 'reload-failed', message: RELOAD_FAILED, ...reported }; }
   release(lifecycle);
-  return { kind: 'ok' };
+  return { kind: 'ok', ...reported };
 }
 export async function commitPmappRestore(pending: PendingPmappRestore, port: PmappBackupPort, lifecycle: PmappRestoreLifecycle): Promise<PmappCommitOutcome> {
   if (lifecycle.hasPendingWrites()) return { kind: 'blocked-pending-writes', message: PENDING_WRITES };
   lifecycle.setMutationGate(true);
   await lifecycle.suspendViewState(); // Reversible: queued view-state edits and snapshots stay until the swap succeeds.
   if (lifecycle.hasPendingWrites()) { release(lifecycle); return { kind: 'blocked-pending-writes', message: PENDING_WRITES }; }
+  let warning: string | undefined;
   try {
     await port.restorePmapp(pending.path, pending.inspection.confirmationDigest);
   } catch (error) {
-    const recoveryRequired = isRecoveryRequiredError(error);
-    if (!recoveryRequired) release(lifecycle);
-    const invalidateConfirmation = recoveryRequired || codeOf(error) === 'INVALID_REQUEST' || codeOf(error) === 'INTEGRITY_FAILED';
-    return { kind: 'restore-failed', message: formatPmappRestoreError(error), recoveryRequired, invalidateConfirmation };
+    // The database was already replaced and reopened: only the previous copy
+    // could not be removed. Treat it as an applied restore and report the
+    // cleanup failure as a warning, never as a refusal.
+    if (!isRestoreCleanupFailedError(error)) {
+      const recoveryRequired = isRecoveryRequiredError(error);
+      if (!recoveryRequired) release(lifecycle);
+      const invalidateConfirmation = recoveryRequired || codeOf(error) === 'INVALID_REQUEST' || codeOf(error) === 'INTEGRITY_FAILED';
+      return { kind: 'restore-failed', message: formatPmappRestoreError(error), recoveryRequired, invalidateConfirmation };
+    }
+    warning = RESTORE_CLEANUP_WARNING;
   }
   lifecycle.discardViewState(); // The swap replaced the store: pre-restore view state no longer applies.
-  return retryPmappPostRestoreReload(lifecycle);
+  return retryPmappPostRestoreReload(lifecycle, warning);
 }
 export const tauriPmappBackupPort: PmappBackupPort = Object.freeze({
   async pickPmappFile() {
@@ -97,7 +111,15 @@ export const tauriPmappBackupPort: PmappBackupPort = Object.freeze({
   },
   async inspectPmapp(path: string) { return (await import('@tauri-apps/api/core')).invoke<unknown>('inspect_pmapp', { path }); },
   async restorePmapp(path: string, expectedConfirmationDigest: string) {
-    await (await import('@tauri-apps/api/core')).invoke('repository_restore_package', { path, expectedConfirmationDigest });
+    try {
+      await (await import('@tauri-apps/api/core')).invoke('repository_restore_package', { path, expectedConfirmationDigest });
+    } catch (error) {
+      // A cleanup failure still means the restore replaced the store, so the
+      // cached workspace summary describes a database that is no longer live.
+      if (!isRestoreCleanupFailedError(error)) throw error;
+      clearNativeWorkspaceSummaryCache();
+      throw error;
+    }
     clearNativeWorkspaceSummaryCache();
   },
 });
@@ -156,8 +178,8 @@ export function createPmappRestoreController(deps: PmappRestoreControllerDeps): 
       busy = true;
       setState({ kind: 'restoring', pending, error: null });
       const outcome = await settle(() => commitPmappRestore(pending, deps.port, deps.lifecycle()));
-      if (outcome.kind === 'ok') { setState({ kind: 'idle' }); deps.onStatusMessage(restoreMessage(pending.fileName)); }
-      else if (outcome.kind === 'reload-failed') setState({ kind: 'reload-failed', pending, error: outcome.message });
+      if (outcome.kind === 'ok') { setState({ kind: 'idle' }); deps.onStatusMessage(restoreMessage(pending.fileName, outcome.warning)); }
+      else if (outcome.kind === 'reload-failed') setState({ kind: 'reload-failed', pending, error: outcome.message, warning: outcome.warning });
       else if (outcome.kind === 'blocked-pending-writes') setState({ kind: 'confirming', pending, error: outcome.message });
       else if (outcome.recoveryRequired) { recoveryRequired = true; setState({ kind: 'idle' }); deps.onRecoveryRequired(outcome.message); }
       // A digest-invalidating refusal drops the stale confirmation, so a replacement archive needs its own approval.
@@ -167,11 +189,11 @@ export function createPmappRestoreController(deps: PmappRestoreControllerDeps): 
     cancel() { if (!busy && !recoveryRequired && state.kind === 'confirming') setState({ kind: 'idle' }); },
     async retryReload() {
       if (busy || recoveryRequired || state.kind !== 'reload-failed') return;
-      const { pending } = state;
+      const { pending, warning } = state;
       busy = true;
-      const outcome = await settle(() => retryPmappPostRestoreReload(deps.lifecycle()));
-      if (outcome.kind === 'ok') { setState({ kind: 'idle' }); deps.onStatusMessage(restoreMessage(pending.fileName)); }
-      else setState({ kind: 'reload-failed', pending, error: outcome.message });
+      const outcome = await settle(() => retryPmappPostRestoreReload(deps.lifecycle(), warning));
+      if (outcome.kind === 'ok') { setState({ kind: 'idle' }); deps.onStatusMessage(restoreMessage(pending.fileName, outcome.warning)); }
+      else setState({ kind: 'reload-failed', pending, error: outcome.message, warning });
     },
   });
 }

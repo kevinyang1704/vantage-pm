@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 
 vi.mock('../persistence/tauri-repository.client', () => ({ clearNativeWorkspaceSummaryCache: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 import {
   commitPmappRestore,
@@ -11,7 +12,9 @@ import {
   formatPmappRestoreError,
   inspectArchiveForRestore,
   isRecoveryRequiredError,
+  isRestoreCleanupFailedError,
   retryPmappPostRestoreReload,
+  tauriPmappBackupPort,
   validatePmappInspection,
   type PendingPmappRestore,
   type PmappBackupPort,
@@ -21,6 +24,8 @@ import {
 import { CommandQueueOrchestrator } from '../../application/command-queue/command-queue-orchestrator';
 import { PmappRestoreDialogView, handlePmappDialogKeyDown, type PmappRestoreDialogProps } from '../ui/backup/pmapp-restore-dialog';
 import { formatCommandRejection } from '../ui/command-feedback';
+import { invoke } from '@tauri-apps/api/core';
+import { clearNativeWorkspaceSummaryCache } from '../persistence/tauri-repository.client';
 import { ViewStateCoalescer } from '../../application/view-state/view-state-coalescer';
 import type { InteractionStatePort, PutViewStateResult } from '../../application/view-state/interaction-state.port';
 import { createViewStateSnapshot } from '../../contracts/view-state';
@@ -101,6 +106,46 @@ describe('formatPmappRestoreError', () => {
     expect(formatPmappRestoreError({ code: 'INVALID_REQUEST' })).toMatch(/not a valid/);
     expect(formatPmappRestoreError(new Error('/home/user/x.sqlite'))).toBe('The backup could not be restored. Your local data is unchanged.');
     expect(isRecoveryRequiredError({ code: 'INTEGRITY_FAILED' })).toBe(false);
+  });
+
+  it('reports a cleanup failure after a successful restore without leaking details', () => {
+    const cleanup = { code: 'RESTORE_CLEANUP_FAILED', message: 'C:\\Users\\secret\\pmapp.sqlite.prior' };
+    const copy = formatPmappRestoreError(cleanup);
+    expect(copy).toMatch(/was restored/);
+    expect(copy).toMatch(/previous local backup file could not be removed/);
+    expect(copy).not.toMatch(/unchanged/);
+    expect(copy).not.toContain('secret');
+    expect(copy).not.toContain('.sqlite');
+    expect(copy).not.toContain('\\');
+    expect(isRestoreCleanupFailedError(cleanup)).toBe(true);
+    expect(isRestoreCleanupFailedError({ code: 'INTERNAL' })).toBe(false);
+    expect(isRecoveryRequiredError(cleanup)).toBe(false);
+    expect(isRestoreCleanupFailedError(new Error('boom'))).toBe(false);
+  });
+});
+
+describe('tauriPmappBackupPort.restorePmapp', () => {
+  const mockedInvoke = vi.mocked(invoke);
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+    vi.mocked(clearNativeWorkspaceSummaryCache).mockReset();
+  });
+
+  it('clears the workspace summary cache when only the previous copy could not be removed', async () => {
+    const cleanup = { code: 'RESTORE_CLEANUP_FAILED', message: 'internal detail' };
+    mockedInvoke.mockRejectedValueOnce(cleanup);
+    await expect(tauriPmappBackupPort.restorePmapp(PENDING.path, DIGEST)).rejects.toEqual(cleanup);
+    expect(mockedInvoke).toHaveBeenCalledWith('repository_restore_package', {
+      path: PENDING.path, expectedConfirmationDigest: DIGEST,
+    });
+    expect(clearNativeWorkspaceSummaryCache).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the cached workspace summary when the restore did not happen', async () => {
+    const refused = { code: 'INTEGRITY_FAILED', message: 'internal detail' };
+    mockedInvoke.mockRejectedValueOnce(refused);
+    await expect(tauriPmappBackupPort.restorePmapp(PENDING.path, DIGEST)).rejects.toEqual(refused);
+    expect(clearNativeWorkspaceSummaryCache).not.toHaveBeenCalled();
   });
 });
 
@@ -413,6 +458,36 @@ describe('commitPmappRestore', () => {
     }
   });
 
+  it('treats a cleanup failure as an applied restore with a sanitized warning', async () => {
+    const port = makePort(async () => { throw { code: 'RESTORE_CLEANUP_FAILED', message: 'C:\\secret\\pmapp.sqlite.prior' }; });
+    const discard = vi.fn();
+    const onRestored = vi.fn(async () => undefined);
+    const { gate, lifecycle } = makeLifecycle({ discardViewState: discard, onRestored });
+    const outcome = await commitPmappRestore(PENDING, port, lifecycle);
+    expect(outcome).toEqual({ kind: 'ok', warning: 'The previous local backup file could not be removed.' });
+    expect(discard).toHaveBeenCalledOnce();
+    expect(onRestored).toHaveBeenCalledOnce();
+    expect(gate).toMatchObject({ engaged: false, suspended: false });
+    expect(port.restorePmapp).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the cleanup warning when the post-restore reload must be retried', async () => {
+    const port = makePort(async () => { throw { code: 'RESTORE_CLEANUP_FAILED' }; });
+    let attempt = 0;
+    const { lifecycle } = makeLifecycle({
+      onRestored: async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('reload failed');
+      },
+    });
+    expect(await commitPmappRestore(PENDING, port, lifecycle)).toEqual({
+      kind: 'reload-failed', message: expect.stringContaining('could not reload it'),
+      warning: 'The previous local backup file could not be removed.',
+    });
+    expect(await retryPmappPostRestoreReload(lifecycle, 'The previous local backup file could not be removed.'))
+      .toEqual({ kind: 'ok', warning: 'The previous local backup file could not be removed.' });
+  });
+
   it('discards pre-restore view state only after the swap succeeds', async () => {
     const put = vi.fn(async (): Promise<PutViewStateResult> => ({ kind: 'Applied', snapshot: snapshot(2) }));
     const coalescer = new ViewStateCoalescer({ getViewState: vi.fn(), putViewState: put }, 250);
@@ -586,6 +661,42 @@ describe('createPmappRestoreController', () => {
     expect(harness.status).toEqual(['Backup “team.pmapp” restored.']);
     expect(harness.gate).toMatchObject({ engaged: false, suspended: false });
     expect(harness.transitions.at(-2)).toBe('reload-failed');
+    expect(harness.port.restorePmapp).toHaveBeenCalledOnce();
+  });
+
+  it('surfaces the restored filename and the cleanup warning after a cleanup failure', async () => {
+    const harness = await inspected({ restore: async () => { throw { code: 'RESTORE_CLEANUP_FAILED' }; } });
+    await harness.controller.confirm();
+    expect(harness.box.state).toEqual({ kind: 'idle' });
+    expect(harness.status).toEqual([
+      'Backup “team.pmapp” restored. The previous local backup file could not be removed.',
+    ]);
+    expect(harness.gate).toMatchObject({ engaged: false, suspended: false });
+    expect(harness.port.restorePmapp).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the cleanup warning across a reload retry', async () => {
+    let attempt = 0;
+    const harness = await inspected({
+      restore: async () => { throw { code: 'RESTORE_CLEANUP_FAILED' }; },
+      onRestored: async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('reload failed');
+      },
+    });
+    await harness.controller.confirm();
+    expect(harness.box.state).toMatchObject({
+      kind: 'reload-failed', warning: 'The previous local backup file could not be removed.',
+    });
+    expect(harness.status).toEqual([]);
+    expect(harness.gate.engaged).toBe(true);
+
+    await harness.controller.retryReload();
+    expect(harness.box.state).toEqual({ kind: 'idle' });
+    expect(harness.status).toEqual([
+      'Backup “team.pmapp” restored. The previous local backup file could not be removed.',
+    ]);
+    expect(harness.gate).toMatchObject({ engaged: false, suspended: false });
     expect(harness.port.restorePmapp).toHaveBeenCalledOnce();
   });
 });
