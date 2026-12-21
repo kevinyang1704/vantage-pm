@@ -43,8 +43,9 @@ pub use pmapp_core::backup::{snapshot_to, verify_snapshot};
 // No-follow / no-clobber filesystem primitives shared with `pmapp-core`, where
 // their Unix symlink and inode behaviour is unit-tested.
 use pmapp_core::backup::{
-    clear_stale_regular_file, is_regular_file, path_is_absent, paths_alias, remove_if_owned_regular_file,
-    rename_no_clobber, sync_parent_dir, write_new_synced, FileIdentity, NoClobberError,
+    clear_stale_regular_file, copy_new_synced, is_regular_file, path_is_absent, paths_alias,
+    remove_if_owned_regular_file, rename_no_clobber, sync_parent_dir, write_new_synced, FileIdentity,
+    NoClobberError,
 };
 
 // ── Rotated recovery snapshots (E9-FR9) ────────────────────────────────────
@@ -300,6 +301,10 @@ pub type StageWork = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Se
 
 type StageHook = Box<dyn Fn(RestoreStage) -> Option<StageWork> + Send + Sync>;
 
+/// Stands in for `rename_no_clobber(from, to, Some(id))` in tests.
+type MoveOverride =
+    Box<dyn FnOnce(&Path, &Path, &FileIdentity) -> Result<FileIdentity, NoClobberError> + Send + Sync>;
+
 #[derive(Default)]
 pub struct RestoreHooks {
     on_stage: Option<StageHook>,
@@ -314,6 +319,14 @@ pub struct RestoreHooks {
     fail_inactive_prior_remove: bool,
     /// Fails metadata inspection of an inactive `<db>.prior` on a marked retry.
     fail_inactive_prior_metadata: bool,
+    /// Replaces the live-to-prior no-clobber move, so a test can substitute the
+    /// source immediately before the move and report the resulting
+    /// `DestinationIdentityMismatch`.
+    prior_move_override: Option<MoveOverride>,
+    /// Replaces the staging-to-live no-clobber move, so a test can remove or
+    /// replace `db_path` immediately after promotion, before the post-move
+    /// identity verification runs.
+    promote_move_override: Option<MoveOverride>,
 }
 
 impl RestoreHooks {
@@ -723,10 +736,22 @@ async fn run_restore_body(
             remove_if_owned_regular_file(&staging, &staging_id);
             return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
         };
-        match rename_no_clobber(db_path, &prior_path, Some(&pinned.id)) {
-            Ok(id) => {
-                debug_assert_eq!(id, pinned.id);
-                Some(pinned)
+        let moved = match hooks.prior_move_override.take() {
+            Some(hook) => hook(db_path, &prior_path, &pinned.id),
+            None => rename_no_clobber(db_path, &prior_path, Some(&pinned.id)),
+        };
+        match moved {
+            Ok(id) if id == pinned.id && pinned.id.matches_symlink_path(&prior_path) => Some(pinned),
+            // The move created `prior_path`, but it no longer holds the file the
+            // restore validated (a source substituted before the move, the
+            // destination replaced afterwards, or a filesystem that reassigned
+            // the identity). The swapped file at `prior_path` is never deleted:
+            // the swap is complete-but-uncertain, so require recovery.
+            Ok(_) | Err(NoClobberError::DestinationIdentityMismatch) => {
+                drop(pinned);
+                restore_stashed_sidecars(db_path, stashed);
+                remove_if_owned_regular_file(&staging, &staging_id);
+                return Err(RepositoryError::restore_recovery_required());
             }
             Err(NoClobberError::LinkFailed(_)) => {
                 drop(pinned);
@@ -749,7 +774,11 @@ async fn run_restore_body(
 
     hooks.stage(RestoreStage::BeforePromote).await;
 
-    let promoted_id = match rename_no_clobber(&staging, db_path, Some(&staging_id)) {
+    let promotion = match hooks.promote_move_override.take() {
+        Some(hook) => hook(&staging, db_path, &staging_id),
+        None => rename_no_clobber(&staging, db_path, Some(&staging_id)),
+    };
+    let promoted_id = match promotion {
         Ok(promoted_id) => promoted_id,
         Err(NoClobberError::LinkFailed(_)) => {
             remove_if_owned_regular_file(&staging, &staging_id);
@@ -761,12 +790,25 @@ async fn run_restore_body(
         }
         Err(NoClobberError::SourceUnlinkFailed(_)) => {
             // `db_path` holds the candidate and `staging` still exists: leave
-            // both alone, rollback decides what is safe.
+            // both alone, rollback decides what is safe. An occupied `db_path`
+            // whose identity is uncertain is never deleted here, so rollback
+            // reports recovery-required instead.
             drop(prior);
             return rollback_and_reopen(
                 runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, None, RepositoryError::Internal,
             )
             .await;
+        }
+        Err(NoClobberError::DestinationIdentityMismatch) => {
+            // Promotion created `db_path`, but its post-move identity no longer
+            // matches `staging_id` (for example `staging` was swapped before
+            // promotion, or another writer replaced or removed `db_path` right
+            // after promotion). Do not invoke rollback, which could promote and
+            // reopen `.prior` if `db_path` disappeared, and do not delete
+            // `db_path`, `prior_path`, or `staging`: require recovery
+            // unconditionally.
+            drop(prior);
+            return Err(RepositoryError::restore_recovery_required());
         }
     };
     if !promoted_id.matches_symlink_path(db_path) || sync_file(db_path).and(sync_parent_dir(db_path)).is_err() {
@@ -955,9 +997,10 @@ async fn rollback_and_reopen(
                     return Err(RepositoryError::restore_recovery_required());
                 }
             }
-            Err(NoClobberError::SourceUnlinkFailed(_)) => {
+            Err(NoClobberError::SourceUnlinkFailed(_)) | Err(NoClobberError::DestinationIdentityMismatch) => {
                 // `db_path` holds the previous database and `prior_path` still
-                // exists: preserve both rather than guessing which is current.
+                // exists, or the promoted identity is uncertain: preserve both
+                // rather than guessing which is current.
                 return Err(RepositoryError::restore_recovery_required());
             }
         }
@@ -967,9 +1010,10 @@ async fn rollback_and_reopen(
     // promoted without clobbering anything.
     if is_regular_file(&safety) && path_is_absent(db_path) {
         let rollback_stage = append_suffix(db_path, ".rollback.tmp");
+        // Streamed, no-follow copy: the safety snapshot may be a large database
+        // and must never be buffered whole in memory nor read through a symlink.
         let staged = clear_stale_regular_file(&rollback_stage)
-            .and_then(|()| fs::read(&safety).map_err(|_| RepositoryError::Internal))
-            .and_then(|bytes| write_new_synced(&rollback_stage, &bytes));
+            .and_then(|()| copy_new_synced(&safety, &rollback_stage));
         if let Ok(stage_id) = staged {
             let staged_ok = stage_id.matches_symlink_path(&rollback_stage)
                 && verify_snapshot(&rollback_stage).is_ok()
@@ -985,7 +1029,8 @@ async fn rollback_and_reopen(
                         }
                     }
                     Err(NoClobberError::LinkFailed(_)) => {}
-                    Err(NoClobberError::SourceUnlinkFailed(_)) => {
+                    Err(NoClobberError::SourceUnlinkFailed(_))
+                    | Err(NoClobberError::DestinationIdentityMismatch) => {
                         return Err(RepositoryError::restore_recovery_required());
                     }
                 }
@@ -1711,6 +1756,135 @@ mod tests {
             .is_ok());
 
         runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_safety_copy_rollback_streams_multi_chunk_database() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-safety-stream").await;
+        let package = build_future_schema_package(&dir);
+
+        // Grow the live database past `std::io::copy`'s 64 KiB stack buffer, so
+        // the rollback really streams several chunks instead of one, and
+        // remember the payload to prove the whole file came back.
+        let payload = "x".repeat(200 * 1024);
+        let mut view = sample_view_state(RESTORE_LIVE_PROJECT);
+        view.collapsed_node_ids = payload.clone();
+        runtime
+            .upsert_view_state(RESTORE_LIVE_PROJECT.to_string(), "outline".to_string(), view)
+            .await
+            .unwrap();
+
+        let mut hooks = RestoreHooks::default();
+        hooks.before_rollback = Some(Box::new(|prior: &Path, _safety: &Path| {
+            // Make `.prior` unusable so Source 1 cannot reopen and rollback has
+            // to stage the safety snapshot through `copy_new_synced`.
+            let _ = fs::remove_file(prior);
+            fs::write(prior, b"corrupt prior").unwrap();
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::IntegrityFailed);
+        assert!(runtime.is_open(), "the streamed safety copy must be promoted and reopened");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+
+        let view = runtime
+            .query_view_state(RESTORE_LIVE_PROJECT.to_string(), "outline".to_string())
+            .await
+            .unwrap()
+            .expect("the pre-restore view state must come back through the streamed rollback");
+        assert_eq!(
+            view.collapsed_node_ids, payload,
+            "the streamed rollback must preserve the whole >64 KiB payload byte-for-byte"
+        );
+        assert!(
+            !append_suffix(&db_path, ".rollback.tmp").exists(),
+            "no staged rollback leftovers"
+        );
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_stops_without_deleting_replacement_when_source_swapped_before_prior_move() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-swap").await;
+        let package = build_valid_package(&dir);
+        let staging = backup_dir.join("restore-staging.sqlite");
+        let prior_path = append_suffix(&db_path, ".prior");
+        let replacement = dir.join("replacement-live.sqlite");
+        fs::write(&replacement, b"replacement").unwrap();
+
+        let mut hooks = RestoreHooks::default();
+        let replacement_for_hook = replacement.clone();
+        hooks.prior_move_override = Some(Box::new(
+            move |db: &Path, prior: &Path, _expected: &FileIdentity| {
+                // A concurrent writer substitutes the source immediately before
+                // the move, so what lands at `prior_path` is not the live
+                // database the restore validated (and is not a SQLite file).
+                fs::rename(&replacement_for_hook, db).unwrap();
+                fs::rename(db, prior).unwrap();
+                Err(NoClobberError::DestinationIdentityMismatch)
+            },
+        ));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open(), "the runtime must stay closed");
+        assert!(runtime.is_intake_paused(), "intake must stay paused");
+        assert!(marker_of(&db_path).exists(), "the recovery marker must be kept");
+        assert_eq!(
+            fs::read(&prior_path).unwrap(),
+            b"replacement".to_vec(),
+            "the swapped replacement at the prior path must survive untouched"
+        );
+        assert!(path_is_absent(&db_path), "the candidate must never be promoted");
+        assert!(path_is_absent(&staging), "the owned staging file must be cleaned up");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A promotion whose destination vanishes before the post-move identity
+    /// verification must require recovery. Rollback would otherwise observe an
+    /// absent `db_path`, promote and reopen `.prior`, clear the recovery marker
+    /// and resume intake, hiding an uncertain swap.
+    #[tokio::test]
+    async fn restore_from_candidate_requires_recovery_when_promoted_db_disappears_before_verification() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-promoted-removed").await;
+        let package = build_valid_package(&dir);
+        let staging = backup_dir.join("restore-staging.sqlite");
+        let prior_path = append_suffix(&db_path, ".prior");
+
+        let mut hooks = RestoreHooks::default();
+        hooks.promote_move_override = Some(Box::new(|staging: &Path, db: &Path, _expected: &FileIdentity| {
+            // The move completes, then a concurrent writer removes the promoted
+            // database before the destination identity is verified.
+            fs::rename(staging, db).unwrap();
+            fs::remove_file(db).unwrap();
+            Err(NoClobberError::DestinationIdentityMismatch)
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(!runtime.is_open(), "the runtime must stay closed");
+        assert!(runtime.is_intake_paused(), "intake must stay paused");
+        assert!(marker_of(&db_path).exists(), "the recovery marker must be kept");
+        assert!(
+            path_is_absent(&db_path),
+            "rollback must not promote `.prior` back onto the vanished destination"
+        );
+        assert!(
+            is_regular_file(&prior_path),
+            "the prior database must survive untouched for recovery"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 

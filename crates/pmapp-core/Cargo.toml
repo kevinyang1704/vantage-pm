@@ -20,3 +20,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # (`backup::FileIdentity`); stable `std` exposes neither on Windows.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+# `renameat2` / `renameatx_np` no-replace moves and `dirfd`-pinned
+# `open(2)` / `fstatat(2)` / `unlinkat(2)` for the restore swap's Unix
+# primitives (`backup::rename_no_clobber`, `backup::remove_if_owned_regular_file`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

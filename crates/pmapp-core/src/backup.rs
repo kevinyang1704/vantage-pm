@@ -20,7 +20,7 @@
 
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::protocol::errors::RepositoryError;
@@ -338,6 +338,180 @@ fn windows_128_aliases_64(left: &FileIdentityKind, right: &FileIdentityKind) -> 
     Some(same_volume && file_id == u128::from(other64.file_index))
 }
 
+/// Pins the parent directory of a path to a `dirfd` so the identity check and
+/// the unlink cannot be redirected by swapping a parent directory, and so the
+/// final component is validated on raw bytes (rejecting `.`, `..`, and trailing
+/// `/` while accepting legitimate names such as `project.`).
+#[cfg(unix)]
+mod unix_fs {
+    use std::ffi::CString;
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    use super::{FileIdentity, FileIdentityKind};
+
+    /// Opens the parent directory of `path` and returns the `dirfd` plus the
+    /// NUL-terminated final component. The component is validated on raw bytes
+    /// because `Path::file_name()` silently strips trailing `.` components and
+    /// never rejects `..`.
+    pub(in super) fn open_parent_and_name(path: &Path) -> std::io::Result<(OwnedFd, CString)> {
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.is_empty() || bytes.ends_with(b"/") {
+            return Err(std::io::Error::from(ErrorKind::InvalidInput));
+        }
+        let (parent_bytes, name_bytes) = match bytes.iter().rposition(|&b| b == b'/') {
+            Some(0) => (&b"/"[..], &bytes[1..]),
+            Some(index) => (&bytes[..index], &bytes[index + 1..]),
+            None => (&b"."[..], bytes),
+        };
+        if name_bytes.is_empty() || name_bytes == b"." || name_bytes == b".." {
+            return Err(std::io::Error::from(ErrorKind::InvalidInput));
+        }
+        if parent_bytes.is_empty() {
+            return Err(std::io::Error::from(ErrorKind::InvalidInput));
+        }
+        let parent = CString::new(parent_bytes).map_err(|_| std::io::Error::from(ErrorKind::InvalidInput))?;
+        let name = CString::new(name_bytes).map_err(|_| std::io::Error::from(ErrorKind::InvalidInput))?;
+        // SAFETY: `parent` is a valid NUL-terminated byte string for the call.
+        let fd = unsafe {
+            libc::open(
+                parent.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a fresh handle returned by `open`, owned here.
+        Ok((unsafe { OwnedFd::from_raw_fd(fd) }, name))
+    }
+
+    /// Why a `dirfd`-pinned unlink did not remove the entry.
+    pub(in super) enum OwnedUnlinkError {
+        /// The parent could not be opened or the entry could not be stat'ed.
+        StatFailed(std::io::Error),
+        /// The entry is not a regular file, or is not the expected one.
+        Mismatch,
+        /// `unlinkat` itself failed.
+        UnlinkFailed(std::io::Error),
+    }
+
+    /// Unlinks `path` only while it is still the regular file `expected`,
+    /// checking and removing through the same pinned `dirfd`. A swapped-in
+    /// regular file, a symlink, or a directory is left untouched.
+    pub(in super) fn unlink_owned_in_dirfd(
+        path: &Path,
+        expected: &FileIdentity,
+    ) -> Result<(), OwnedUnlinkError> {
+        let (dirfd, name) = open_parent_and_name(path).map_err(OwnedUnlinkError::StatFailed)?;
+        // SAFETY: `dirfd` is open and `name` is a valid NUL-terminated string.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::fstatat(
+                dirfd.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            return Err(OwnedUnlinkError::StatFailed(std::io::Error::last_os_error()));
+        }
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(OwnedUnlinkError::Mismatch);
+        }
+        let actual = FileIdentity {
+            kind: FileIdentityKind::Unix {
+                dev: stat.st_dev as u64,
+                ino: stat.st_ino as u64,
+            },
+        };
+        if actual != *expected {
+            return Err(OwnedUnlinkError::Mismatch);
+        }
+        // SAFETY: `dirfd` and `name` are valid for the call; flags are zero.
+        let rc = unsafe { libc::unlinkat(dirfd.as_raw_fd(), name.as_ptr(), 0) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(OwnedUnlinkError::UnlinkFailed(std::io::Error::last_os_error()))
+        }
+    }
+
+    /// Moves `from` to `to` atomically without ever replacing an existing `to`
+    /// (`renameat2(RENAME_NOREPLACE)` on Linux/Android, `renameatx_np`
+    /// `RENAME_EXCL` on macOS). Both names are resolved through pinned parent
+    /// directory handles.
+    pub(in super) fn atomic_rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let (from_dir, from_name) = open_parent_and_name(from)?;
+            let (to_dir, to_name) = open_parent_and_name(to)?;
+            // SAFETY: both fds are open and both names are NUL-terminated for
+            // the duration of the call.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    from_dir.as_raw_fd(),
+                    from_name.as_ptr(),
+                    to_dir.as_raw_fd(),
+                    to_name.as_ptr(),
+                    libc::RENAME_NOREPLACE as libc::c_uint,
+                )
+            };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (from_dir, from_name) = open_parent_and_name(from)?;
+            let (to_dir, to_name) = open_parent_and_name(to)?;
+            // SAFETY: both fds are open and both names are NUL-terminated for
+            // the duration of the call.
+            let rc = unsafe {
+                libc::renameatx_np(
+                    from_dir.as_raw_fd(),
+                    from_name.as_ptr(),
+                    to_dir.as_raw_fd(),
+                    to_name.as_ptr(),
+                    libc::RENAME_EXCL,
+                )
+            };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            let _ = (from, to);
+            Err(std::io::Error::from(ErrorKind::Unsupported))
+        }
+    }
+
+    /// Opens `path` for reading without following symlinks and without blocking
+    /// on a FIFO (`O_NOFOLLOW | O_NONBLOCK`), rejecting anything that is not a
+    /// regular file.
+    pub(in super) fn open_regular_for_read(path: &Path) -> std::io::Result<fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.file_type().is_file() {
+            return Err(std::io::Error::from(ErrorKind::InvalidInput));
+        }
+        Ok(file)
+    }
+}
+
 /// Windows file ids and handle-based deletion. Stable `std` exposes neither
 /// (`MetadataExt::file_index` is unstable), so they are read from an open
 /// handle with `GetFileInformationByHandleEx`.
@@ -348,11 +522,16 @@ mod windows_identity {
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
+    use std::io::ErrorKind;
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
     use windows_sys::Win32::Storage::FileSystem::{
         FileDispositionInfo, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_ID_INFO,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        MoveFileExW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
+        FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
     };
 
     use super::{
@@ -450,6 +629,79 @@ mod windows_identity {
             Ok(())
         }
     }
+
+    /// Wide NUL-terminated form of `path`, rejecting an empty or interior-NUL
+    /// string so a truncated path can never reach the filesystem.
+    fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) {
+            return Err(std::io::Error::from(ErrorKind::InvalidInput));
+        }
+        wide.push(0);
+        Ok(wide)
+    }
+
+    /// Moves `from` to `to` without replacing an existing `to`.
+    ///
+    /// `MoveFileExW` with `dwFlags = 0` (neither `MOVEFILE_REPLACE_EXISTING`
+    /// nor `MOVEFILE_COPY_ALLOWED`) is the kernel's atomic no-replace move, but
+    /// it succeeds as a no-op for `MoveFileExW(a, a, 0)`. The destination is
+    /// therefore pre-checked with `symlink_metadata`, which also refuses a
+    /// case-alias collision and a dangling symlink; a concurrent creation still
+    /// loses to the kernel-level `FAIL_IF_EXISTS` default.
+    pub(super) fn atomic_rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+        match fs::symlink_metadata(to) {
+            Ok(_) => return Err(std::io::Error::from(ErrorKind::AlreadyExists)),
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        let from_wide = wide_path(from)?;
+        let to_wide = wide_path(to)?;
+        // SAFETY: both buffers are valid NUL-terminated wide strings that
+        // outlive the call, and no flags ask for a replacing or copying move.
+        let moved = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), 0) };
+        if moved != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    /// Unlinks `path` only while it is still the regular file `expected`,
+    /// checking and deleting through one non-following handle so a replacement
+    /// swapped onto the name is never touched.
+    pub(super) fn unlink_owned_source(
+        path: &Path,
+        expected: &FileIdentity,
+    ) -> std::io::Result<()> {
+        let file = open_for_identity(path, false, true)?;
+        if FileIdentity::from_file(&file).as_ref() != Some(expected) {
+            return Err(std::io::Error::from(ErrorKind::InvalidInput));
+        }
+        delete_by_handle(&file)?;
+        drop(file);
+        Ok(())
+    }
+
+    /// Opens `path` for reading without following a reparse point and rejects
+    /// anything that is not a regular file.
+    pub(super) fn open_regular_for_read(path: &Path) -> std::io::Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if !file.metadata()?.file_type().is_file() {
+            return Err(std::io::Error::from(ErrorKind::InvalidInput));
+        }
+        Ok(file)
+    }
+
+    /// True when `hard_link` failed because the volume has no hard-link
+    /// support rather than because the destination already exists.
+    pub(super) fn is_hard_link_unsupported_raw(code: i32) -> bool {
+        code == ERROR_INVALID_FUNCTION as i32 || code == ERROR_NOT_SUPPORTED as i32
+    }
 }
 
 /// True when `path` itself is a regular file. Symlinks and directories are not.
@@ -517,7 +769,10 @@ pub fn clear_stale_regular_file(path: &Path) -> Result<(), RepositoryError> {
 /// On Windows the check and the delete go through one handle opened without
 /// following reparse points, so the file whose identity was checked is the
 /// file that is deleted, with no window for a swap in between. On Unix the
-/// unlink is by name right after the identity check.
+/// parent directory is pinned to a `dirfd` and both `fstatat(AT_SYMLINK_NOFOLLOW)`
+/// and `unlinkat` go through it, so swapping a parent directory cannot redirect
+/// the check or the unlink; the final component is validated on raw bytes, so
+/// `.`, `..`, and trailing `/` are refused while `project.` is accepted.
 pub fn remove_if_owned_regular_file(path: &Path, expected: &FileIdentity) -> bool {
     #[cfg(windows)]
     {
@@ -532,16 +787,139 @@ pub fn remove_if_owned_regular_file(path: &Path, expected: &FileIdentity) -> boo
         drop(file);
         deleted
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        if !expected.matches_symlink_path(path) {
-            return false;
-        }
-        match fs::remove_file(path) {
+        match unix_fs::unlink_owned_in_dirfd(path, expected) {
             Ok(()) => true,
-            Err(err) if err.kind() == ErrorKind::NotFound => true,
+            // The entry is already gone, which is the state the caller wants.
+            Err(unix_fs::OwnedUnlinkError::UnlinkFailed(err)) if err.kind() == ErrorKind::NotFound => {
+                true
+            }
             Err(_) => false,
         }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, expected);
+        false
+    }
+}
+
+/// Moves `from` to `to` atomically without replacing an existing `to`, using
+/// the strongest primitive the platform offers. Reports
+/// [`ErrorKind::Unsupported`] (or a platform "not implemented" error) when the
+/// kernel or filesystem cannot do it, so callers can fall back to `hard_link`.
+#[cfg(unix)]
+fn atomic_rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    unix_fs::atomic_rename_no_replace(from, to)
+}
+
+#[cfg(windows)]
+fn atomic_rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    windows_identity::atomic_rename_no_replace(from, to)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn atomic_rename_no_replace(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(ErrorKind::Unsupported))
+}
+
+/// Unlinks `path` only while it is still the regular file `expected`, without
+/// ever following a symlink or touching a replacement.
+#[cfg(unix)]
+fn unlink_owned_source(path: &Path, expected: &FileIdentity) -> std::io::Result<()> {
+    match unix_fs::unlink_owned_in_dirfd(path, expected) {
+        Ok(()) => Ok(()),
+        Err(unix_fs::OwnedUnlinkError::StatFailed(err)) => Err(err),
+        // The name no longer holds the file that was validated: refuse.
+        Err(unix_fs::OwnedUnlinkError::Mismatch) => {
+            Err(std::io::Error::from(ErrorKind::InvalidInput))
+        }
+        Err(unix_fs::OwnedUnlinkError::UnlinkFailed(err)) => Err(err),
+    }
+}
+
+#[cfg(windows)]
+fn unlink_owned_source(path: &Path, expected: &FileIdentity) -> std::io::Result<()> {
+    windows_identity::unlink_owned_source(path, expected)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn unlink_owned_source(_path: &Path, _expected: &FileIdentity) -> std::io::Result<()> {
+    Err(std::io::Error::from(ErrorKind::Unsupported))
+}
+
+/// Opens `path` for reading without following symlinks and verified to be a
+/// regular file, so a streamed copy never reads through a link or a device.
+#[cfg(unix)]
+fn open_regular_for_read(path: &Path) -> std::io::Result<fs::File> {
+    unix_fs::open_regular_for_read(path)
+}
+
+#[cfg(windows)]
+fn open_regular_for_read(path: &Path) -> std::io::Result<fs::File> {
+    windows_identity::open_regular_for_read(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_regular_for_read(_path: &Path) -> std::io::Result<fs::File> {
+    Err(std::io::Error::from(ErrorKind::Unsupported))
+}
+
+/// True when `fs::hard_link` failed because the volume has no hard-link
+/// support (FAT/exFAT, some network shares) rather than because the
+/// destination already exists.
+fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
+    if err.kind() == ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // `||` rather than a `match` arm list: on Linux `ENOTSUP == EOPNOTSUPP`,
+        // which would make one arm unreachable.
+        matches!(
+            err.raw_os_error(),
+            Some(code)
+                if code == libc::EPERM
+                    || code == libc::EOPNOTSUPP
+                    || code == libc::ENOTSUP
+                    || code == libc::ENOSYS
+        )
+    }
+    #[cfg(windows)]
+    {
+        matches!(err.raw_os_error(), Some(code) if windows_identity::is_hard_link_unsupported_raw(code))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+/// True when the atomic no-replace move could not be used here: the platform
+/// has no such syscall, or the filesystem does not implement it.
+///
+/// `EPERM` is deliberately not accepted: it means the move was refused for a
+/// real reason (read-only target, immutable file) and falling back would hide
+/// that. `EINVAL` covers the filesystem rejecting `RENAME_NOREPLACE` itself.
+fn is_atomic_rename_unsupported(err: &std::io::Error) -> bool {
+    if err.kind() == ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            err.raw_os_error(),
+            Some(code)
+                if code == libc::ENOSYS
+                    || code == libc::EINVAL
+                    || code == libc::EOPNOTSUPP
+                    || code == libc::ENOTSUP
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        false
     }
 }
 
@@ -557,6 +935,13 @@ pub enum NoClobberError {
     /// concurrent replacement, so deleting it could destroy another writer's
     /// file. Both names are preserved for recovery.
     SourceUnlinkFailed(std::io::Error),
+    /// The move or link created `to` (or linked `to`), but the destination no
+    /// longer carries the source identity this call validated — the source was
+    /// substituted between validation and the move, `to` was replaced
+    /// immediately afterwards, or the filesystem reassigned the file identity
+    /// across the rename. `to` is never deleted: it may hold a concurrent
+    /// replacement. The caller must treat the swap as uncertain and recover.
+    DestinationIdentityMismatch,
 }
 
 impl std::fmt::Display for NoClobberError {
@@ -564,20 +949,191 @@ impl std::fmt::Display for NoClobberError {
         match self {
             Self::LinkFailed(err) => write!(f, "no-clobber link failed: {err}"),
             Self::SourceUnlinkFailed(err) => write!(f, "no-clobber source unlink failed: {err}"),
+            Self::DestinationIdentityMismatch => {
+                write!(f, "no-clobber destination no longer matches the validated source")
+            }
         }
     }
 }
 
 impl std::error::Error for NoClobberError {}
 
+/// Validates `from` as the regular file to move: it must be a regular file
+/// reachable without following a symlink and, when `expected_source` is given,
+/// the very file the caller pinned. Fails with
+/// [`NoClobberError::LinkFailed`] (`InvalidInput`) before touching `to`.
+fn validate_no_clobber_source(
+    from: &Path,
+    expected_source: Option<&FileIdentity>,
+) -> Result<FileIdentity, NoClobberError> {
+    let source_id = FileIdentity::from_symlink_path(from)
+        .ok_or_else(|| NoClobberError::LinkFailed(std::io::Error::from(ErrorKind::InvalidInput)))?;
+    if let Some(expected) = expected_source {
+        if &source_id != expected {
+            return Err(NoClobberError::LinkFailed(std::io::Error::from(ErrorKind::InvalidInput)));
+        }
+    }
+    Ok(source_id)
+}
+
+/// Re-validates `from` right before the move or link. A source substituted
+/// after the first validation is refused before `to` is created.
+fn revalidate_no_clobber_source(
+    from: &Path,
+    source_id: &FileIdentity,
+) -> Result<(), NoClobberError> {
+    if source_id.matches_symlink_path(from) {
+        Ok(())
+    } else {
+        Err(NoClobberError::LinkFailed(std::io::Error::from(ErrorKind::InvalidInput)))
+    }
+}
+
+/// Atomic-no-replace-move-first swap: the primary path on Linux/Android/macOS
+/// and Windows. The kernel performs the whole move without a separate source
+/// unlink step, so there is no window in which the source name can be
+/// substituted. Falls back to `hard_link` + identity-verified source unlink
+/// when the atomic move reports unsupported.
+fn rename_no_clobber_atomic_first<M, L, R>(
+    from: &Path,
+    to: &Path,
+    expected_source: Option<&FileIdentity>,
+    move_no_replace: M,
+    link_file: L,
+    remove_source: R,
+) -> Result<FileIdentity, NoClobberError>
+where
+    M: FnOnce(&Path, &Path) -> std::io::Result<()>,
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+    R: FnOnce(&Path, &FileIdentity) -> std::io::Result<()>,
+{
+    let source_id = validate_no_clobber_source(from, expected_source)?;
+    match move_no_replace(from, to) {
+        Ok(()) => {
+            // `to` exists now, so a mismatch is never `LinkFailed`: the move
+            // itself succeeded and only the resulting identity is in doubt.
+            if !source_id.matches_symlink_path(to) {
+                return Err(NoClobberError::DestinationIdentityMismatch);
+            }
+            Ok(source_id)
+        }
+        Err(move_err) if is_atomic_rename_unsupported(&move_err) => {
+            revalidate_no_clobber_source(from, &source_id)?;
+            match link_file(from, to) {
+                Ok(()) => {}
+                Err(link_err) => {
+                    return Err(NoClobberError::LinkFailed(if is_hard_link_unsupported(&link_err) {
+                        move_err
+                    } else {
+                        link_err
+                    }));
+                }
+            }
+            // Verify before unlinking: a link whose destination holds something
+            // else must not cost the source its name.
+            if !source_id.matches_symlink_path(to) {
+                return Err(NoClobberError::DestinationIdentityMismatch);
+            }
+            // No compensating `remove_file(to)`: if the unlink fails, `to` may
+            // already hold a concurrent replacement and the caller must not
+            // destroy it.
+            remove_source(from, &source_id).map_err(NoClobberError::SourceUnlinkFailed)?;
+            if !source_id.matches_symlink_path(to) {
+                return Err(NoClobberError::DestinationIdentityMismatch);
+            }
+            Ok(source_id)
+        }
+        Err(move_err) => Err(NoClobberError::LinkFailed(move_err)),
+    }
+}
+
+/// Hard-link-first swap, kept for callers that inject `hard_link` itself
+/// (`rename_no_clobber_with`). Falls back to the atomic no-replace move, which
+/// needs no source unlink, when `hard_link` reports hard links unsupported.
+fn rename_no_clobber_hard_link_first<L, R, M>(
+    from: &Path,
+    to: &Path,
+    expected_source: Option<&FileIdentity>,
+    link_file: L,
+    remove_source: R,
+    move_no_replace: M,
+) -> Result<FileIdentity, NoClobberError>
+where
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+    R: FnOnce(&Path) -> std::io::Result<()>,
+    M: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    let source_id = validate_no_clobber_source(from, expected_source)?;
+    match link_file(from, to) {
+        Ok(()) => {
+            // Verify before unlinking: a link whose destination holds something
+            // else must not cost the source its name.
+            if !source_id.matches_symlink_path(to) {
+                return Err(NoClobberError::DestinationIdentityMismatch);
+            }
+            // No compensating `remove_file(to)`: if the unlink fails, `to` may
+            // already hold a concurrent replacement and the caller must not
+            // destroy it.
+            remove_source(from).map_err(NoClobberError::SourceUnlinkFailed)?;
+            if !source_id.matches_symlink_path(to) {
+                return Err(NoClobberError::DestinationIdentityMismatch);
+            }
+            Ok(source_id)
+        }
+        Err(link_err) if is_hard_link_unsupported(&link_err) => {
+            revalidate_no_clobber_source(from, &source_id)?;
+            // The atomic move carries the source itself, so there is nothing to
+            // unlink afterwards.
+            match move_no_replace(from, to) {
+                Ok(()) => {
+                    if !source_id.matches_symlink_path(to) {
+                        return Err(NoClobberError::DestinationIdentityMismatch);
+                    }
+                    Ok(source_id)
+                }
+                Err(move_err) => Err(NoClobberError::LinkFailed(
+                    if is_atomic_rename_unsupported(&move_err) {
+                        link_err
+                    } else {
+                        move_err
+                    },
+                )),
+            }
+        }
+        Err(link_err) => Err(NoClobberError::LinkFailed(link_err)),
+    }
+}
+
 /// Moves `from` to `to` without ever overwriting `to`.
 ///
 /// `fs::rename` replaces whatever sits at the destination and would silently
 /// discard a symlink, a directory, or a file created after the caller's last
-/// check. Here the source is re-validated with `symlink_metadata` (and, when
-/// supplied, its identity is compared) immediately before the kernel-level
-/// `hard_link`, which fails with `AlreadyExists` instead of replacing. Only
-/// after the link succeeds is the source unlinked via `remove_source`.
+/// check. Here the source is re-validated (and, when supplied, its identity is
+/// compared) and the move itself is an atomic no-replace rename — no separate
+/// source unlink step, so a source name substituted mid-swap can never be
+/// unlinked. Volumes without hard links (FAT/exFAT, some network shares) work
+/// through [`rename_no_clobber_with`]'s atomic-move fallback.
+pub fn rename_no_clobber(
+    from: &Path,
+    to: &Path,
+    expected_source: Option<&FileIdentity>,
+) -> Result<FileIdentity, NoClobberError> {
+    rename_no_clobber_atomic_first(
+        from,
+        to,
+        expected_source,
+        atomic_rename_no_replace,
+        |from: &Path, to: &Path| fs::hard_link(from, to),
+        unlink_owned_source,
+    )
+}
+
+/// [`rename_no_clobber`] with the source unlink injected: `fs::hard_link` is
+/// tried first and the source dropped through `remove_source`, falling back to
+/// the atomic no-replace move when the volume has no hard-link support. The
+/// destination identity is verified before and after the source unlink; a
+/// mismatch is reported as [`NoClobberError::DestinationIdentityMismatch`] and
+/// never triggers a compensating delete of `to`.
 pub fn rename_no_clobber_with<F>(
     from: &Path,
     to: &Path,
@@ -587,31 +1143,21 @@ pub fn rename_no_clobber_with<F>(
 where
     F: FnOnce(&Path) -> std::io::Result<()>,
 {
-    let source_id = FileIdentity::from_symlink_path(from)
-        .ok_or_else(|| NoClobberError::LinkFailed(std::io::Error::from(ErrorKind::InvalidInput)))?;
-    if let Some(expected) = expected_source {
-        if &source_id != expected {
-            return Err(NoClobberError::LinkFailed(std::io::Error::from(ErrorKind::InvalidInput)));
-        }
-    }
-    fs::hard_link(from, to).map_err(NoClobberError::LinkFailed)?;
-    // No compensating `remove_file(to)`: if the unlink fails, `to` may already
-    // hold a concurrent replacement and the caller must not destroy it.
-    remove_source(from).map_err(NoClobberError::SourceUnlinkFailed)?;
-    Ok(source_id)
-}
-
-/// [`rename_no_clobber_with`] using `fs::remove_file` to drop the source name.
-pub fn rename_no_clobber(
-    from: &Path,
-    to: &Path,
-    expected_source: Option<&FileIdentity>,
-) -> Result<FileIdentity, NoClobberError> {
-    rename_no_clobber_with(from, to, expected_source, |path: &Path| fs::remove_file(path))
+    rename_no_clobber_hard_link_first(
+        from,
+        to,
+        expected_source,
+        |from: &Path, to: &Path| fs::hard_link(from, to),
+        remove_source,
+        atomic_rename_no_replace,
+    )
 }
 
 /// Creates `path` exclusively (`create_new`), writes `bytes`, flushes the file
 /// and its parent directory, and returns the created file's identity.
+///
+/// [`write_new_synced_from_reader`] is the same contract for a streamed
+/// payload.
 ///
 /// `create_new` refuses an existing file *and* an existing symlink, so a
 /// symlink planted at a staging path can never redirect the write into its
@@ -624,6 +1170,23 @@ pub fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<FileIdentity, Repos
     write_new_synced_with(path, bytes, cfg!(any(unix, windows)), FileIdentity::from_file)
 }
 
+/// [`write_new_synced`] streaming from `reader` instead of a byte slice, so a
+/// large payload (a database-sized safety snapshot) is copied in chunks rather
+/// than buffered whole in memory. The destination is still created exclusively
+/// and the same identity-pinned cleanup applies on a mid-stream read, write, or
+/// sync error.
+pub fn write_new_synced_from_reader<R: std::io::Read>(
+    path: &Path,
+    reader: &mut R,
+) -> Result<FileIdentity, RepositoryError> {
+    write_new_synced_from_reader_with(
+        path,
+        reader,
+        cfg!(any(unix, windows)),
+        FileIdentity::from_file,
+    )
+}
+
 /// [`write_new_synced`] with the platform-support check and the identity probe
 /// injected, so the unsupported-platform and identity-failure paths are
 /// reachable in tests on every platform.
@@ -634,6 +1197,22 @@ fn write_new_synced_with<F>(
     identify: F,
 ) -> Result<FileIdentity, RepositoryError>
 where
+    F: FnOnce(&fs::File) -> Option<FileIdentity>,
+{
+    let mut slice = bytes;
+    write_new_synced_from_reader_with(path, &mut slice, supported, identify)
+}
+
+/// [`write_new_synced_from_reader`] with the platform-support check and the
+/// identity probe injected.
+fn write_new_synced_from_reader_with<R, F>(
+    path: &Path,
+    reader: &mut R,
+    supported: bool,
+    identify: F,
+) -> Result<FileIdentity, RepositoryError>
+where
+    R: std::io::Read,
     F: FnOnce(&fs::File) -> Option<FileIdentity>,
 {
     if !supported {
@@ -657,7 +1236,7 @@ where
         drop(file);
         return Err(RepositoryError::Internal);
     };
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let written = std::io::copy(reader, &mut file).and_then(|_| file.sync_all());
     if written.is_err() {
         #[cfg(windows)]
         {
@@ -677,6 +1256,22 @@ where
         return Err(RepositoryError::Internal);
     }
     Ok(id)
+}
+
+/// Copies `source` into a freshly created `dest`, streaming the bytes rather
+/// than reading the whole file into memory, and returns the created file's
+/// identity.
+///
+/// `source` is opened without following symlinks and must be a regular file, so
+/// a link, a directory, or a device is refused *before* `dest` is created. On a
+/// mid-copy error only the file this call created is removed, and only while it
+/// is still the one it created.
+pub fn copy_new_synced(source: &Path, dest: &Path) -> Result<FileIdentity, RepositoryError> {
+    if !cfg!(any(unix, windows)) {
+        return Err(RepositoryError::Internal);
+    }
+    let mut src = open_regular_for_read(source).map_err(|_| RepositoryError::Internal)?;
+    write_new_synced_from_reader(dest, &mut src)
 }
 
 #[cfg(test)]
@@ -937,6 +1532,53 @@ mod tests {
         fs::write(&other, b"x").unwrap();
         assert!(!paths_alias(&other, &staging), "an equal-content copy is a different file");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A package directory may be searchable (`+x`) without being readable
+    /// (`+r`). Identity lookups must stay accurate there, otherwise a hard link
+    /// to the same inode under another name would silently stop aliasing.
+    #[cfg(unix)]
+    #[test]
+    fn paths_alias_detects_hard_link_through_search_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Restores the directory mode so `remove_dir_all` always succeeds.
+        struct RestoreMode<'a>(&'a Path);
+        impl Drop for RestoreMode<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let dir = temp_dir("alias-search-only");
+        let search_only = dir.join("search-only");
+        fs::create_dir_all(&search_only).unwrap();
+        let outside = dir.join("outside");
+        fs::write(&outside, b"x").unwrap();
+        let linked = search_only.join("package.pmapp");
+        // Linking needs write permission on the directory, so do it first.
+        fs::hard_link(&outside, &linked).unwrap();
+
+        fs::set_permissions(&search_only, fs::Permissions::from_mode(0o111)).unwrap();
+        let _restore = RestoreMode(&search_only);
+
+        // SAFETY: `geteuid` takes no arguments and has no preconditions.
+        let unprivileged = unsafe { libc::geteuid() } != 0;
+        if unprivileged {
+            let error = fs::read_dir(&search_only)
+                .expect_err("a search-only directory must not be readable");
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        }
+
+        assert!(
+            FileIdentity::from_symlink_path(&linked).is_some(),
+            "a regular file inside a search-only directory still has an identity"
+        );
+        assert!(paths_alias(&linked, &outside), "a hard link in a search-only directory aliases");
+        assert!(paths_alias(&outside, &linked), "aliasing is symmetric");
+
+        drop(_restore);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1284,6 +1926,537 @@ mod tests {
                 "a symlink to a hard link is still not a regular-file identity"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    // ── No-clobber swap: fallback, identity, and dirfd-pinned unlink ──────
+
+    #[cfg(any(unix, windows))]
+    fn unsupported_io_error() -> std::io::Error {
+        std::io::Error::from(ErrorKind::Unsupported)
+    }
+
+    #[cfg(unix)]
+    fn eperm_io_error() -> std::io::Error {
+        std::io::Error::from_raw_os_error(libc::EPERM)
+    }
+
+    #[cfg(windows)]
+    fn eperm_io_error() -> std::io::Error {
+        std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION as i32,
+        )
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rename_no_clobber_with_falls_back_to_atomic_move_when_hard_link_unsupported() {
+        // The volume has no hard links (FAT/exFAT, some network shares): the
+        // atomic no-replace move must carry the swap, with no source unlink.
+        for link_error in [unsupported_io_error, eperm_io_error] {
+            let dir = temp_dir("noclobber-fallback");
+            let (a, b) = (dir.join("a"), dir.join("b"));
+            fs::write(&a, b"payload").unwrap();
+            let mut remove_called = false;
+
+            let result = rename_no_clobber_hard_link_first(
+                &a,
+                &b,
+                None,
+                |from: &Path, to: &Path| {
+                    let _ = (from, to);
+                    Err(link_error())
+                },
+                |_: &Path| {
+                    remove_called = true;
+                    Err(std::io::Error::from(ErrorKind::PermissionDenied))
+                },
+                |from: &Path, to: &Path| fs::rename(from, to),
+            );
+
+            let id = result.expect("the atomic move fallback must complete the swap");
+            assert!(!remove_called, "the atomic move needs no source unlink");
+            assert!(path_is_absent(&a), "the source name must be gone");
+            assert_eq!(fs::read(&b).unwrap(), b"payload".to_vec());
+            assert!(id.matches_symlink_path(&b));
+
+            // The fallback still refuses to replace an existing target.
+            let (c, d) = (dir.join("c"), dir.join("d"));
+            fs::write(&c, b"new").unwrap();
+            fs::write(&d, b"old").unwrap();
+            let result = rename_no_clobber_hard_link_first(
+                &c,
+                &d,
+                None,
+                |_: &Path, _: &Path| Err(unsupported_io_error()),
+                |_: &Path| err_unused_remove(),
+                // A no-replace fallback: an existing target is refused, as the
+                // real `atomic_rename_no_replace` does.
+                |from: &Path, to: &Path| {
+                    if path_is_absent(to) {
+                        fs::rename(from, to)
+                    } else {
+                        Err(std::io::Error::from(ErrorKind::AlreadyExists))
+                    }
+                },
+            );
+            match result {
+                Err(NoClobberError::LinkFailed(err)) => {
+                    assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+                }
+                other => panic!("expected LinkFailed(AlreadyExists), got {other:?}"),
+            }
+            assert_eq!(fs::read(&c).unwrap(), b"new".to_vec(), "the source must be intact");
+            assert_eq!(fs::read(&d).unwrap(), b"old".to_vec(), "the target must be intact");
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    fn err_unused_remove() -> std::io::Result<()> {
+        panic!("remove_source must not be called when the move never happened")
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rename_no_clobber_with_does_not_fallback_on_already_exists() {
+        let dir = temp_dir("noclobber-no-fallback");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, b"new").unwrap();
+        fs::write(&b, b"old").unwrap();
+        let mut move_called = false;
+
+        let result = rename_no_clobber_hard_link_first(
+            &a,
+            &b,
+            None,
+            |_: &Path, _: &Path| Err(std::io::Error::from(ErrorKind::AlreadyExists)),
+            |_: &Path| err_unused_remove(),
+            |_: &Path, _: &Path| {
+                move_called = true;
+                Err(unsupported_io_error())
+            },
+        );
+
+        match result {
+            Err(NoClobberError::LinkFailed(err)) => {
+                assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+            }
+            other => panic!("expected LinkFailed(AlreadyExists), got {other:?}"),
+        }
+        assert!(!move_called, "a real hard-link failure must not trigger the fallback");
+        assert_eq!(fs::read(&a).unwrap(), b"new".to_vec());
+        assert_eq!(fs::read(&b).unwrap(), b"old".to_vec());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rename_no_clobber_leaves_source_intact_when_both_primitives_unsupported() {
+        let dir = temp_dir("noclobber-both-unsupported");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, b"payload").unwrap();
+
+        let result = rename_no_clobber_atomic_first(
+            &a,
+            &b,
+            None,
+            |_: &Path, _: &Path| Err(unsupported_io_error()),
+            |_: &Path, _: &Path| Err(unsupported_io_error()),
+            |_: &Path, _: &FileIdentity| err_unused_remove(),
+        );
+        assert!(matches!(result, Err(NoClobberError::LinkFailed(_))), "got {result:?}");
+
+        let result = rename_no_clobber_hard_link_first(
+            &a,
+            &b,
+            None,
+            |_: &Path, _: &Path| Err(unsupported_io_error()),
+            |_: &Path| err_unused_remove(),
+            |_: &Path, _: &Path| Err(unsupported_io_error()),
+        );
+        assert!(matches!(result, Err(NoClobberError::LinkFailed(_))), "got {result:?}");
+
+        assert_eq!(fs::read(&a).unwrap(), b"payload".to_vec(), "the source must survive");
+        assert!(path_is_absent(&b), "no destination may be created");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", windows))]
+    #[test]
+    fn atomic_rename_no_replace_native_moves_and_refuses_existing_target() {
+        let dir = temp_dir("atomic-rename-native");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, b"payload").unwrap();
+
+        match atomic_rename_no_replace(&a, &b) {
+            Ok(()) => {}
+            Err(err) if is_atomic_rename_unsupported(&err) => {
+                // The host filesystem (e.g. a container overlay mount) has no
+                // no-replace rename: nothing may have been moved.
+                assert_eq!(fs::read(&a).unwrap(), b"payload".to_vec(), "the source must be intact");
+                assert!(path_is_absent(&b), "no destination may be created");
+                let _ = fs::remove_dir_all(&dir);
+                return;
+            }
+            Err(err) => panic!("unexpected atomic rename error: {err:?}"),
+        }
+        assert!(path_is_absent(&a));
+        assert_eq!(fs::read(&b).unwrap(), b"payload".to_vec());
+
+        // An existing target is never replaced.
+        let (c, d) = (dir.join("c"), dir.join("d"));
+        fs::write(&c, b"new").unwrap();
+        fs::write(&d, b"old").unwrap();
+        match atomic_rename_no_replace(&c, &d) {
+            Err(err) => assert_eq!(err.kind(), ErrorKind::AlreadyExists),
+            Ok(()) => panic!("an existing target must be refused"),
+        }
+        assert_eq!(fs::read(&c).unwrap(), b"new".to_vec());
+        assert_eq!(fs::read(&d).unwrap(), b"old".to_vec());
+
+        // A self-rename is refused rather than silently succeeding.
+        match atomic_rename_no_replace(&c, &c) {
+            Err(err) => assert_eq!(err.kind(), ErrorKind::AlreadyExists),
+            Ok(()) => panic!("a self-rename must be refused"),
+        }
+        assert_eq!(fs::read(&c).unwrap(), b"new".to_vec());
+
+        #[cfg(unix)]
+        {
+            let dangling = dir.join("dangling");
+            symlink_to(&dir.join("dir").join("nowhere"), &dangling);
+            match atomic_rename_no_replace(&c, &dangling) {
+                Err(err) => assert_eq!(err.kind(), ErrorKind::AlreadyExists),
+                Ok(()) => panic!("a dangling symlink target must be refused"),
+            }
+            assert!(is_symlink(&dangling), "the symlink must survive");
+            assert!(path_is_absent(&dir.join("dir").join("nowhere")));
+            assert_eq!(fs::read(&c).unwrap(), b"new".to_vec());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rename_no_clobber_refuses_self_move() {
+        let dir = temp_dir("noclobber-self");
+        let a = dir.join("a");
+        fs::write(&a, b"payload").unwrap();
+
+        match rename_no_clobber(&a, &a, None) {
+            Err(NoClobberError::LinkFailed(err)) => {
+                assert_eq!(err.kind(), ErrorKind::AlreadyExists, "a self-move must be refused");
+            }
+            other => panic!("expected LinkFailed(AlreadyExists), got {other:?}"),
+        }
+        assert_eq!(fs::read(&a).unwrap(), b"payload".to_vec(), "the file must be intact");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rename_no_clobber_atomic_unsupported_falls_back_to_hard_link_and_preserves_swapped_source() {
+        let dir = temp_dir("noclobber-atomic-fallback");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, b"payload").unwrap();
+
+        // (a) Clean fallback: the hard link plus the identity-verified unlink
+        // carries the swap when the atomic move is unavailable.
+        let id = rename_no_clobber_atomic_first(
+            &a,
+            &b,
+            None,
+            |_: &Path, _: &Path| Err(unsupported_io_error()),
+            |from: &Path, to: &Path| fs::hard_link(from, to),
+            unlink_owned_source,
+        )
+        .expect("the hard-link fallback must complete the swap");
+        assert!(path_is_absent(&a));
+        assert_eq!(fs::read(&b).unwrap(), b"payload".to_vec());
+        assert!(id.matches_symlink_path(&b));
+
+        // (b) A source swapped after `hard_link` but before the unlink: the
+        // replacement must survive instead of being deleted by name.
+        let (c, d) = (dir.join("c"), dir.join("d"));
+        fs::write(&c, b"payload").unwrap();
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, b"replacement").unwrap();
+        let result = rename_no_clobber_atomic_first(
+            &c,
+            &d,
+            None,
+            |_: &Path, _: &Path| Err(unsupported_io_error()),
+            |from: &Path, to: &Path| {
+                fs::hard_link(from, to)?;
+                // The concurrent writer swaps the source name.
+                fs::rename(&replacement, from)
+            },
+            unlink_owned_source,
+        );
+        assert!(
+            matches!(result, Err(NoClobberError::SourceUnlinkFailed(_))),
+            "got {result:?}"
+        );
+        assert_eq!(
+            fs::read(&c).unwrap(),
+            b"replacement".to_vec(),
+            "the swapped-in source must survive"
+        );
+        assert_eq!(fs::read(&d).unwrap(), b"payload".to_vec(), "the destination keeps the payload");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rename_no_clobber_reports_destination_identity_mismatch_when_source_swapped_before_move() {
+        // Atomic-first: the source is substituted right before the move, so the
+        // file that lands at `to` is not the file that was validated.
+        let dir = temp_dir("noclobber-swap-atomic");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let replacement = dir.join("replacement");
+        fs::write(&a, b"payload").unwrap();
+        fs::write(&replacement, b"replacement").unwrap();
+        let result = rename_no_clobber_atomic_first(
+            &a,
+            &b,
+            None,
+            |from: &Path, to: &Path| {
+                fs::rename(&replacement, from)?;
+                fs::rename(from, to)
+            },
+            |_: &Path, _: &Path| Ok(()),
+            |_: &Path, _: &FileIdentity| err_unused_remove(),
+        );
+        match result {
+            Err(NoClobberError::DestinationIdentityMismatch) => {}
+            other => panic!("expected DestinationIdentityMismatch, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(&b).unwrap(),
+            b"replacement".to_vec(),
+            "the moved replacement must be left untouched"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        // Hard-link-first: the swap lands between validation and the link, so
+        // neither the linked replacement nor the source name may be destroyed.
+        let dir = temp_dir("noclobber-swap-hardlink");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let replacement = dir.join("replacement");
+        fs::write(&a, b"payload").unwrap();
+        fs::write(&replacement, b"replacement").unwrap();
+        let mut remove_called = false;
+        let result = rename_no_clobber_hard_link_first(
+            &a,
+            &b,
+            None,
+            |from: &Path, to: &Path| {
+                fs::rename(&replacement, from)?;
+                fs::hard_link(from, to)
+            },
+            |_: &Path| {
+                remove_called = true;
+                Err(std::io::Error::from(ErrorKind::PermissionDenied))
+            },
+            |_: &Path, _: &Path| err_unused_remove(),
+        );
+        match result {
+            Err(NoClobberError::DestinationIdentityMismatch) => {}
+            other => panic!("expected DestinationIdentityMismatch, got {other:?}"),
+        }
+        assert!(!remove_called, "a mismatch must stop before the source unlink");
+        assert_eq!(
+            fs::read(&b).unwrap(),
+            b"replacement".to_vec(),
+            "the linked replacement must be left untouched"
+        );
+        assert_eq!(
+            fs::read(&a).unwrap(),
+            b"replacement".to_vec(),
+            "the replacement at the source name must survive"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_paths_accept_trailing_periods_and_reject_trailing_slash_or_dot_components() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = temp_dir("unix-paths");
+        let owned = dir.join("owned");
+        let id = write_new_synced(&owned, b"ours").unwrap();
+
+        // Empty path, trailing slash, and exact `.` / `..` final components are
+        // refused, leaving the owned file untouched.
+        let rejected: Vec<PathBuf> = vec![
+            PathBuf::from(""),
+            PathBuf::from(format!("{}/", owned.display())),
+            dir.join("."),
+            dir.join(".."),
+            dir.clone(),
+            PathBuf::from(OsString::from_vec(format!("{}/.", dir.display()).into_bytes())),
+            PathBuf::from(OsString::from_vec(format!("{}/..", dir.display()).into_bytes())),
+        ];
+        for path in &rejected {
+            assert!(
+                !remove_if_owned_regular_file(path, &id),
+                "path {path:?} must be refused"
+            );
+            assert!(!matches!(
+                rename_no_clobber(&owned, path, None),
+                Ok(_)
+            ), "path {path:?} must not be a rename destination");
+        }
+        assert_eq!(fs::read(&owned).unwrap(), b"ours".to_vec(), "the owned file must be untouched");
+        assert!(id.matches_symlink_path(&owned));
+
+        // Legitimate names ending in periods are accepted.
+        for name in ["project.", "project.."] {
+            let target = dir.join(name);
+            assert!(rename_no_clobber(&owned, &target, None).is_ok(), "{name} must be movable");
+            let moved_id = FileIdentity::from_symlink_path(&target).unwrap();
+            assert!(remove_if_owned_regular_file(&target, &moved_id), "{name} must be removable");
+            assert!(path_is_absent(&target), "{name} must be gone");
+            // Put the payload back for the next round.
+            write_new_synced(&owned, b"ours").unwrap();
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn copy_new_synced_streams_multi_chunk_and_refuses_symlinks_and_existing_dest() {
+        let dir = temp_dir("copy-new-synced");
+        let source = dir.join("source.sqlite");
+        let dest = dir.join("dest.sqlite");
+        // Well over the 64 KiB `std::io::copy` stack buffer, so the copy really
+        // streams in several chunks.
+        let payload: Vec<u8> = (0..256 * 1024u32).map(|i| (i % 251) as u8).collect();
+        fs::write(&source, &payload).unwrap();
+
+        let id = copy_new_synced(&source, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), payload, "the copy must be byte-for-byte");
+        assert!(id.matches_symlink_path(&dest), "the returned identity must pin the copy");
+
+        // An existing destination is never clobbered.
+        let occupied = dir.join("occupied.sqlite");
+        fs::write(&occupied, b"keep me").unwrap();
+        assert_eq!(copy_new_synced(&source, &occupied).unwrap_err(), RepositoryError::Internal);
+        assert_eq!(fs::read(&occupied).unwrap(), b"keep me".to_vec());
+
+        // A directory source is refused before the destination is created.
+        let subdir = dir.join("subdir");
+        fs::create_dir_all(&subdir).unwrap();
+        let fresh = dir.join("fresh.sqlite");
+        assert_eq!(copy_new_synced(&subdir, &fresh).unwrap_err(), RepositoryError::Internal);
+        assert!(path_is_absent(&fresh), "nothing may be created for a directory source");
+
+        #[cfg(unix)]
+        {
+            // A symlink source is refused without following it.
+            let link_source = dir.join("link-source");
+            symlink_to(&source, &link_source);
+            assert_eq!(copy_new_synced(&link_source, &fresh).unwrap_err(), RepositoryError::Internal);
+            assert!(path_is_absent(&fresh), "nothing may be created for a symlink source");
+
+            // A symlink destination is refused, leaving the link and its target.
+            let target = dir.join("link-target");
+            fs::write(&target, b"target-bytes").unwrap();
+            let link_dest = dir.join("link-dest");
+            symlink_to(&target, &link_dest);
+            assert_eq!(copy_new_synced(&source, &link_dest).unwrap_err(), RepositoryError::Internal);
+            assert!(is_symlink(&link_dest), "the symlink must survive");
+            assert_eq!(fs::read(&target).unwrap(), b"target-bytes".to_vec(), "nothing may be written through it");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `Read` that yields one chunk, then fails, so the partial write can be
+    /// inspected before cleanup.
+    struct FailingReader {
+        chunk: Vec<u8>,
+        sent: bool,
+    }
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.sent {
+                return Err(std::io::Error::from(ErrorKind::BrokenPipe));
+            }
+            let n = self.chunk.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.chunk[..n]);
+            self.sent = true;
+            Ok(n)
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn write_new_synced_from_reader_cleans_up_on_mid_stream_error_and_preserves_replacement() {
+        let dir = temp_dir("write-reader-error");
+
+        // (a) No swap: the partially written destination is removed.
+        let clean = dir.join("clean");
+        let mut reader = FailingReader { chunk: vec![7u8; 4096], sent: false };
+        assert_eq!(
+            write_new_synced_from_reader(&clean, &mut reader).unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert!(path_is_absent(&clean), "the owned partial file must be cleaned up");
+
+        // (b) A replacement swapped onto the name before the error survives:
+        // cleanup is pinned to the identity this call created.
+        let swapped = dir.join("swapped");
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, b"replacement").unwrap();
+        // Yields one chunk, swaps the destination name, then fails.
+        struct SwappingReader {
+            chunk: Vec<u8>,
+            sent: bool,
+            replacement: PathBuf,
+            target: PathBuf,
+        }
+        impl std::io::Read for SwappingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.sent {
+                    return Err(std::io::Error::from(ErrorKind::BrokenPipe));
+                }
+                let n = self.chunk.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.chunk[..n]);
+                self.sent = true;
+                // A concurrent writer installs its own file under the name.
+                fs::rename(&self.replacement, &self.target)?;
+                Ok(n)
+            }
+        }
+        let mut swapping = SwappingReader {
+            chunk: vec![7u8; 4096],
+            sent: false,
+            replacement,
+            target: swapped.clone(),
+        };
+        assert_eq!(
+            write_new_synced_from_reader(&swapped, &mut swapping).unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(
+            fs::read(&swapped).unwrap(),
+            b"replacement".to_vec(),
+            "the concurrent replacement must survive cleanup"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
