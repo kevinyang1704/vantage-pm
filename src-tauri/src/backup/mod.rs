@@ -13,6 +13,7 @@
 //!   completes and swaps transactionally with a safety copy.
 
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,9 +45,11 @@ pub use pmapp_core::backup::{snapshot_to, verify_snapshot};
 // their Unix symlink and inode behaviour is unit-tested.
 use pmapp_core::backup::{
     append_suffix, clear_stale_regular_file, copy_new_synced, ensure_sidecars_isolated,
-    inspect_optional_regular_file, is_regular_file, path_is_absent, paths_alias, remove_if_owned_regular_file,
-    remove_recovery_marker, rename_no_clobber, restore_stashed_sidecars, sidecars_are_safe, stash_recovery_sidecars,
-    sync_parent_dir, write_new_synced, write_recovery_marker, FileIdentity, NoClobberError, PinnedRegularFile,
+    inspect_optional_regular_file, is_regular_file, list_retry_artifact_suffixes, path_is_absent, paths_alias,
+    remove_if_owned_regular_file, remove_recovery_marker, rename_no_clobber, restore_stashed_sidecars_from,
+    select_free_retry_slot, sidecars_are_safe, stash_recovery_sidecars_into_pinned, sync_parent_dir,
+    write_new_synced, write_recovery_marker, FileIdentity, NoClobberError, PinnedRegularFile, RetryArtifactKind,
+    RetrySlotSuffixes, MAX_RETRY_SLOTS,
 };
 
 // ── Rotated recovery snapshots (E9-FR9) ────────────────────────────────────
@@ -320,6 +323,10 @@ pub struct RestoreHooks {
     fail_inactive_prior_remove: bool,
     /// Fails metadata inspection of an inactive `<db>.prior` on a marked retry.
     fail_inactive_prior_metadata: bool,
+    /// Fails removal of an owned active retry sidecar in post-commit cleanup.
+    fail_active_sidecar_remove: bool,
+    /// Fails removal of an inactive regular retry sidecar in post-commit cleanup.
+    fail_inactive_sidecar_remove: bool,
     /// Replaces the live-to-prior no-clobber move, so a test can substitute the
     /// source immediately before the move and report the resulting
     /// `DestinationIdentityMismatch`.
@@ -404,12 +411,47 @@ fn remove_active_prior_file(path: &Path, expected: PinnedPrior, fail_for_test: b
     removed
 }
 
-/// Cleans up a leftover regular `.prior` from an interrupted earlier
-/// attempt on a marked retry. Absent paths and known non-regular entries
+/// Removes an active retry sidecar this restore stashed, only while it is still
+/// the file the stash moved (`expected`); a foreign replacement or a
+/// non-regular entry parked there survives and reports failure. The result is
+/// whether the path is now absent and, when this call removed it, whether the
+/// parent directory sync succeeded. The pin is released only after the check
+/// and the parent directory sync finish.
+fn remove_active_stashed_sidecar(path: &Path, expected: PinnedRegularFile, fail_for_test: bool) -> bool {
+    let removed = if fail_for_test {
+        false
+    } else if path_is_absent(path) {
+        true
+    } else if !remove_if_owned_regular_file(path, expected.id()) {
+        path_is_absent(path)
+    } else {
+        path_is_absent(path) && sync_parent_dir(path).is_ok()
+    };
+    drop(expected);
+    removed
+}
+
+/// Puts the sidecars this retry stashed back to their live names while their
+/// pins are still held, so an unlink-and-recreate replacement cannot recycle a
+/// stashed identity before the restore is attempted.
+fn restore_pinned_sidecars(
+    db_path: &Path,
+    retry_slot: Option<&RetrySlotSuffixes>,
+    stashed: [Option<PinnedRegularFile>; 2],
+) {
+    if let Some(slot) = retry_slot {
+        let moved_ids = [stashed[0].as_ref().map(|pin| *pin.id()), stashed[1].as_ref().map(|pin| *pin.id())];
+        restore_stashed_sidecars_from(db_path, slot.sidecar_suffixes(), moved_ids);
+    }
+    drop(stashed);
+}
+
+/// Cleans up a leftover regular `prior` / retry artifact from an interrupted
+/// earlier attempt. Absent paths and known non-regular entries
 /// (symlinks, directories) are preserved without error; regular files are
 /// removed and verified absent + parent-synced; unexpected metadata errors
 /// (such as `PermissionDenied` or Windows delete-pending) report failure.
-fn cleanup_inactive_marked_retry_prior(path: &Path, fail_remove: bool, fail_metadata: bool) -> bool {
+fn cleanup_inactive_regular_artifact(path: &Path, fail_remove: bool, fail_metadata: bool) -> bool {
     if fail_metadata {
         return false;
     }
@@ -644,8 +686,23 @@ async fn run_restore_body(
     hooks.stage(RestoreStage::AfterClose).await;
 
     // Any failure before the swap leaves db_path untouched.
-    // A marked retry never displaces onto an earlier attempt's `.prior`.
-    let prior_suffix = if marked_retry { ".retry-prior" } else { ".prior" };
+    // A marked retry never displaces onto an earlier attempt's files: it takes
+    // the first unoccupied recovery slot so every earlier retry's displaced
+    // database and stashed sidecars stay recoverable.
+    let retry_slot: Option<RetrySlotSuffixes> = if marked_retry {
+        match select_free_retry_slot(db_path) {
+            Ok(slot) => Some(slot),
+            // A non-regular entry in the way, or every bounded slot occupied:
+            // refuse before touching the live files or the marker.
+            Err(_) => {
+                remove_if_owned_regular_file(&staging, &staging_id);
+                return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
+            }
+        }
+    } else {
+        None
+    };
+    let prior_suffix = retry_slot.as_ref().map(|slot| slot.prior.as_str()).unwrap_or(".prior");
     let prior_path = append_suffix(db_path, prior_suffix);
     // Re-inspect after the close: a replacement landing in between is still
     // caught before the swap.
@@ -653,22 +710,31 @@ async fn run_restore_body(
         Ok(present) => (present, true),
         Err(_) => (false, false),
     };
-    let mut stashed: [Option<FileIdentity>; 2] = [None; 2];
-    let isolated = if marked_retry {
-        ctx.ensure_marker().is_ok() && stash_recovery_sidecars(db_path).map(|moved| stashed = moved).is_ok()
+    let mut stashed: [Option<PinnedRegularFile>; 2] = [None, None];
+    let isolated = if let Some(slot) = &retry_slot {
+        ctx.ensure_marker().is_ok()
+            && stash_recovery_sidecars_into_pinned(db_path, slot.sidecar_suffixes())
+                .map(|moved| stashed = moved)
+                .is_ok()
     } else {
         ensure_sidecars_isolated(db_path, true).is_ok() && ctx.ensure_marker().is_ok()
     };
     // Validate every swap participant before touching any of them — including
     // the prior path when `db_path` is absent, which the old `had_prior` guard
     // skipped entirely, leaving a stale symlink or directory in the way of the
-    // swap.
+    // swap. A marked retry's slot was free when it was selected, so the prior
+    // name must still be absent: never delete a file an earlier attempt may
+    // have left there.
     let participants_ok = isolated
         && db_path_valid
         && staging_id.matches_symlink_path(&staging)
-        && clear_stale_regular_file(&prior_path).is_ok();
+        && if marked_retry {
+            path_is_absent(&prior_path)
+        } else {
+            clear_stale_regular_file(&prior_path).is_ok()
+        };
     if !participants_ok {
-        restore_stashed_sidecars(db_path, stashed);
+        restore_pinned_sidecars(db_path, retry_slot.as_ref(), stashed);
         remove_if_owned_regular_file(&staging, &staging_id);
         return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
     }
@@ -678,7 +744,7 @@ async fn run_restore_body(
     // Unix the pin keeps the displaced inode allocated until cleanup finishes.
     let prior: Option<PinnedPrior> = if had_prior {
         let Some(pinned) = pin_source_for_prior(db_path) else {
-            restore_stashed_sidecars(db_path, stashed);
+            restore_pinned_sidecars(db_path, retry_slot.as_ref(), stashed);
             remove_if_owned_regular_file(&staging, &staging_id);
             return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
         };
@@ -695,13 +761,13 @@ async fn run_restore_body(
             // the swap is complete-but-uncertain, so require recovery.
             Ok(_) | Err(NoClobberError::DestinationIdentityMismatch) => {
                 drop(pinned);
-                restore_stashed_sidecars(db_path, stashed);
+                restore_pinned_sidecars(db_path, retry_slot.as_ref(), stashed);
                 remove_if_owned_regular_file(&staging, &staging_id);
                 return Err(RepositoryError::restore_recovery_required());
             }
             Err(NoClobberError::LinkFailed(_)) => {
                 drop(pinned);
-                restore_stashed_sidecars(db_path, stashed);
+                restore_pinned_sidecars(db_path, retry_slot.as_ref(), stashed);
                 remove_if_owned_regular_file(&staging, &staging_id);
                 return Err(reopen_untouched_before_swap(runtime, db_path, guard, ctx).await);
             }
@@ -709,7 +775,7 @@ async fn run_restore_body(
                 // The link exists but the old name does not go away: both names
                 // are uncertain, so preserve them and require recovery.
                 drop(pinned);
-                restore_stashed_sidecars(db_path, stashed);
+                restore_pinned_sidecars(db_path, retry_slot.as_ref(), stashed);
                 remove_if_owned_regular_file(&staging, &staging_id);
                 return Err(RepositoryError::restore_recovery_required());
             }
@@ -728,7 +794,7 @@ async fn run_restore_body(
         Ok(promoted_id) => promoted_id,
         Err(NoClobberError::LinkFailed(_)) => {
             remove_if_owned_regular_file(&staging, &staging_id);
-            drop(prior);
+            drop((prior, stashed));
             return rollback_and_reopen(
                 runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, None, RepositoryError::Internal,
             )
@@ -739,7 +805,7 @@ async fn run_restore_body(
             // both alone, rollback decides what is safe. An occupied `db_path`
             // whose identity is uncertain is never deleted here, so rollback
             // reports recovery-required instead.
-            drop(prior);
+            drop((prior, stashed));
             return rollback_and_reopen(
                 runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, None, RepositoryError::Internal,
             )
@@ -753,12 +819,12 @@ async fn run_restore_body(
             // reopen `.prior` if `db_path` disappeared, and do not delete
             // `db_path`, `prior_path`, or `staging`: require recovery
             // unconditionally.
-            drop(prior);
+            drop((prior, stashed));
             return Err(RepositoryError::restore_recovery_required());
         }
     };
     if !promoted_id.matches_symlink_path(db_path) || sync_file(db_path).and(sync_parent_dir(db_path)).is_err() {
-        drop(prior);
+        drop((prior, stashed));
         return rollback_and_reopen(
             runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id), RepositoryError::Internal,
         )
@@ -771,7 +837,7 @@ async fn run_restore_body(
     // both it and the prior) instead of being opened as the candidate. A
     // symlinked or directory sidecar is never handed to SQLite either.
     if !promoted_id.matches_symlink_path(db_path) || !sidecars_are_safe(db_path) {
-        drop(prior);
+        drop((prior, stashed));
         return rollback_and_reopen(
             runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id), RepositoryError::Internal,
         )
@@ -786,7 +852,7 @@ async fn run_restore_body(
                 if runtime.close_for_restore().await.is_err() {
                     return Err(RepositoryError::restore_recovery_required());
                 }
-                drop(prior);
+                drop((prior, stashed));
                 return rollback_and_reopen(
                     runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id),
                     RepositoryError::Internal,
@@ -797,49 +863,108 @@ async fn run_restore_body(
             // The swap is committed and the restored database is open: from
             // here on a cleanup problem is reported as such, never as a failed
             // restore, and never deletes a file this restore did not create.
-            let mut prior_cleanup_failed = false;
+            let mut cleanup_failed = false;
             match prior {
                 Some(pinned) => {
                     if !remove_active_prior_file(&prior_path, pinned, hooks.fail_prior_remove) {
-                        prior_cleanup_failed = true;
+                        cleanup_failed = true;
                     }
                 }
                 // `db_path` was absent, so this restore created no prior copy:
                 // nothing at the prior name belongs to us and nothing is deleted.
                 None => {
                     if !path_is_absent(&prior_path) {
-                        prior_cleanup_failed = true;
+                        cleanup_failed = true;
                     }
                 }
             }
-            // Inactive prior and retry names hold disposable leftovers: clear
-            // regular files, but never remove or follow a symlink or directory
-            // parked at one of them. The active prior name is always skipped,
-            // so a foreign file parked there survives.
-            for suffix in [".prior", ".prior-wal", ".prior-shm", ".retry-prior", ".retry-wal", ".retry-shm"] {
+            // Active retry sidecars hold the sidecars this retry stashed: remove
+            // each only while it is still that file, and never delete a foreign
+            // occupant of a sidecar name this retry did not stash.
+            if let Some(slot) = &retry_slot {
+                for (stashed_pin, suffix) in stashed.into_iter().zip(slot.sidecar_suffixes()) {
+                    let path = append_suffix(db_path, suffix);
+                    let removed = match stashed_pin {
+                        Some(pin) => {
+                            remove_active_stashed_sidecar(&path, pin, hooks.fail_active_sidecar_remove)
+                        }
+                        None => path_is_absent(&path),
+                    };
+                    if !removed {
+                        cleanup_failed = true;
+                    }
+                }
+            } else {
+                // An ordinary restore stashes no retry sidecars.
+                drop(stashed);
+            }
+            // Inactive `.prior*` names hold disposable leftovers: clear regular
+            // files, but never remove or follow a symlink or directory parked at
+            // one of them. The active prior name is always skipped, so a foreign
+            // file parked there survives.
+            for suffix in [".prior", ".prior-wal", ".prior-shm"] {
                 if suffix == prior_suffix {
                     continue;
                 }
                 let path = append_suffix(db_path, suffix);
-                if marked_retry && suffix == ".prior" {
-                    if !cleanup_inactive_marked_retry_prior(
+                let cleaned = if marked_retry && suffix == ".prior" {
+                    cleanup_inactive_regular_artifact(
                         &path,
                         hooks.fail_inactive_prior_remove,
                         hooks.fail_inactive_prior_metadata,
-                    ) {
-                        prior_cleanup_failed = true;
-                    }
-                    continue;
+                    )
+                } else {
+                    cleanup_inactive_regular_artifact(
+                        &path,
+                        hooks.fail_inactive_sidecar_remove && suffix != ".prior",
+                        false,
+                    )
+                };
+                if !cleaned {
+                    cleanup_failed = true;
                 }
-                let _ = clear_stale_regular_file(&path);
             }
-            if prior_cleanup_failed {
+            // Inactive retry slots, bounded to `1..=MAX_RETRY_SLOTS`: earlier
+            // attempts' displaced databases and sidecars are only disposable once
+            // a restore has committed. Names outside the bound are never touched.
+            let active_attempt =
+                retry_slot.as_ref().map(|slot| slot.attempt).unwrap_or(0).min(MAX_RETRY_SLOTS);
+            let mut inactive_slots: BTreeMap<String, RetryArtifactKind> = BTreeMap::new();
+            for attempt in 1..=active_attempt.max(1) {
+                let slot = RetrySlotSuffixes::for_attempt(attempt);
+                inactive_slots.insert(slot.prior.clone(), RetryArtifactKind::Prior);
+                inactive_slots.insert(slot.wal.clone(), RetryArtifactKind::Wal);
+                inactive_slots.insert(slot.shm.clone(), RetryArtifactKind::Shm);
+            }
+            match list_retry_artifact_suffixes(db_path) {
+                Ok(entries) => {
+                    for (suffix, kind) in entries {
+                        inactive_slots.insert(suffix, kind);
+                    }
+                }
+                Err(_) => cleanup_failed = true,
+            }
+            for (suffix, kind) in inactive_slots {
+                if let Some(active) = &retry_slot {
+                    if suffix == active.prior || suffix == active.wal || suffix == active.shm {
+                        continue;
+                    }
+                }
+                if !cleanup_inactive_regular_artifact(
+                    &append_suffix(db_path, &suffix),
+                    hooks.fail_inactive_sidecar_remove && kind != RetryArtifactKind::Prior,
+                    false,
+                ) {
+                    cleanup_failed = true;
+                }
+            }
+            if cleanup_failed {
                 return Err(RepositoryError::RestoreCleanupFailed);
             }
             Ok(())
         }
         Err(open_err) => {
-            drop(prior);
+            drop((prior, stashed));
             rollback_and_reopen(
                 runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id), open_err,
             )
@@ -4179,6 +4304,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restore_from_candidate_reports_cleanup_failure_when_active_retry_sidecar_is_unlinked_and_recreated() {
+        let dir = temp_dir("restore-retry-sidecar-recreated");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        seeded_runtime_db(&db_path);
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        fs::write(append_suffix(&db_path, "-wal"), b"original-wal-bytes").unwrap();
+        let package = named_package(&dir, "retry-sidecar-recreated.pmapp", "Restored");
+        let retry_wal = append_suffix(&db_path, ".retry-wal");
+        let sentinel = b"recreated-retry-wal-bytes".to_vec();
+        let observed: Arc<std::sync::Mutex<Option<(FileIdentity, FileIdentity)>>> = Arc::default();
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+
+        let mut hooks = RestoreHooks::default();
+        let (hook_wal, hook_sentinel, hook_seen) = (retry_wal.clone(), sentinel.clone(), observed.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::BeforeReopen {
+                return None;
+            }
+            let (wal, sentinel, seen) = (hook_wal.clone(), hook_sentinel.clone(), hook_seen.clone());
+            Some(Box::pin(async move {
+                // A concurrent writer unlinks the stashed sidecar this retry owns
+                // and recreates the name from scratch, so the freed inode could be
+                // recycled: only the stash's live pin keeps the two distinguishable.
+                let original = FileIdentity::from_symlink_path(&wal).unwrap();
+                fs::remove_file(&wal).unwrap();
+                fs::write(&wal, &sentinel).unwrap();
+                let recreated = FileIdentity::from_symlink_path(&wal).unwrap();
+                *seen.lock().unwrap() = Some((original, recreated));
+            }) as StageWork)
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::RestoreCleanupFailed);
+        let (original, recreated) = observed.lock().unwrap().expect("the hook must have run");
+        assert_ne!(recreated, original, "the recreated sidecar must carry a fresh identity");
+        assert!(runtime.is_open(), "the restored database must stay open");
+        assert!(!runtime.is_intake_paused(), "intake must be resumed");
+        assert!(!marker_of(&db_path).exists());
+        assert!(path_is_absent(&append_suffix(&db_path, ".retry-prior")));
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Restored".to_string()]);
+        assert_eq!(
+            fs::read(&retry_wal).unwrap(),
+            sentinel,
+            "a file recreated at the active retry sidecar name must survive untouched"
+        );
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn restore_from_candidate_preserves_foreign_prior_and_reports_cleanup_failure_when_db_was_absent() {
         let dir = temp_dir("restore-absent-foreign-prior");
         let db_path = dir.join("live.sqlite");
@@ -4903,6 +5085,407 @@ mod tests {
         assert!(fs::symlink_metadata(&retry_wal).unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&target).unwrap(), b"retry-target-bytes".to_vec());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A package whose single seeded project carries `project_name`. The project
+    /// id stays the seeded one, so only the package file name tells candidates
+    /// of one test apart.
+    fn named_package(dir: &Path, filename: &str, project_name: &str) -> PathBuf {
+        let source = dir.join(format!("{filename}.source.sqlite"));
+        seeded_runtime_db(&source);
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute("UPDATE projects SET name = ?1", [project_name]).unwrap();
+        }
+        let snapshot = dir.join(format!("{filename}.snapshot.sqlite"));
+        snapshot_to(&source, &snapshot).unwrap();
+        let package = dir.join(filename);
+        package_pmapp(&snapshot, &package, "0198a000-0000-7000-8000-000000000002", CURRENT_SCHEMA_VERSION).unwrap();
+        package
+    }
+
+    /// Reads the project names straight out of a database file, without opening
+    /// it for writing.
+    fn project_names_at(path: &Path) -> Vec<String> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut stmt = conn.prepare("SELECT name FROM projects ORDER BY name").unwrap();
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        rows.map(|row| row.unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_consecutive_marked_retries_use_separate_recovery_files() {
+        let dir = temp_dir("restore-consecutive-retries");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        seeded_runtime_db(&db_path);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute("UPDATE projects SET name = 'Original'", []).unwrap();
+        }
+        fs::write(append_suffix(&db_path, "-wal"), b"original-wal").unwrap();
+        fs::write(append_suffix(&db_path, "-shm"), b"original-shm").unwrap();
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        let package_1 = named_package(&dir, "retry-candidate-1.pmapp", "Candidate 1");
+        let package_2 = named_package(&dir, "retry-candidate-2.pmapp", "Candidate 2");
+        let package_3 = named_package(&dir, "retry-candidate-3.pmapp", "Candidate 3");
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+
+        // Retry 1 displaces the original onto slot 1 and promotes its candidate,
+        // then fails to clear the marker, so the earlier files must survive.
+        let hooks = RestoreHooks { fail_marker_remove_sync: true, ..Default::default() };
+        assert_eq!(
+            restore_from_candidate_with_hooks(&runtime, &package_1, &db_path, &backup_dir, hooks)
+                .await
+                .unwrap_err(),
+            RepositoryError::restore_recovery_required()
+        );
+        assert!(!runtime.is_open());
+        assert!(marker_of(&db_path).exists(), "the marker must stay for the next retry");
+        let original_prior = append_suffix(&db_path, ".retry-prior");
+        let original_wal = append_suffix(&db_path, ".retry-wal");
+        let original_shm = append_suffix(&db_path, ".retry-shm");
+        verify_snapshot(&original_prior).unwrap();
+        assert_eq!(project_names_at(&original_prior), vec!["Original".to_string()]);
+        assert_eq!(fs::read(&original_wal).unwrap(), b"original-wal".to_vec());
+        assert_eq!(fs::read(&original_shm).unwrap(), b"original-shm".to_vec());
+
+        // Retry 2 takes the next free slot: retry 1's recovered database and its
+        // stashed sidecars stay exactly where they were.
+        let hooks = RestoreHooks { fail_marker_remove_sync: true, ..Default::default() };
+        assert_eq!(
+            restore_from_candidate_with_hooks(&runtime, &package_2, &db_path, &backup_dir, hooks)
+                .await
+                .unwrap_err(),
+            RepositoryError::restore_recovery_required()
+        );
+        assert!(marker_of(&db_path).exists());
+        verify_snapshot(&original_prior).unwrap();
+        assert_eq!(project_names_at(&original_prior), vec!["Original".to_string()]);
+        assert_eq!(fs::read(&original_wal).unwrap(), b"original-wal".to_vec());
+        assert_eq!(fs::read(&original_shm).unwrap(), b"original-shm".to_vec());
+        let slot_2_prior = append_suffix(&db_path, ".retry-2-prior");
+        verify_snapshot(&slot_2_prior).unwrap();
+        assert_eq!(project_names_at(&slot_2_prior), vec!["Candidate 1".to_string()]);
+
+        // Retry 3 commits and sweeps every recovery file of the earlier attempts.
+        restore_from_candidate(&runtime, &package_3, &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open(), "the restored database must be open");
+        assert!(!runtime.is_intake_paused(), "intake must be resumed");
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Candidate 3".to_string()]
+        );
+        // `.prior` and every retry slot file of the three attempts are gone.
+        // `.prior-wal`/`.prior-shm` may legitimately hold the restored
+        // database's own live sidecars, so only the stale `.prior` is checked.
+        for suffix in [
+            ".prior", ".retry-prior", ".retry-wal", ".retry-shm", ".retry-2-prior", ".retry-2-wal",
+            ".retry-2-shm", ".retry-3-prior", ".retry-3-wal", ".retry-3-shm",
+        ] {
+            assert!(
+                path_is_absent(&append_suffix(&db_path, suffix)),
+                "{suffix} must be cleaned up after a committed retry"
+            );
+        }
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_marked_retry_preserves_prior_when_earlier_retry_left_db_absent() {
+        let dir = temp_dir("restore-retry-absent-db");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        seeded_runtime_db(&db_path);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute("UPDATE projects SET name = 'Original'", []).unwrap();
+        }
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        let future_a = build_future_schema_package(&dir);
+        let future_b = dir.join("restore-future-b.pmapp");
+        fs::copy(&future_a, &future_b).unwrap();
+        let package = named_package(&dir, "retry-recovery.pmapp", "Recovered");
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+
+        // Retry 1 promotes a candidate SQLite refuses to open, so the promoted
+        // file is removed again and the original stays at the slot 1 prior name.
+        assert_eq!(
+            restore_from_candidate(&runtime, &future_a, &db_path, &backup_dir).await.unwrap_err(),
+            RepositoryError::restore_recovery_required()
+        );
+        assert!(path_is_absent(&db_path), "the unusable candidate must be removed again");
+        assert!(!runtime.is_open());
+        assert!(runtime.is_intake_paused());
+        let original_prior = append_suffix(&db_path, ".retry-prior");
+        verify_snapshot(&original_prior).unwrap();
+        assert_eq!(project_names_at(&original_prior), vec!["Original".to_string()]);
+
+        // Retry 2 selects the next slot and must not touch the original either.
+        assert_eq!(
+            restore_from_candidate(&runtime, &future_b, &db_path, &backup_dir).await.unwrap_err(),
+            RepositoryError::restore_recovery_required()
+        );
+        assert!(path_is_absent(&db_path));
+        assert!(marker_of(&db_path).exists(), "the marker must stay until a restore commits");
+        assert!(!path_is_absent(&original_prior), "the original must still be recoverable");
+        verify_snapshot(&original_prior).unwrap();
+        assert_eq!(project_names_at(&original_prior), vec!["Original".to_string()]);
+
+        // A valid third retry commits and removes every recovery file.
+        restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open(), "the restored database must be open");
+        assert!(!runtime.is_intake_paused());
+        assert!(!marker_of(&db_path).exists());
+        assert_eq!(
+            project_names(&runtime.query_projects().await.unwrap()),
+            vec!["Recovered".to_string()]
+        );
+        for suffix in [
+            ".prior", ".retry-prior", ".retry-wal", ".retry-shm", ".retry-2-prior", ".retry-2-wal",
+            ".retry-2-shm", ".retry-3-prior", ".retry-3-wal", ".retry-3-shm",
+        ] {
+            assert!(path_is_absent(&append_suffix(&db_path, suffix)), "{suffix} must be cleaned up");
+        }
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_cleanup_bounds_retry_slots_at_max_and_preserves_above_max() {
+        let dir = temp_dir("restore-retry-bound");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let max_prior = append_suffix(&db_path, &format!(".retry-{MAX_RETRY_SLOTS}-prior"));
+        let max_wal = append_suffix(&db_path, &format!(".retry-{MAX_RETRY_SLOTS}-wal"));
+        let above_prior = append_suffix(&db_path, &format!(".retry-{}-prior", MAX_RETRY_SLOTS + 1));
+        let above_wal = append_suffix(&db_path, &format!(".retry-{}-wal", MAX_RETRY_SLOTS + 1));
+        for path in [&max_prior, &max_wal, &above_prior, &above_wal] {
+            fs::write(path, b"gapped-retry-artifact").unwrap();
+        }
+        let package = named_package(&dir, "retry-bound.pmapp", "Bounded");
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        restore_from_candidate(&runtime, &package, &db_path, &backup_dir)
+            .await
+            .unwrap();
+        assert!(runtime.is_open(), "the restored database must be open");
+        assert!(
+            path_is_absent(&max_prior) && path_is_absent(&max_wal),
+            "regular leftovers at MAX_RETRY_SLOTS must be cleaned up"
+        );
+        assert_eq!(
+            fs::read(&above_prior).unwrap(),
+            b"gapped-retry-artifact".to_vec(),
+            "files above MAX_RETRY_SLOTS are outside the namespace and must survive"
+        );
+        assert_eq!(fs::read(&above_wal).unwrap(), b"gapped-retry-artifact".to_vec());
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_reports_cleanup_failure_on_sidecar_removal_failure_and_foreign_occupants() {
+        // (a) An owned active retry sidecar that cannot be removed is reported
+        // and preserved, while the commit itself still completes.
+        let dir = temp_dir("restore-active-sidecar-cleanup");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        seeded_runtime_db(&db_path);
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        fs::write(append_suffix(&db_path, "-wal"), b"live-wal-bytes").unwrap();
+        let package = named_package(&dir, "active-sidecar.pmapp", "Active sidecar");
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+        let hooks = RestoreHooks { fail_active_sidecar_remove: true, ..Default::default() };
+        assert_eq!(
+            restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+                .await
+                .unwrap_err(),
+            RepositoryError::RestoreCleanupFailed
+        );
+        assert!(runtime.is_open(), "the restored database must stay open");
+        assert!(!runtime.is_intake_paused(), "intake must be resumed");
+        assert!(!marker_of(&db_path).exists(), "the marker must be cleared");
+        assert!(path_is_absent(&append_suffix(&db_path, ".retry-prior")));
+        assert_eq!(
+            fs::read(append_suffix(&db_path, ".retry-wal")).unwrap(),
+            b"live-wal-bytes".to_vec(),
+            "the stashed sidecar must survive when its removal fails"
+        );
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        // (b) An inactive regular retry sidecar that cannot be removed is
+        // reported and preserved; the retry itself takes the next free slot.
+        let dir = temp_dir("restore-inactive-sidecar-cleanup");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        seeded_runtime_db(&db_path);
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        let leftover = append_suffix(&db_path, ".retry-wal");
+        fs::write(&leftover, b"unremovable-leftover").unwrap();
+        let package = named_package(&dir, "inactive-sidecar.pmapp", "Inactive sidecar");
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+        let hooks = RestoreHooks { fail_inactive_sidecar_remove: true, ..Default::default() };
+        assert_eq!(
+            restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+                .await
+                .unwrap_err(),
+            RepositoryError::RestoreCleanupFailed
+        );
+        assert!(runtime.is_open(), "the restored database must stay open");
+        assert!(!runtime.is_intake_paused(), "intake must be resumed");
+        assert!(!marker_of(&db_path).exists(), "the marker must be cleared");
+        assert!(path_is_absent(&append_suffix(&db_path, ".retry-2-prior")));
+        assert!(path_is_absent(&append_suffix(&db_path, ".retry-prior")));
+        assert!(
+            is_regular_file(&leftover),
+            "the unremovable inactive sidecar must survive and must never be followed or deleted"
+        );
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        // (c) Foreign files installed at an active retry sidecar name, and at a
+        // sidecar name this retry never stashed, are preserved and reported.
+        let dir = temp_dir("restore-foreign-sidecar-occupants");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        seeded_runtime_db(&db_path);
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        fs::write(append_suffix(&db_path, "-wal"), b"live-wal-bytes").unwrap();
+        let package = named_package(&dir, "foreign-sidecar.pmapp", "Foreign sidecar");
+        let retry_wal = append_suffix(&db_path, ".retry-wal");
+        let retry_shm = append_suffix(&db_path, ".retry-shm");
+        let foreign = dir.join("foreign-retry-wal");
+        let foreign_bytes = b"foreign-retry-wal-bytes".to_vec();
+        let shm_bytes = b"foreign-retry-shm-bytes".to_vec();
+        fs::write(&foreign, &foreign_bytes).unwrap();
+
+        let mut hooks = RestoreHooks::default();
+        let (hook_wal, hook_shm, hook_foreign, hook_shm_bytes) =
+            (retry_wal.clone(), retry_shm.clone(), foreign.clone(), shm_bytes.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::BeforeReopen {
+                return None;
+            }
+            let (wal, shm, foreign, shm_bytes) =
+                (hook_wal.clone(), hook_shm.clone(), hook_foreign.clone(), hook_shm_bytes.clone());
+            Some(Box::pin(async move {
+                // A concurrent writer swaps a distinct file onto the stashed
+                // sidecar name and creates one at the name this retry left alone.
+                fs::remove_file(&wal).unwrap();
+                fs::rename(&foreign, &wal).unwrap();
+                fs::write(&shm, &shm_bytes).unwrap();
+            }) as StageWork)
+        }));
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+        assert_eq!(
+            restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+                .await
+                .unwrap_err(),
+            RepositoryError::RestoreCleanupFailed
+        );
+        assert!(runtime.is_open(), "the restored database must stay open");
+        assert!(!runtime.is_intake_paused(), "intake must be resumed");
+        assert!(!marker_of(&db_path).exists(), "the marker must be cleared");
+        assert_eq!(
+            fs::read(&retry_wal).unwrap(),
+            foreign_bytes,
+            "a file swapped onto the active sidecar name must survive untouched"
+        );
+        assert_eq!(
+            fs::read(&retry_shm).unwrap(),
+            shm_bytes,
+            "a foreign file at a sidecar name this retry never stashed must survive untouched"
+        );
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On an ordinary restore an earlier pre-swap validation failure must not
+    /// delete a pre-existing regular `<db>.prior` recovery file: the prior-path
+    /// check has to short-circuit behind the other swap-participant checks.
+    #[tokio::test]
+    async fn restore_from_candidate_ordinary_restore_preserves_prior_on_pre_swap_validation_failure() {
+        const PRIOR_BYTES: &[u8] = b"existing-prior-bytes";
+
+        // (a) Marker creation failure: a directory at the marker name makes
+        // `ctx.ensure_marker()` fail, so the restore is rejected before the swap.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-marker-dir").await;
+        let package = build_valid_package(&dir);
+        let prior = append_suffix(&db_path, ".prior");
+        fs::write(&prior, PRIOR_BYTES).unwrap();
+        let marker = marker_of(&db_path);
+        let marker_for_hook = marker.clone();
+        let hooks = hooks_at(RestoreStage::AfterClose, move || {
+            fs::create_dir_all(&marker_for_hook).unwrap()
+        });
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert!(marker.is_dir(), "the marker directory must survive");
+        assert_eq!(
+            fs::read(&prior).unwrap(),
+            PRIOR_BYTES.to_vec(),
+            "a rejected ordinary restore must not delete the existing .prior file"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        // (b) Staging identity mismatch: the staged candidate is replaced by a
+        // distinct file after close, so `staging_id.matches_symlink_path` fails.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-staging-swap").await;
+        let package = build_valid_package(&dir);
+        let prior = append_suffix(&db_path, ".prior");
+        fs::write(&prior, PRIOR_BYTES).unwrap();
+        let staging = backup_dir.join("restore-staging.sqlite");
+        let (staging_for_hook, dir_for_hook) = (staging.clone(), dir.clone());
+        let hooks = hooks_at(RestoreStage::AfterClose, move || {
+            // Create the replacement beside the staged candidate first, so its
+            // identity cannot reuse the removed file's identity.
+            let foreign = dir_for_hook.join("foreign-staging.sqlite");
+            fs::write(&foreign, b"foreign-staging-bytes").unwrap();
+            if fs::symlink_metadata(&staging_for_hook).is_ok() {
+                fs::remove_file(&staging_for_hook).unwrap();
+            }
+            fs::rename(&foreign, &staging_for_hook).unwrap();
+        });
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert_live_untouched(&runtime).await;
+        assert_eq!(
+            fs::read(&prior).unwrap(),
+            PRIOR_BYTES.to_vec(),
+            "a rejected ordinary restore must not delete the existing .prior file"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

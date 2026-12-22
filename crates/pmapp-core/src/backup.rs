@@ -31,6 +31,132 @@ pub const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// Recovery retry: the live sidecar suffix and the stash name it is moved to.
 pub const STASHED_SIDECARS: [(&str, &str); 2] = [("-wal", ".retry-wal"), ("-shm", ".retry-shm")];
 
+/// Highest recovery retry slot a marked retry may allocate, and the bound
+/// post-commit cleanup applies when it sweeps inactive retry artifacts.
+pub const MAX_RETRY_SLOTS: u32 = 1024;
+
+/// Which of the three recovery files of a retry slot a suffix names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryArtifactKind {
+    Prior,
+    Wal,
+    Shm,
+}
+
+/// The three recovery file suffixes of one restore retry. Attempt 1 keeps the
+/// historical `.retry-prior` / `.retry-wal` / `.retry-shm` names; later
+/// attempts use `.retry-<n>-prior` / `.retry-<n>-wal` / `.retry-<n>-shm` so an
+/// earlier retry's displaced database and sidecars stay recoverable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetrySlotSuffixes {
+    pub attempt: u32,
+    pub prior: String,
+    pub wal: String,
+    pub shm: String,
+}
+
+impl RetrySlotSuffixes {
+    /// Suffixes for `attempt`, numbered from 1.
+    pub fn for_attempt(attempt: u32) -> Self {
+        assert!(attempt >= 1, "retry slots are numbered from 1");
+        if attempt == 1 {
+            Self {
+                attempt,
+                prior: ".retry-prior".to_string(),
+                wal: ".retry-wal".to_string(),
+                shm: ".retry-shm".to_string(),
+            }
+        } else {
+            Self {
+                attempt,
+                prior: format!(".retry-{attempt}-prior"),
+                wal: format!(".retry-{attempt}-wal"),
+                shm: format!(".retry-{attempt}-shm"),
+            }
+        }
+    }
+
+    /// The stash suffixes of the two SQLite sidecars, in [`STASHED_SIDECARS`] order.
+    pub fn sidecar_suffixes(&self) -> [&str; 2] {
+        [self.wal.as_str(), self.shm.as_str()]
+    }
+}
+
+/// Parses the suffix a recovery retry file name carries after the database file
+/// name. Attempt 1 is `.retry-{prior,wal,shm}`; attempts `2..=MAX_RETRY_SLOTS`
+/// are `.retry-<n>-{prior,wal,shm}` with `<n>` canonical base-10 digits (no
+/// leading zero, no sign). Everything else, including attempts above
+/// [`MAX_RETRY_SLOTS`], is refused.
+pub fn parse_retry_artifact_suffix(suffix: &str) -> Option<(u32, RetryArtifactKind)> {
+    fn kind_of(name: &str) -> Option<RetryArtifactKind> {
+        match name {
+            "prior" => Some(RetryArtifactKind::Prior),
+            "wal" => Some(RetryArtifactKind::Wal),
+            "shm" => Some(RetryArtifactKind::Shm),
+            _ => None,
+        }
+    }
+    let rest = suffix.strip_prefix(".retry-")?;
+    if let Some(kind) = kind_of(rest) {
+        return Some((1, kind));
+    }
+    let (digits, name) = rest.rsplit_once('-')?;
+    let kind = kind_of(name)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.starts_with('0') {
+        return None;
+    }
+    let attempt: u32 = digits.parse().ok()?;
+    (2..=MAX_RETRY_SLOTS).contains(&attempt).then_some((attempt, kind))
+}
+
+/// Finds the lowest retry slot in `1..=max_attempts` whose three recovery paths
+/// are all absent. Every path of every visited slot is inspected without
+/// following symlinks: a non-regular entry (symlink, directory, device) or a
+/// metadata error refuses the retry instead of being skipped over.
+fn select_free_retry_slot_up_to(db_path: &Path, max_attempts: u32) -> Result<RetrySlotSuffixes, RepositoryError> {
+    for attempt in 1..=max_attempts {
+        let slot = RetrySlotSuffixes::for_attempt(attempt);
+        let mut occupied = false;
+        for suffix in [slot.prior.as_str(), slot.wal.as_str(), slot.shm.as_str()] {
+            if inspect_optional_regular_file(&append_suffix(db_path, suffix))?.is_some() {
+                occupied = true;
+            }
+        }
+        if !occupied {
+            return Ok(slot);
+        }
+    }
+    Err(RepositoryError::Internal)
+}
+
+/// First unoccupied recovery retry slot within [`MAX_RETRY_SLOTS`].
+pub fn select_free_retry_slot(db_path: &Path) -> Result<RetrySlotSuffixes, RepositoryError> {
+    select_free_retry_slot_up_to(db_path, MAX_RETRY_SLOTS)
+}
+
+/// Lists the recovery retry artifact suffixes present next to `db_path`,
+/// bounded to attempts `1..=MAX_RETRY_SLOTS`, sorted by suffix.
+pub fn list_retry_artifact_suffixes(db_path: &Path) -> Result<Vec<(String, RetryArtifactKind)>, RepositoryError> {
+    let parent = db_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let db_name = db_path.file_name().ok_or(RepositoryError::Internal)?.as_encoded_bytes().to_vec();
+    let mut found = Vec::new();
+    for entry in fs::read_dir(parent).map_err(|_| RepositoryError::Internal)? {
+        let entry = entry.map_err(|_| RepositoryError::Internal)?;
+        let name = entry.file_name();
+        let Some(suffix) = name.as_encoded_bytes().strip_prefix(&db_name[..]) else {
+            continue;
+        };
+        let Ok(suffix) = std::str::from_utf8(suffix) else {
+            continue;
+        };
+        if let Some((_, kind)) = parse_retry_artifact_suffix(suffix) {
+            found.push((suffix.to_string(), kind));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
+
 /// `pmapp.sqlite` + `-wal` -> `pmapp.sqlite-wal` (whole file name).
 pub fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -1813,9 +1939,65 @@ pub fn stash_recovery_sidecars_with<F: FnOnce()>(
     db_path: &Path,
     between_passes: F,
 ) -> Result<[Option<FileIdentity>; 2], RepositoryError> {
-    let paths: [(PathBuf, PathBuf); 2] = STASHED_SIDECARS.map(|(live, stashed)| {
-        (append_suffix(db_path, live), append_suffix(db_path, stashed))
-    });
+    stash_recovery_sidecars_core(
+        db_path,
+        [STASHED_SIDECARS[0].1, STASHED_SIDECARS[1].1],
+        true,
+        between_passes,
+    )
+    .map(|pins| pins.map(|pin| pin.map(|p| *p.id())))
+}
+
+/// Moves the live `-wal`/`-shm` aside to `stashed_suffixes` on a recovery retry
+/// slot, refusing to overwrite or delete anything already at those names.
+pub fn stash_recovery_sidecars_into(
+    db_path: &Path,
+    stashed_suffixes: [&str; 2],
+) -> Result<[Option<FileIdentity>; 2], RepositoryError> {
+    stash_recovery_sidecars_into_with(db_path, stashed_suffixes, || {})
+}
+
+/// [`stash_recovery_sidecars_into`] with a callback between the passes.
+pub fn stash_recovery_sidecars_into_with<F: FnOnce()>(
+    db_path: &Path,
+    stashed_suffixes: [&str; 2],
+    between_passes: F,
+) -> Result<[Option<FileIdentity>; 2], RepositoryError> {
+    stash_recovery_sidecars_core(db_path, stashed_suffixes, false, between_passes)
+        .map(|pins| pins.map(|pin| pin.map(|p| *p.id())))
+}
+
+/// [`stash_recovery_sidecars_into`], but returning the pinned handles of the
+/// stashed sidecars instead of bare identities. Keeping these pins alive keeps
+/// each stashed sidecar's inode allocated on Unix, so an unlink-and-recreate
+/// replacement cannot recycle `(dev, ino)` before rollback or cleanup runs.
+pub fn stash_recovery_sidecars_into_pinned(
+    db_path: &Path,
+    stashed_suffixes: [&str; 2],
+) -> Result<[Option<PinnedRegularFile>; 2], RepositoryError> {
+    stash_recovery_sidecars_core(db_path, stashed_suffixes, false, || {})
+}
+
+/// Shared implementation of the sidecar stash. With `allow_overwrite_existing`
+/// an observed regular stash destination is removed while still owned; without
+/// it every destination must be absent (a regular file, symlink, directory, or
+/// metadata error refuses the stash) and nothing at a destination is deleted.
+fn stash_recovery_sidecars_core<F: FnOnce()>(
+    db_path: &Path,
+    stashed_suffixes: [&str; 2],
+    allow_overwrite_existing: bool,
+    between_passes: F,
+) -> Result<[Option<PinnedRegularFile>; 2], RepositoryError> {
+    let paths: [(PathBuf, PathBuf); 2] = [
+        (
+            append_suffix(db_path, STASHED_SIDECARS[0].0),
+            append_suffix(db_path, stashed_suffixes[0]),
+        ),
+        (
+            append_suffix(db_path, STASHED_SIDECARS[1].0),
+            append_suffix(db_path, stashed_suffixes[1]),
+        ),
+    ];
     // Pass 1: no-follow validation of every entry before a single move.
     inspect_optional_regular_file(&append_suffix(db_path, "-journal"))?;
     // Pinned until Pass 2 and any rollback finish (no identity recycling).
@@ -1823,15 +2005,21 @@ pub fn stash_recovery_sidecars_with<F: FnOnce()>(
     let mut existing_dests: [Option<PinnedRegularFile>; 2] = [None, None];
     for (i, (src, dst)) in paths.iter().enumerate() {
         sources[i] = PinnedRegularFile::inspect_optional(src)?;
-        if sources[i].is_some() {
-            existing_dests[i] = PinnedRegularFile::inspect_optional(dst)?;
+        if allow_overwrite_existing {
+            if sources[i].is_some() {
+                existing_dests[i] = PinnedRegularFile::inspect_optional(dst)?;
+            }
+        } else if inspect_optional_regular_file(dst)?.is_some() {
+            // A retry slot destination is never overwritten or deleted.
+            return Err(RepositoryError::Internal);
         }
     }
 
     between_passes();
 
-    // Pass 2: a destination absent in Pass 1 is never deleted here.
-    let mut moved: [Option<FileIdentity>; 2] = [None, None];
+    // Pass 2: a destination absent in Pass 1 is never deleted here. Each moved
+    // sidecar keeps its Pass-1 pin, so its identity cannot be recycled.
+    let mut moved: [Option<PinnedRegularFile>; 2] = [None, None];
     let mut failed = false;
     for i in 0..paths.len() {
         let Some(src_pin) = &sources[i] else { continue };
@@ -1849,7 +2037,7 @@ pub fn stash_recovery_sidecars_with<F: FnOnce()>(
         }
         match rename_no_clobber(src, dst, Some(&src_id)) {
             Ok(id) if id == src_id && path_is_absent(src) && id.matches_symlink_path(dst) => {
-                moved[i] = Some(id);
+                moved[i] = sources[i].take();
             }
             _ => {
                 failed = true;
@@ -1861,20 +2049,29 @@ pub fn stash_recovery_sidecars_with<F: FnOnce()>(
         failed = true;
     }
     if failed {
-        restore_stashed_sidecars(db_path, moved);
-    }
-    drop((sources, existing_dests));
-    if failed {
+        let moved_ids = [moved[0].as_ref().map(|pin| *pin.id()), moved[1].as_ref().map(|pin| *pin.id())];
+        restore_stashed_sidecars_from(db_path, stashed_suffixes, moved_ids);
+        drop((moved, sources, existing_dests));
         return Err(RepositoryError::Internal);
     }
+    drop((sources, existing_dests));
     Ok(moved)
 }
 
 /// Moves each stashed sidecar in `moved` back while it is still that file and
 /// the live name is free.
 pub fn restore_stashed_sidecars(db_path: &Path, moved: [Option<FileIdentity>; 2]) {
+    restore_stashed_sidecars_from(db_path, [STASHED_SIDECARS[0].1, STASHED_SIDECARS[1].1], moved)
+}
+
+/// [`restore_stashed_sidecars`] for sidecars stashed at `stashed_suffixes`.
+pub fn restore_stashed_sidecars_from(
+    db_path: &Path,
+    stashed_suffixes: [&str; 2],
+    moved: [Option<FileIdentity>; 2],
+) {
     let mut restored = false;
-    for (i, (live, stashed)) in STASHED_SIDECARS.iter().enumerate() {
+    for (i, ((live, _), stashed)) in STASHED_SIDECARS.iter().zip(stashed_suffixes).enumerate() {
         let Some(stashed_id) = moved[i] else { continue };
         let (live, stashed) = (append_suffix(db_path, live), append_suffix(db_path, stashed));
         if stashed_id.matches_symlink_path(&stashed) && path_is_absent(&live) {
@@ -4419,6 +4616,293 @@ mod tests {
         assert_eq!(remove_recovery_marker(&marker, Some(&id), true).unwrap_err(), RepositoryError::Internal);
         assert!(is_regular_file(&marker), "the marker must be put back");
         assert_eq!(fs::read(&marker).unwrap(), b"restore-pending".to_vec());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_slot_suffix_parsing_and_selection_advances_across_regular_files_and_refuses_non_regular() {
+        // Attempt 1 keeps the historical names; later attempts are numbered.
+        let slot_1 = RetrySlotSuffixes::for_attempt(1);
+        assert_eq!(
+            (slot_1.prior.as_str(), slot_1.wal.as_str(), slot_1.shm.as_str()),
+            (".retry-prior", ".retry-wal", ".retry-shm")
+        );
+        assert_eq!(slot_1.sidecar_suffixes(), [".retry-wal", ".retry-shm"]);
+        let slot_2 = RetrySlotSuffixes::for_attempt(2);
+        assert_eq!(
+            (slot_2.prior.as_str(), slot_2.wal.as_str(), slot_2.shm.as_str()),
+            (".retry-2-prior", ".retry-2-wal", ".retry-2-shm")
+        );
+        assert_eq!(slot_2.sidecar_suffixes(), [".retry-2-wal", ".retry-2-shm"]);
+        let slot_3 = RetrySlotSuffixes::for_attempt(3);
+        assert_eq!(
+            (slot_3.prior.as_str(), slot_3.wal.as_str(), slot_3.shm.as_str()),
+            (".retry-3-prior", ".retry-3-wal", ".retry-3-shm")
+        );
+        assert_eq!(slot_3.attempt, 3);
+
+        // Suffix parsing accepts exactly attempts 1..=MAX_RETRY_SLOTS.
+        for kind in [RetryArtifactKind::Prior, RetryArtifactKind::Wal, RetryArtifactKind::Shm] {
+            let name = match kind {
+                RetryArtifactKind::Prior => "prior",
+                RetryArtifactKind::Wal => "wal",
+                RetryArtifactKind::Shm => "shm",
+            };
+            assert_eq!(parse_retry_artifact_suffix(&format!(".retry-{name}")), Some((1, kind)));
+            assert_eq!(parse_retry_artifact_suffix(&format!(".retry-2-{name}")), Some((2, kind)));
+            assert_eq!(
+                parse_retry_artifact_suffix(&format!(".retry-{MAX_RETRY_SLOTS}-{name}")),
+                Some((MAX_RETRY_SLOTS, kind))
+            );
+            for rejected in [
+                format!(".retry-0-{name}"),
+                format!(".retry-1-{name}"),
+                format!(".retry-02-{name}"),
+                format!(".retry-+2-{name}"),
+                format!(".retry-{}-{name}", MAX_RETRY_SLOTS + 1),
+            ] {
+                assert_eq!(parse_retry_artifact_suffix(&rejected), None, "{rejected} must be refused");
+            }
+        }
+        for suffix in ["", ".retry", ".retry-", ".retry-prior-wal", "-wal", ".prior", ".retry-2-"] {
+            assert_eq!(parse_retry_artifact_suffix(suffix), None, "{suffix} must be refused");
+        }
+
+        let dir = temp_dir("retry-slot-select");
+        let db = dir.join("pmapp.sqlite");
+        fs::write(&db, b"db").unwrap();
+        let slot_path = |attempt: u32, kind: RetryArtifactKind| {
+            let slot = RetrySlotSuffixes::for_attempt(attempt);
+            let suffix = match kind {
+                RetryArtifactKind::Prior => slot.prior,
+                RetryArtifactKind::Wal => slot.wal,
+                RetryArtifactKind::Shm => slot.shm,
+            };
+            append_suffix(&db, &suffix)
+        };
+
+        // An empty namespace yields slot 1, and any occupied name advances to 2.
+        assert_eq!(select_free_retry_slot(&db).unwrap(), RetrySlotSuffixes::for_attempt(1));
+        for kind in [RetryArtifactKind::Prior, RetryArtifactKind::Wal, RetryArtifactKind::Shm] {
+            let occupied = slot_path(1, kind);
+            fs::write(&occupied, b"occupied").unwrap();
+            assert_eq!(
+                select_free_retry_slot(&db).unwrap(),
+                RetrySlotSuffixes::for_attempt(2),
+                "a regular {:?} in slot 1 must advance the selection",
+                kind
+            );
+            assert_eq!(fs::read(&occupied).unwrap(), b"occupied".to_vec(), "the occupant must survive");
+            fs::remove_file(&occupied).unwrap();
+        }
+
+        // Slot 2 occupied while slot 1 is free still selects slot 1.
+        let slot_2_prior = slot_path(2, RetryArtifactKind::Prior);
+        fs::write(&slot_2_prior, b"slot-2").unwrap();
+        assert_eq!(select_free_retry_slot(&db).unwrap(), RetrySlotSuffixes::for_attempt(1));
+        fs::remove_file(&slot_2_prior).unwrap();
+
+        // A directory - or on Unix a symlink - anywhere in a visited slot refuses
+        // the retry instead of being skipped, even with regular siblings. Slot 2
+        // is only inspected once slot 1 is occupied by regular files.
+        let occupy_slot_1 = || {
+            for kind in [RetryArtifactKind::Prior, RetryArtifactKind::Wal, RetryArtifactKind::Shm] {
+                fs::write(slot_path(1, kind), b"slot-1").unwrap();
+            }
+        };
+        let release_slot_1 = || {
+            for kind in [RetryArtifactKind::Prior, RetryArtifactKind::Wal, RetryArtifactKind::Shm] {
+                fs::remove_file(slot_path(1, kind)).unwrap();
+            }
+        };
+        for attempt in [1u32, 2u32] {
+            for kind in [RetryArtifactKind::Prior, RetryArtifactKind::Wal, RetryArtifactKind::Shm] {
+                if attempt > 1 {
+                    occupy_slot_1();
+                }
+                let blocked = slot_path(attempt, kind);
+                fs::create_dir_all(&blocked).unwrap();
+                let sibling = slot_path(attempt, RetryArtifactKind::Prior);
+                let sibling_regular = kind != RetryArtifactKind::Prior;
+                if sibling_regular {
+                    fs::write(&sibling, b"sibling").unwrap();
+                }
+                assert_eq!(
+                    select_free_retry_slot(&db).unwrap_err(),
+                    RepositoryError::Internal,
+                    "a directory at slot {attempt} {kind:?} must refuse the selection"
+                );
+                assert!(blocked.is_dir(), "the directory must survive");
+                if sibling_regular {
+                    assert_eq!(fs::read(&sibling).unwrap(), b"sibling".to_vec());
+                    fs::remove_file(&sibling).unwrap();
+                }
+                fs::remove_dir_all(&blocked).unwrap();
+                if attempt > 1 {
+                    assert!(select_free_retry_slot(&db).is_ok(), "slot 1 alone stays usable");
+                    release_slot_1();
+                }
+            }
+        }
+        #[cfg(unix)]
+        for attempt in [1u32, 2u32] {
+            if attempt > 1 {
+                occupy_slot_1();
+            }
+            let target = dir.join(format!("retry-target-{attempt}"));
+            fs::write(&target, b"target").unwrap();
+            let blocked = slot_path(attempt, RetryArtifactKind::Wal);
+            symlink_to(&target, &blocked);
+            assert_eq!(
+                select_free_retry_slot(&db).unwrap_err(),
+                RepositoryError::Internal,
+                "a symlink at slot {attempt} must refuse the selection"
+            );
+            assert!(is_symlink(&blocked), "the symlink must survive");
+            assert_eq!(fs::read(&target).unwrap(), b"target".to_vec());
+            fs::remove_file(&blocked).unwrap();
+            fs::remove_file(&target).unwrap();
+            if attempt > 1 {
+                release_slot_1();
+            }
+        }
+
+        // Every slot occupied by regular files exhausts the bounded namespace.
+        let full = temp_dir("retry-slot-full");
+        let full_db = full.join("pmapp.sqlite");
+        fs::write(&full_db, b"db").unwrap();
+        for attempt in 1..=3u32 {
+            let slot = RetrySlotSuffixes::for_attempt(attempt);
+            fs::write(append_suffix(&full_db, &slot.prior), b"prior").unwrap();
+        }
+        assert_eq!(
+            select_free_retry_slot_up_to(&full_db, 3).unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(
+            select_free_retry_slot_up_to(&full_db, 4).unwrap(),
+            RetrySlotSuffixes::for_attempt(4)
+        );
+        assert!(select_free_retry_slot(&full_db).is_ok(), "the bounded search still finds slot 4");
+        let _ = fs::remove_dir_all(&full);
+
+        // Listing is bounded to `MAX_RETRY_SLOTS` and sorted by suffix.
+        let listing = temp_dir("retry-slot-list");
+        let listed_db = listing.join("pmapp.sqlite");
+        fs::write(&listed_db, b"db").unwrap();
+        fs::write(append_suffix(&listed_db, ".retry-prior"), b"a").unwrap();
+        fs::write(append_suffix(&listed_db, &format!(".retry-{MAX_RETRY_SLOTS}-wal")), b"b").unwrap();
+        fs::write(append_suffix(&listed_db, &format!(".retry-{}-prior", MAX_RETRY_SLOTS + 1)), b"c").unwrap();
+        fs::write(append_suffix(&listed_db, ".retry-0-prior"), b"d").unwrap();
+        fs::write(append_suffix(&listed_db, ".retry-2-something"), b"e").unwrap();
+        fs::write(listing.join("unrelated.txt"), b"f").unwrap();
+        fs::write(append_suffix(&listed_db, "-wal"), b"g").unwrap();
+        assert_eq!(
+            list_retry_artifact_suffixes(&listed_db).unwrap(),
+            vec![
+                (format!(".retry-{MAX_RETRY_SLOTS}-wal"), RetryArtifactKind::Wal),
+                (".retry-prior".to_string(), RetryArtifactKind::Prior),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&listing);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn stash_recovery_sidecars_into_never_overwrites_existing_and_restores_on_mid_pass_arrival() {
+        let dir = temp_dir("stash-into");
+        // (a) A free slot's suffixes receive `-wal`/`-shm` and restore them.
+        let db = dir.join("a.sqlite");
+        fs::write(&db, b"db").unwrap();
+        fs::write(append_suffix(&db, "-wal"), b"wal-bytes").unwrap();
+        fs::write(append_suffix(&db, "-shm"), b"shm-bytes").unwrap();
+        let stashed_suffixes = [".retry-2-wal", ".retry-2-shm"];
+        let moved = stash_recovery_sidecars_into(&db, stashed_suffixes).unwrap();
+        assert!(moved[0].is_some() && moved[1].is_some());
+        assert!(path_is_absent(&append_suffix(&db, "-wal")));
+        assert!(path_is_absent(&append_suffix(&db, "-shm")));
+        assert_eq!(fs::read(append_suffix(&db, ".retry-2-wal")).unwrap(), b"wal-bytes".to_vec());
+        assert_eq!(fs::read(append_suffix(&db, ".retry-2-shm")).unwrap(), b"shm-bytes".to_vec());
+        restore_stashed_sidecars_from(&db, stashed_suffixes, moved);
+        assert_eq!(fs::read(append_suffix(&db, "-wal")).unwrap(), b"wal-bytes".to_vec());
+        assert_eq!(fs::read(append_suffix(&db, "-shm")).unwrap(), b"shm-bytes".to_vec());
+        assert!(path_is_absent(&append_suffix(&db, ".retry-2-wal")));
+        assert!(path_is_absent(&append_suffix(&db, ".retry-2-shm")));
+
+        // (b) A regular file already at either destination refuses the stash and
+        // is never deleted, leaving the live sidecars in place.
+        for blocked_suffix in stashed_suffixes {
+            let blocked = append_suffix(&db, blocked_suffix);
+            fs::write(&blocked, b"existing-retry-file").unwrap();
+            assert_eq!(
+                stash_recovery_sidecars_into(&db, stashed_suffixes).unwrap_err(),
+                RepositoryError::Internal,
+                "an existing {blocked_suffix} must refuse the stash"
+            );
+            assert_eq!(fs::read(&blocked).unwrap(), b"existing-retry-file".to_vec());
+            assert_eq!(fs::read(append_suffix(&db, "-wal")).unwrap(), b"wal-bytes".to_vec());
+            assert_eq!(fs::read(append_suffix(&db, "-shm")).unwrap(), b"shm-bytes".to_vec());
+            fs::remove_file(&blocked).unwrap();
+        }
+
+        // (c) A destination that appears between Pass 1 and Pass 2 is preserved:
+        // the `-wal` that already moved is restored and the arriving `.retry-2-shm`
+        // is left untouched.
+        let arriving = append_suffix(&db, ".retry-2-shm");
+        let arriving_for_hook = arriving.clone();
+        assert_eq!(
+            stash_recovery_sidecars_into_with(&db, stashed_suffixes, || {
+                fs::write(&arriving_for_hook, b"arriving-retry-shm").unwrap();
+            })
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(fs::read(&arriving).unwrap(), b"arriving-retry-shm".to_vec());
+        assert_eq!(fs::read(append_suffix(&db, "-wal")).unwrap(), b"wal-bytes".to_vec());
+        assert_eq!(fs::read(append_suffix(&db, "-shm")).unwrap(), b"shm-bytes".to_vec());
+        assert!(path_is_absent(&append_suffix(&db, ".retry-2-wal")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn stash_recovery_sidecars_into_pinned_prevents_inode_reuse_until_pin_dropped() {
+        let dir = temp_dir("stash-into-pinned");
+        let db = dir.join("a.sqlite");
+        fs::write(&db, b"db").unwrap();
+        fs::write(append_suffix(&db, "-wal"), b"wal-bytes").unwrap();
+        fs::write(append_suffix(&db, "-shm"), b"shm-bytes").unwrap();
+
+        let pins = stash_recovery_sidecars_into_pinned(&db, [".retry-wal", ".retry-shm"]).unwrap();
+        assert!(pins[0].is_some() && pins[1].is_some(), "both sidecars are stashed and pinned");
+        let retry_wal = append_suffix(&db, ".retry-wal");
+        let retry_shm = append_suffix(&db, ".retry-shm");
+
+        // A concurrent writer unlinks the active stashed sidecar and creates a
+        // replacement from scratch. The held pin keeps the original inode
+        // allocated, so the replacement cannot recycle `(dev, ino)`.
+        fs::remove_file(&retry_wal).unwrap();
+        fs::write(&retry_wal, b"recreated-wal-bytes").unwrap();
+        let recreated = FileIdentity::from_symlink_path(&retry_wal).unwrap();
+        assert_ne!(
+            recreated,
+            *pins[0].as_ref().unwrap().id(),
+            "the recreated file must not reuse the pinned identity"
+        );
+        assert!(
+            !remove_if_owned_regular_file(&retry_wal, pins[0].as_ref().unwrap().id()),
+            "the foreign replacement must never match the pinned identity"
+        );
+        assert_eq!(fs::read(&retry_wal).unwrap(), b"recreated-wal-bytes".to_vec());
+
+        // An untouched pinned sidecar is still removable by its own identity.
+        assert!(remove_if_owned_regular_file(&retry_shm, pins[1].as_ref().unwrap().id()));
+        assert!(path_is_absent(&retry_shm));
+        drop(pins);
 
         let _ = fs::remove_dir_all(&dir);
     }
