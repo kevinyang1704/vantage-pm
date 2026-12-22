@@ -21,50 +21,392 @@
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::protocol::errors::RepositoryError;
 
-/// Generates a consistent snapshot of `source_path` into `dest_path` using
-/// the SQLite Online Backup API, then verifies the destination with full
-/// integrity checks. Writes to a `.tmp` sibling and promotes with an atomic
-/// rename on success. Never raw-copies an open database.
-pub fn snapshot_to(source_path: &Path, dest_path: &Path) -> Result<(), RepositoryError> {
-    let tmp_path = dest_path.with_extension("sqlite.tmp");
+/// SQLite sidecar suffixes; each must be absent or a regular file.
+pub const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-    {
-        let source = Connection::open_with_flags(
-            source_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|_| RepositoryError::Internal)?;
+/// Recovery retry: the live sidecar suffix and the stash name it is moved to.
+pub const STASHED_SIDECARS: [(&str, &str); 2] = [("-wal", ".retry-wal"), ("-shm", ".retry-shm")];
 
-        let mut dest = Connection::open_with_flags(
-            &tmp_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )
-        .map_err(|_| RepositoryError::StorageFull)?;
-
-        let backup = rusqlite::backup::Backup::new(&source, &mut dest)
-            .map_err(|_| RepositoryError::Internal)?;
-        backup.run_to_completion(100, std::time::Duration::from_millis(10), None)
-            .map_err(|_| RepositoryError::Internal)?;
-    }
-
-    // Verify the generated snapshot before promotion.
-    verify_snapshot(&tmp_path)?;
-
-    // Atomic promote: the prior known-good copy remains until success.
-    if dest_path.exists() {
-        fs::remove_file(dest_path).map_err(|_| RepositoryError::Internal)?;
-    }
-    fs::rename(&tmp_path, dest_path).map_err(|_| RepositoryError::Internal)?;
-    Ok(())
+/// `pmapp.sqlite` + `-wal` -> `pmapp.sqlite-wal` (whole file name).
+pub fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
+/// No-follow inspection: `Ok(None)` when absent, `Ok(Some(id))` for a regular
+/// file, `Err(Internal)` for anything else (including a dangling symlink).
+pub fn inspect_optional_regular_file(path: &Path) -> Result<Option<FileIdentity>, RepositoryError> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.file_type().is_file() => FileIdentity::from_symlink_path(path)
+            .map(Some)
+            .ok_or(RepositoryError::Internal),
+        _ => Err(RepositoryError::Internal),
+    }
+}
+
+/// No-follow inspection of every SQLite sidecar of `db_path`: each entry pairs
+/// the sidecar path with `None` (absent) or its regular-file identity.
+fn inspect_sidecars(
+    db_path: &Path,
+) -> Result<[(PathBuf, Option<FileIdentity>); SQLITE_SIDECAR_SUFFIXES.len()], RepositoryError> {
+    let mut sidecars = SQLITE_SIDECAR_SUFFIXES.map(|suffix| (append_suffix(db_path, suffix), None));
+    for (path, id) in &mut sidecars {
+        *id = inspect_optional_regular_file(path)?;
+    }
+    Ok(sidecars)
+}
+
+/// True when every SQLite sidecar of `db_path` is absent or a regular file.
+pub fn sidecars_are_safe(db_path: &Path) -> bool {
+    inspect_sidecars(db_path).is_ok()
+}
+
+/// True when any two entries name the same file, using only raw path equality
+/// and [`FileIdentity::may_alias`] so no symlink is ever resolved.
+fn no_follow_entries_alias(entries: &[(&Path, Option<FileIdentity>)]) -> bool {
+    for (i, (a_path, a_id)) in entries.iter().enumerate() {
+        for (b_path, b_id) in entries.iter().skip(i + 1) {
+            if a_path == b_path {
+                return true;
+            }
+            if matches!((a_id, b_id), (Some(a), Some(b)) if a.may_alias(b)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A regular file pinned across an unlink window: on Unix an open `O_NOFOLLOW`
+/// handle keeps the inode allocated so `(dev, ino)` cannot be recycled; on
+/// Windows (where a handle would block deletion) only the identity is kept.
+pub struct PinnedRegularFile {
+    id: FileIdentity,
+    #[cfg(unix)]
+    _pin: fs::File,
+}
+
+impl PinnedRegularFile {
+    /// Pins `path` only while it is still the regular file `expected`, without
+    /// following symlinks.
+    pub fn pin(path: &Path, expected: FileIdentity) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            let file = open_regular_for_read(path).ok()?;
+            let opened = FileIdentity::from_file(&file)?;
+            if opened != expected || !expected.matches_symlink_path(path) {
+                return None;
+            }
+            Some(Self { id: opened, _pin: file })
+        }
+        #[cfg(not(unix))]
+        {
+            if !expected.matches_symlink_path(path) {
+                return None;
+            }
+            Some(Self { id: expected })
+        }
+    }
+
+    /// Identity of the pinned file.
+    pub fn id(&self) -> &FileIdentity {
+        &self.id
+    }
+
+    /// Like [`inspect_optional_regular_file`], but pins the file and reads its
+    /// length and identity from one non-following handle.
+    fn inspect_optional_with_len(path: &Path) -> Result<Option<(Self, u64)>, RepositoryError> {
+        #[cfg(unix)]
+        {
+            let file = match open_regular_for_read(path) {
+                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(RepositoryError::Internal),
+                Ok(file) => file,
+            };
+            let len = file.metadata().map_err(|_| RepositoryError::Internal)?.len();
+            let id = FileIdentity::from_file(&file).ok_or(RepositoryError::Internal)?;
+            if !id.matches_symlink_path(path) {
+                return Err(RepositoryError::Internal);
+            }
+            Ok(Some((Self { id, _pin: file }, len)))
+        }
+        #[cfg(windows)]
+        {
+            match fs::symlink_metadata(path) {
+                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+                Ok(meta) if meta.file_type().is_file() => {}
+                _ => return Err(RepositoryError::Internal),
+            }
+            let file = windows_identity::open_for_identity(path, false, false)
+                .map_err(|_| RepositoryError::Internal)?;
+            let len = file.metadata().map_err(|_| RepositoryError::Internal)?.len();
+            let id = FileIdentity::from_file(&file).ok_or(RepositoryError::Internal)?;
+            drop(file);
+            if !id.matches_symlink_path(path) {
+                return Err(RepositoryError::Internal);
+            }
+            Ok(Some((Self { id }, len)))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            match fs::symlink_metadata(path) {
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+                _ => Err(RepositoryError::Internal),
+            }
+        }
+    }
+
+    /// [`Self::inspect_optional_with_len`] without the length.
+    fn inspect_optional(path: &Path) -> Result<Option<Self>, RepositoryError> {
+        Ok(Self::inspect_optional_with_len(path)?.map(|(pin, _)| pin))
+    }
+
+    /// Current length of the pinned file while `path` still names it.
+    fn current_len_at(&self, path: &Path) -> Option<u64> {
+        #[cfg(unix)]
+        {
+            self.id.matches_symlink_path(path).then(|| self._pin.metadata().ok().map(|m| m.len()))?
+        }
+        #[cfg(windows)]
+        {
+            let file = windows_identity::open_for_identity(path, false, false).ok()?;
+            if FileIdentity::from_file(&file).as_ref() != Some(&self.id) {
+                return None;
+            }
+            let len = file.metadata().ok().map(|m| m.len());
+            drop(file);
+            len
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            None
+        }
+    }
+}
+
+/// Generates a consistent snapshot of `source_path` into `dest_path` using
+/// the SQLite Online Backup API, then verifies the destination with full
+/// integrity checks. Writes to a `.sqlite.tmp` sibling and promotes it with a
+/// no-clobber move on success. Never raw-copies an open database.
+pub fn snapshot_to(source_path: &Path, dest_path: &Path) -> Result<(), RepositoryError> {
+    snapshot_to_with(source_path, dest_path, |_| {}, false)
+}
+
+/// The point in [`snapshot_to_with`] a test callback runs at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotStage {
+    BeforeOpenSource,
+    BeforeOpenDest,
+    BeforeVerify,
+    BeforePromote,
+}
+
+/// [`snapshot_to`] with an observation callback and an injectable parent-dir
+/// sync failure.
+fn snapshot_to_with<F: FnMut(SnapshotStage)>(
+    source_path: &Path,
+    dest_path: &Path,
+    mut on_stage: F,
+    fail_sync_parent: bool,
+) -> Result<(), RepositoryError> {
+    // No-follow pre-inspection of every participant before any alias test.
+    let source_id = FileIdentity::from_symlink_path(source_path).ok_or(RepositoryError::Internal)?;
+    // Source sidecars are only checked, never deleted.
+    let source_sidecars = inspect_sidecars(source_path)?;
+
+    let tmp_path = dest_path.with_extension("sqlite.tmp");
+    let prior_path = append_suffix(dest_path, ".prior.tmp");
+    let existing_dest_id = inspect_optional_regular_file(dest_path)?;
+    let existing_tmp_id = inspect_optional_regular_file(&tmp_path)?;
+    let tmp_sidecars = inspect_sidecars(&tmp_path)?;
+    let existing_prior_id = if existing_dest_id.is_some() {
+        inspect_optional_regular_file(&prior_path)?
+    } else {
+        None
+    };
+
+    // No-follow alias detection over the identities captured above.
+    let mut entries: Vec<(&Path, Option<FileIdentity>)> = vec![
+        (source_path, Some(source_id)),
+        (dest_path, existing_dest_id),
+        (&tmp_path, existing_tmp_id),
+    ];
+    entries.extend(
+        source_sidecars
+            .iter()
+            .chain(&tmp_sidecars)
+            .map(|(path, id)| (path.as_path(), *id)),
+    );
+    if existing_dest_id.is_some() {
+        entries.push((&prior_path, existing_prior_id));
+    }
+    if no_follow_entries_alias(&entries) {
+        return Err(RepositoryError::Internal);
+    }
+
+    // Clear only the stale regular temp artifacts observed above.
+    if let Some(stale_tmp_id) = existing_tmp_id {
+        if !remove_if_owned_regular_file(&tmp_path, &stale_tmp_id) || !path_is_absent(&tmp_path) {
+            return Err(RepositoryError::Internal);
+        }
+    }
+    for (sidecar, stale_id) in &tmp_sidecars {
+        let Some(stale_id) = stale_id else { continue };
+        if !remove_if_owned_regular_file(sidecar, stale_id) || !path_is_absent(sidecar) {
+            return Err(RepositoryError::Internal);
+        }
+    }
+    let tmp_id = write_new_synced(&tmp_path, &[])?;
+    // Pin the staging file until cleanup or promotion finishes (see
+    // [`PinnedRegularFile`]); it never closes while SQLite holds locks on it.
+    let tmp_pin = PinnedRegularFile::pin(&tmp_path, tmp_id).ok_or_else(|| {
+        remove_if_owned_regular_file(&tmp_path, &tmp_id);
+        RepositoryError::Internal
+    })?;
+
+    // Backup + verify; failure removes only the temp file this call owns.
+    let staged = (|| -> Result<(), RepositoryError> {
+        if !source_id.matches_symlink_path(source_path)
+            || !tmp_pin.id().matches_symlink_path(&tmp_path)
+        {
+            return Err(RepositoryError::Internal);
+        }
+        on_stage(SnapshotStage::BeforeOpenSource);
+        {
+            let source = Connection::open_with_flags(
+                source_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )
+            .map_err(|_| RepositoryError::Internal)?;
+            // Refuse a staging substitution before `dest` is ever opened.
+            if !tmp_pin.id().matches_symlink_path(&tmp_path) {
+                return Err(RepositoryError::Internal);
+            }
+            on_stage(SnapshotStage::BeforeOpenDest);
+            // No `SQLITE_OPEN_CREATE`: a missing staging file must fail.
+            let mut dest = Connection::open_with_flags(
+                &tmp_path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )
+            .map_err(|_| {
+                if tmp_pin.id().matches_symlink_path(&tmp_path) {
+                    RepositoryError::StorageFull
+                } else {
+                    RepositoryError::Internal
+                }
+            })?;
+            // `SQLITE_OPEN_NOFOLLOW` accepts a hard link: re-check ownership
+            // before SQLite writes a byte.
+            if !tmp_pin.id().matches_symlink_path(&tmp_path) {
+                return Err(RepositoryError::Internal);
+            }
+            let backup = rusqlite::backup::Backup::new(&source, &mut dest)
+                .map_err(|_| RepositoryError::Internal)?;
+            backup
+                .run_to_completion(100, std::time::Duration::from_millis(10), None)
+                .map_err(|_| RepositoryError::Internal)?;
+        }
+        if !tmp_pin.id().matches_symlink_path(&tmp_path) {
+            return Err(RepositoryError::Internal);
+        }
+        on_stage(SnapshotStage::BeforeVerify);
+        verify_snapshot(&tmp_path)?;
+        if !tmp_pin.id().matches_symlink_path(&tmp_path) {
+            return Err(RepositoryError::Internal);
+        }
+        Ok(())
+    })();
+    if let Err(err) = staged {
+        remove_if_owned_regular_file(&tmp_path, tmp_pin.id());
+        drop(tmp_pin);
+        return Err(err);
+    }
+
+    // Recoverable no-clobber promotion: an existing regular destination is
+    // displaced — never deleted — so it can be put back if promotion fails.
+    if let Some(old_dest_id) = existing_dest_id {
+        if let Some(stale_prior_id) = existing_prior_id {
+            if !remove_if_owned_regular_file(&prior_path, &stale_prior_id)
+                || !path_is_absent(&prior_path)
+            {
+                remove_if_owned_regular_file(&tmp_path, tmp_pin.id());
+                return Err(RepositoryError::Internal);
+            }
+        }
+        match rename_no_clobber(dest_path, &prior_path, Some(&old_dest_id)) {
+            Ok(saved) if saved == old_dest_id && saved.matches_symlink_path(&prior_path) => {}
+            _ => {
+                // The displacement is uncertain: touch neither `dest_path` nor
+                // `prior_path`, and drop only the temp file this call created.
+                remove_if_owned_regular_file(&tmp_path, tmp_pin.id());
+                return Err(RepositoryError::Internal);
+            }
+        }
+    }
+
+    on_stage(SnapshotStage::BeforePromote);
+    let promoted = match rename_no_clobber(&tmp_path, dest_path, Some(tmp_pin.id())) {
+        Ok(_) => {
+            if fail_sync_parent || sync_parent_dir(dest_path).is_err() {
+                // Durability is uncertain: retain `<dest>.prior.tmp` so the prior
+                // snapshot is never destroyed.
+                return Err(RepositoryError::Internal);
+            }
+            if let Some(old_dest_id) = existing_dest_id {
+                remove_if_owned_regular_file(&prior_path, &old_dest_id);
+                let _ = sync_parent_dir(dest_path);
+            }
+            Ok(())
+        }
+        Err(NoClobberError::LinkFailed(_)) => {
+            remove_if_owned_regular_file(&tmp_path, tmp_pin.id());
+            // Put the prior snapshot back only while `dest_path` is free.
+            if let Some(old_dest_id) = existing_dest_id {
+                if path_is_absent(dest_path) {
+                    let _ = rename_no_clobber(&prior_path, dest_path, Some(&old_dest_id));
+                    let _ = sync_parent_dir(dest_path);
+                }
+            }
+            Err(RepositoryError::Internal)
+        }
+        // `dest_path` holds an entry of uncertain identity, and `prior_path`
+        // (when present) holds the displaced prior snapshot: delete neither.
+        Err(NoClobberError::SourceUnlinkFailed(_))
+        | Err(NoClobberError::DestinationIdentityMismatch) => Err(RepositoryError::Internal),
+    };
+    drop(tmp_pin);
+    promoted
+}
+
+/// Verifies a snapshot: the target must be a regular file whose SQLite sidecars
+/// are absent or regular, opened read-only without following a symlink.
 pub fn verify_snapshot(path: &Path) -> Result<(), RepositoryError> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| RepositoryError::IntegrityFailed)?;
+    verify_snapshot_with(path, || {})
+}
+
+/// [`verify_snapshot`] with a callback between the no-follow pre-inspection and
+/// the SQLite open.
+fn verify_snapshot_with<F: FnOnce()>(path: &Path, before_open: F) -> Result<(), RepositoryError> {
+    // A symlink, directory, or non-regular sidecar is an integrity failure: the
+    // entry is never opened, so its target is never read or written.
+    if !is_regular_file(path) || !sidecars_are_safe(path) {
+        return Err(RepositoryError::IntegrityFailed);
+    }
+    before_open();
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| RepositoryError::IntegrityFailed)?;
     let integrity: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .map_err(|_| RepositoryError::IntegrityFailed)?;
@@ -1274,10 +1616,198 @@ pub fn copy_new_synced(source: &Path, dest: &Path) -> Result<FileIdentity, Repos
     write_new_synced_from_reader(dest, &mut src)
 }
 
+// ── Sidecar isolation and recovery marker ─────────────────────────────────
+
+/// Removes the `-wal`/`-shm` of `db_path` only while each is still the regular
+/// file inspected (no-follow); a non-regular `-journal` is refused. With
+/// `preserve_nonempty_wal` a non-empty WAL is refused instead of discarded.
+pub fn ensure_sidecars_isolated(
+    db_path: &Path,
+    preserve_nonempty_wal: bool,
+) -> Result<(), RepositoryError> {
+    ensure_sidecars_isolated_with(db_path, preserve_nonempty_wal, || {})
+}
+
+/// [`ensure_sidecars_isolated`] with a callback before either sidecar is removed.
+fn ensure_sidecars_isolated_with<F: FnOnce()>(
+    db_path: &Path,
+    preserve_nonempty_wal: bool,
+    before_remove: F,
+) -> Result<(), RepositoryError> {
+    let wal = append_suffix(db_path, "-wal");
+    let shm = append_suffix(db_path, "-shm");
+    inspect_optional_regular_file(&append_suffix(db_path, "-journal"))?;
+    // Pin both sidecars before touching either; length and identity come from
+    // one handle so a non-empty WAL is never mistaken for the empty one seen.
+    let wal_pin = match PinnedRegularFile::inspect_optional_with_len(&wal)? {
+        Some((_, len)) if preserve_nonempty_wal && len > 0 => return Err(RepositoryError::Internal),
+        other => other.map(|(pin, _)| pin),
+    };
+    let shm_pin = PinnedRegularFile::inspect_optional(&shm)?;
+
+    before_remove();
+
+    // Revalidate both slots before removing either.
+    let wal_ok = match &wal_pin {
+        Some(pin) if preserve_nonempty_wal => pin.current_len_at(&wal) == Some(0),
+        Some(pin) => pin.id().matches_symlink_path(&wal),
+        None => path_is_absent(&wal),
+    };
+    let shm_ok = match &shm_pin {
+        Some(pin) => pin.id().matches_symlink_path(&shm),
+        None => path_is_absent(&shm),
+    };
+    if !wal_ok || !shm_ok {
+        return Err(RepositoryError::Internal);
+    }
+    for (pin, path) in [(wal_pin, &wal), (shm_pin, &shm)] {
+        if let Some(pin) = pin {
+            if !remove_if_owned_regular_file(path, pin.id()) || !path_is_absent(path) {
+                return Err(RepositoryError::Internal);
+            }
+            drop(pin);
+        }
+    }
+
+    if !path_is_absent(&wal) || !path_is_absent(&shm) {
+        return Err(RepositoryError::Internal);
+    }
+    Ok(())
+}
+
+/// Writes the restore recovery marker, or confirms the one this restore owns.
+/// With `expected_existing` the marker must still be that regular file;
+/// without it the marker is created exclusively, never overwriting anything.
+pub fn write_recovery_marker(
+    marker_path: &Path,
+    expected_existing: Option<&FileIdentity>,
+) -> Result<FileIdentity, RepositoryError> {
+    if let Some(expected) = expected_existing {
+        if !expected.matches_symlink_path(marker_path) {
+            return Err(RepositoryError::Internal);
+        }
+        sync_parent_dir(marker_path)?;
+        return Ok(*expected);
+    }
+    write_new_synced(marker_path, b"restore-pending")
+}
+
+/// Removes the recovery marker only while this restore owns it; with
+/// `expected_id = None` it must already be absent. A failed directory sync (or `fail_sync`) puts a fresh marker back.
+pub fn remove_recovery_marker(
+    marker_path: &Path,
+    expected_id: Option<&FileIdentity>,
+    fail_sync: bool,
+) -> Result<(), RepositoryError> {
+    let Some(marker_id) = expected_id else {
+        return if path_is_absent(marker_path) {
+            Ok(())
+        } else {
+            Err(RepositoryError::Internal)
+        };
+    };
+    if !remove_if_owned_regular_file(marker_path, marker_id) || !path_is_absent(marker_path) {
+        return Err(RepositoryError::Internal);
+    }
+    if fail_sync || sync_parent_dir(marker_path).is_err() {
+        let _ = write_recovery_marker(marker_path, None);
+        return Err(RepositoryError::Internal);
+    }
+    Ok(())
+}
+
+/// Moves the live `-wal`/`-shm` aside to their `.retry-*` names on a recovery
+/// retry, returning the identity of each sidecar that moved.
+pub fn stash_recovery_sidecars(
+    db_path: &Path,
+) -> Result<[Option<FileIdentity>; 2], RepositoryError> {
+    stash_recovery_sidecars_with(db_path, || {})
+}
+
+/// [`stash_recovery_sidecars`] with a callback between the passes. Pass 1 pins every entry (no-follow); Pass 2 removes an observed stash
+/// destination only while still owned, then moves with no clobber. Any failure
+/// restores the sidecars that already moved.
+pub fn stash_recovery_sidecars_with<F: FnOnce()>(
+    db_path: &Path,
+    between_passes: F,
+) -> Result<[Option<FileIdentity>; 2], RepositoryError> {
+    let paths: [(PathBuf, PathBuf); 2] = STASHED_SIDECARS.map(|(live, stashed)| {
+        (append_suffix(db_path, live), append_suffix(db_path, stashed))
+    });
+    // Pass 1: no-follow validation of every entry before a single move.
+    inspect_optional_regular_file(&append_suffix(db_path, "-journal"))?;
+    // Pinned until Pass 2 and any rollback finish (no identity recycling).
+    let mut sources: [Option<PinnedRegularFile>; 2] = [None, None];
+    let mut existing_dests: [Option<PinnedRegularFile>; 2] = [None, None];
+    for (i, (src, dst)) in paths.iter().enumerate() {
+        sources[i] = PinnedRegularFile::inspect_optional(src)?;
+        if sources[i].is_some() {
+            existing_dests[i] = PinnedRegularFile::inspect_optional(dst)?;
+        }
+    }
+
+    between_passes();
+
+    // Pass 2: a destination absent in Pass 1 is never deleted here.
+    let mut moved: [Option<FileIdentity>; 2] = [None, None];
+    let mut failed = false;
+    for i in 0..paths.len() {
+        let Some(src_pin) = &sources[i] else { continue };
+        let src_id = *src_pin.id();
+        let (src, dst) = &paths[i];
+        if !src_id.matches_symlink_path(src) {
+            failed = true;
+            break;
+        }
+        if let Some(old_dst_pin) = &existing_dests[i] {
+            if !remove_if_owned_regular_file(dst, old_dst_pin.id()) || !path_is_absent(dst) {
+                failed = true;
+                break;
+            }
+        }
+        match rename_no_clobber(src, dst, Some(&src_id)) {
+            Ok(id) if id == src_id && path_is_absent(src) && id.matches_symlink_path(dst) => {
+                moved[i] = Some(id);
+            }
+            _ => {
+                failed = true;
+                break;
+            }
+        }
+    }
+    if !failed && moved.iter().any(Option::is_some) && sync_parent_dir(db_path).is_err() {
+        failed = true;
+    }
+    if failed {
+        restore_stashed_sidecars(db_path, moved);
+    }
+    drop((sources, existing_dests));
+    if failed {
+        return Err(RepositoryError::Internal);
+    }
+    Ok(moved)
+}
+
+/// Moves each stashed sidecar in `moved` back while it is still that file and
+/// the live name is free.
+pub fn restore_stashed_sidecars(db_path: &Path, moved: [Option<FileIdentity>; 2]) {
+    let mut restored = false;
+    for (i, (live, stashed)) in STASHED_SIDECARS.iter().enumerate() {
+        let Some(stashed_id) = moved[i] else { continue };
+        let (live, stashed) = (append_suffix(db_path, live), append_suffix(db_path, stashed));
+        if stashed_id.matches_symlink_path(&stashed) && path_is_absent(&live) {
+            let _ = rename_no_clobber(&stashed, &live, Some(&stashed_id));
+            restored = true;
+        }
+    }
+    if restored {
+        let _ = sync_parent_dir(db_path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pmapp-core-backup-{tag}-{}", std::process::id()));
@@ -2457,6 +2987,1101 @@ mod tests {
             b"replacement".to_vec(),
             "the concurrent replacement must survive cleanup"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Creates a minimal, self-contained SQLite database with one row of
+    /// `payload`, so a snapshot has verifiable content.
+    #[cfg(any(unix, windows))]
+    fn seeded_db(path: &Path, payload: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO projects (name) VALUES (?1)", [payload]).unwrap();
+    }
+
+    /// Reads the single `projects.name` value of a database snapshot.
+    #[cfg(any(unix, windows))]
+    fn project_name(path: &Path) -> String {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row("SELECT name FROM projects", [], |row| row.get::<_, String>(0)).unwrap()
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn snapshot_to_replaces_existing_regular_destination_and_preserves_on_failure() {
+        let dir = temp_dir("snapshot-replace");
+        let source = dir.join("live.sqlite");
+        let dest = dir.join("safety.sqlite");
+        let tmp = dest.with_extension("sqlite.tmp");
+        let prior = append_suffix(&dest, ".prior.tmp");
+        seeded_db(&source, "first");
+
+        // (a) A fresh destination is created and verifies.
+        snapshot_to(&source, &dest).unwrap();
+        assert_eq!(project_name(&dest), "first");
+        assert!(path_is_absent(&tmp), "no staging leftover");
+        assert!(path_is_absent(&prior), "no prior leftover without a replacement");
+
+        // (b) An existing regular destination is replaced, and `.prior.tmp` — the
+        // displaced copy — is cleaned up after the promotion succeeds.
+        let conn = Connection::open(&source).unwrap();
+        conn.execute("UPDATE projects SET name = 'second'", []).unwrap();
+        drop(conn);
+        snapshot_to(&source, &dest).unwrap();
+        assert_eq!(project_name(&dest), "second", "the new snapshot must be promoted");
+        assert!(path_is_absent(&tmp));
+        assert!(path_is_absent(&prior), "the displaced copy is removed after promotion");
+
+        // (c) A corrupt source preserves the existing regular destination and
+        // leaves no staging file behind.
+        let corrupt = dir.join("corrupt.sqlite");
+        fs::write(&corrupt, b"not a sqlite database").unwrap();
+        assert!(snapshot_to(&corrupt, &dest).is_err());
+        assert_eq!(project_name(&dest), "second", "a failed snapshot must not touch the destination");
+        assert!(path_is_absent(&tmp), "the owned staging file must be cleaned up");
+        assert!(path_is_absent(&prior));
+
+        // (d) A directory at `dest_path`, `tmp_path`, or `prior_path` is refused
+        // and preserved untouched.
+        let dir_dest = dir.join("dir-dest.sqlite");
+        fs::create_dir_all(&dir_dest).unwrap();
+        assert_eq!(snapshot_to(&source, &dir_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(dir_dest.is_dir(), "a directory at dest_path must survive");
+
+        let dir_tmp_dest = dir.join("dir-tmp.sqlite");
+        let dir_tmp = dir_tmp_dest.with_extension("sqlite.tmp");
+        fs::create_dir_all(&dir_tmp).unwrap();
+        assert_eq!(snapshot_to(&source, &dir_tmp_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(dir_tmp.is_dir(), "a directory at tmp_path must survive");
+        assert!(path_is_absent(&dir_tmp_dest), "nothing may be promoted over a directory temp");
+
+        let dir_prior_dest = dir.join("dir-prior.sqlite");
+        fs::write(&dir_prior_dest, b"existing-dest").unwrap();
+        let dir_prior = append_suffix(&dir_prior_dest, ".prior.tmp");
+        fs::create_dir_all(&dir_prior).unwrap();
+        assert_eq!(snapshot_to(&source, &dir_prior_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(dir_prior.is_dir(), "a directory at prior_path must survive");
+        assert_eq!(
+            fs::read(&dir_prior_dest).unwrap(),
+            b"existing-dest".to_vec(),
+            "the prior directory must be refused before the destination is displaced"
+        );
+
+        // (e) A source that aliases the destination — same path, or a hard link —
+        // is refused before anything is written.
+        assert_eq!(snapshot_to(&source, &source).unwrap_err(), RepositoryError::Internal);
+        assert_eq!(project_name(&source), "second", "the source must survive an aliasing snapshot");
+        let hard = dir.join("hard.sqlite");
+        fs::hard_link(&source, &hard).unwrap();
+        assert_eq!(snapshot_to(&source, &hard).unwrap_err(), RepositoryError::Internal);
+        assert!(path_is_absent(&append_suffix(&hard, ".prior.tmp")), "no displaced copy of an alias");
+        assert!(path_is_absent(&hard.with_extension("sqlite.tmp")));
+        assert_eq!(project_name(&source), "second");
+        assert_eq!(project_name(&hard), "second");
+
+        // A destination equal to one of the source's reserved sidecar paths —
+        // `-wal`, `-shm`, or `-journal`, present or absent — or hard-linked to
+        // one, is refused before anything is created, displaced, or cleared.
+        for suffix in SQLITE_SIDECAR_SUFFIXES {
+            let sidecar = append_suffix(&source, suffix);
+            assert!(path_is_absent(&sidecar), "the {suffix} sidecar starts absent");
+            assert_eq!(snapshot_to(&source, &sidecar).unwrap_err(), RepositoryError::Internal);
+            assert!(path_is_absent(&sidecar), "an absent {suffix} sidecar must stay absent");
+            assert!(
+                path_is_absent(&sidecar.with_extension("sqlite.tmp")),
+                "no staging file may appear for a {suffix} sidecar destination"
+            );
+
+            let sidecar_bytes = format!("live{suffix}-bytes").into_bytes();
+            fs::write(&sidecar, &sidecar_bytes).unwrap();
+            assert_eq!(snapshot_to(&source, &sidecar).unwrap_err(), RepositoryError::Internal);
+            assert_eq!(
+                fs::read(&sidecar).unwrap(),
+                sidecar_bytes,
+                "an existing {suffix} sidecar must survive byte-for-byte"
+            );
+            assert!(path_is_absent(&sidecar.with_extension("sqlite.tmp")));
+            assert!(path_is_absent(&append_suffix(&sidecar, ".prior.tmp")));
+
+            let hard_sidecar = dir.join(format!("hard-sidecar{suffix}.sqlite"));
+            fs::hard_link(&sidecar, &hard_sidecar).unwrap();
+            assert_eq!(
+                snapshot_to(&source, &hard_sidecar).unwrap_err(),
+                RepositoryError::Internal
+            );
+            assert_eq!(fs::read(&sidecar).unwrap(), sidecar_bytes);
+            assert_eq!(fs::read(&hard_sidecar).unwrap(), sidecar_bytes);
+            assert!(path_is_absent(&hard_sidecar.with_extension("sqlite.tmp")));
+            assert!(path_is_absent(&append_suffix(&hard_sidecar, ".prior.tmp")));
+            fs::remove_file(&hard_sidecar).unwrap();
+
+            // A participating `.prior.tmp` — or a staging-sidecar slot — hard-linked
+            // to the source sidecar is refused before the existing destination is
+            // displaced or the staging sidecar is cleared.
+            let alias_dest = dir.join(format!("alias-dest{suffix}.sqlite"));
+            fs::write(&alias_dest, b"keep-dest").unwrap();
+            let alias_prior = append_suffix(&alias_dest, ".prior.tmp");
+            fs::hard_link(&sidecar, &alias_prior).unwrap();
+            assert_eq!(snapshot_to(&source, &alias_dest).unwrap_err(), RepositoryError::Internal);
+            assert_eq!(fs::read(&sidecar).unwrap(), sidecar_bytes);
+            assert_eq!(fs::read(&alias_dest).unwrap(), b"keep-dest".to_vec());
+            fs::remove_file(&alias_prior).unwrap();
+
+            let alias_staging = append_suffix(&alias_dest.with_extension("sqlite.tmp"), "-wal");
+            fs::hard_link(&sidecar, &alias_staging).unwrap();
+            assert_eq!(snapshot_to(&source, &alias_dest).unwrap_err(), RepositoryError::Internal);
+            assert_eq!(fs::read(&sidecar).unwrap(), sidecar_bytes);
+            assert_eq!(fs::read(&alias_dest).unwrap(), b"keep-dest".to_vec());
+            fs::remove_file(&alias_staging).unwrap();
+            fs::remove_file(&alias_dest).unwrap();
+            fs::remove_file(&sidecar).unwrap();
+        }
+
+        // (f) Substituting the staging file at `BeforeOpenDest` with a hard link
+        // to an existing regular destination — or with a freshly created foreign
+        // regular file — must not overwrite that destination: `SQLITE_OPEN_NOFOLLOW`
+        // accepts a hard link, so the ownership recheck right after the open and
+        // the pinned inode are what stop the backup from writing to it.
+        let hard_dest = dir.join("hard-dest.sqlite");
+        seeded_db(&hard_dest, "prior-untouched");
+        let hard_dest_bytes = fs::read(&hard_dest).unwrap();
+        let hard_dest_id = FileIdentity::from_symlink_path(&hard_dest).unwrap();
+        let hard_tmp = hard_dest.with_extension("sqlite.tmp");
+        let hard_dest_for_hook = hard_dest.clone();
+        let hard_tmp_for_hook = hard_tmp.clone();
+        let mut hook_ran = false;
+        assert_eq!(
+            snapshot_to_with(
+                &source,
+                &hard_dest,
+                |stage| {
+                    if stage != SnapshotStage::BeforeOpenDest {
+                        return;
+                    }
+                    hook_ran = true;
+                    fs::remove_file(&hard_tmp_for_hook).unwrap();
+                    fs::hard_link(&hard_dest_for_hook, &hard_tmp_for_hook).unwrap();
+                },
+                false,
+            )
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert!(hook_ran, "the BeforeOpenDest hard-link substitution must run");
+        assert_eq!(
+            fs::read(&hard_dest).unwrap(),
+            hard_dest_bytes,
+            "the prior destination must not be written through the hard link"
+        );
+        assert_eq!(
+            project_name(&hard_dest),
+            "prior-untouched",
+            "the prior destination must be untouched in place"
+        );
+        assert!(is_regular_file(&hard_tmp), "the substituted entry must survive");
+        assert!(
+            hard_dest_id.matches_symlink_path(&hard_tmp),
+            "the substituted hard link is not this call's file"
+        );
+        assert!(
+            path_is_absent(&append_suffix(&hard_dest, ".prior.tmp")),
+            "nothing may be displaced on a staging substitution failure"
+        );
+
+        // A freshly written foreign regular file at the staging path must also
+        // be refused: the pinned inode keeps the original staging file allocated
+        // on Unix, so recycling `(dev, ino)` cannot make the new file pass the
+        // ownership check.
+        let recycled_dest = dir.join("recycled-dest.sqlite");
+        seeded_db(&recycled_dest, "recycled-prior");
+        let recycled_dest_bytes = fs::read(&recycled_dest).unwrap();
+        let recycled_tmp = recycled_dest.with_extension("sqlite.tmp");
+        let recycled_tmp_for_hook = recycled_tmp.clone();
+        let mut hook_ran = false;
+        assert_eq!(
+            snapshot_to_with(
+                &source,
+                &recycled_dest,
+                |stage| {
+                    if stage != SnapshotStage::BeforeOpenDest {
+                        return;
+                    }
+                    hook_ran = true;
+                    fs::remove_file(&recycled_tmp_for_hook).unwrap();
+                    fs::write(&recycled_tmp_for_hook, b"foreign-staging").unwrap();
+                },
+                false,
+            )
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert!(hook_ran, "the BeforeOpenDest foreign-file substitution must run");
+        assert_eq!(
+            fs::read(&recycled_dest).unwrap(),
+            recycled_dest_bytes,
+            "the prior destination must stay untouched"
+        );
+        assert_eq!(
+            fs::read(&recycled_tmp).unwrap(),
+            b"foreign-staging".to_vec(),
+            "the foreign staging entry must be preserved untouched"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn snapshot_to_preserves_or_recovers_prior_destination_on_promotion_and_sync_errors() {
+        let dir = temp_dir("snapshot-prior");
+        let source = dir.join("live.sqlite");
+        seeded_db(&source, "live");
+
+        // (a) Promotion fails with `LinkFailed` while `dest_path` is absent: the
+        // displaced prior snapshot is restored back to `dest_path`.
+        let dest = dir.join("recover.sqlite");
+        let tmp = dest.with_extension("sqlite.tmp");
+        let prior = append_suffix(&dest, ".prior.tmp");
+        seeded_db(&dest, "prior");
+        let doomed_tmp = dir.join("doomed.sqlite.tmp");
+        fs::write(&doomed_tmp, b"replacement-tmp").unwrap();
+        assert_eq!(
+            snapshot_to_with(
+                &source,
+                &dest,
+                |stage| {
+                    if stage != SnapshotStage::BeforePromote {
+                        return;
+                    }
+                    // The staging file is substituted, so the promotion's
+                    // source-identity check fails with `LinkFailed`.
+                    fs::remove_file(&tmp).unwrap();
+                    fs::rename(&doomed_tmp, &tmp).unwrap();
+                },
+                false,
+            )
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(project_name(&dest), "prior", "the prior snapshot must be restored to dest_path");
+        assert!(path_is_absent(&prior), "the displaced copy is gone once it is back in place");
+
+        // (b) A concurrent regular file lands at `dest_path` before promotion: the
+        // promotion fails with `LinkFailed`, and both the concurrent entry and the
+        // prior snapshot at `<dest>.prior.tmp` survive.
+        let contested = dir.join("contested.sqlite");
+        seeded_db(&contested, "prior");
+        let contested_tmp = contested.with_extension("sqlite.tmp");
+        let contested_prior = append_suffix(&contested, ".prior.tmp");
+        let concurrent = dir.join("concurrent.sqlite");
+        fs::write(&concurrent, b"concurrent-entry").unwrap();
+        assert_eq!(
+            snapshot_to_with(
+                &source,
+                &contested,
+                |stage| {
+                    if stage != SnapshotStage::BeforePromote {
+                        return;
+                    }
+                    fs::rename(&concurrent, &contested).unwrap();
+                },
+                false,
+            )
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(
+            fs::read(&contested).unwrap(),
+            b"concurrent-entry".to_vec(),
+            "the concurrent entry must survive untouched"
+        );
+        assert_eq!(project_name(&contested_prior), "prior", "the prior snapshot must be retained");
+        assert!(path_is_absent(&contested_tmp), "the owned staging file is cleaned up");
+
+        // (c) A failing parent-directory sync after promotion reports the error
+        // and retains `<dest>.prior.tmp` beside the newly promoted snapshot.
+        let unsynced = dir.join("unsynced.sqlite");
+        seeded_db(&unsynced, "prior");
+        let unsynced_prior = append_suffix(&unsynced, ".prior.tmp");
+        assert_eq!(
+            snapshot_to_with(&source, &unsynced, |_| {}, true).unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(project_name(&unsynced), "live", "the new snapshot is promoted");
+        assert_eq!(
+            project_name(&unsynced_prior),
+            "prior",
+            "a failed sync must retain the prior snapshot"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_to_refuses_symlink_destination_and_temp_targets() {
+        let dir = temp_dir("snapshot-symlink-dest");
+        let source = dir.join("live.sqlite");
+        seeded_db(&source, "live");
+        let source_bytes = fs::read(&source).unwrap();
+        let other = dir.join("other.sqlite");
+        fs::write(&other, b"other-regular").unwrap();
+
+        // (a) `dest_path` is a symlink alias pointing at the source.
+        let alias_dest = dir.join("alias-dest.sqlite");
+        symlink_to(&source, &alias_dest);
+        assert_eq!(snapshot_to(&source, &alias_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&alias_dest), "the symlink alias must survive");
+        assert_eq!(fs::read(&source).unwrap(), source_bytes, "the source must be untouched");
+        assert!(path_is_absent(&alias_dest.with_extension("sqlite.tmp")));
+
+        // (b) `tmp_path` is a symlink alias pointing at the source.
+        let alias_tmp_dest = dir.join("alias-tmp.sqlite");
+        let alias_tmp = alias_tmp_dest.with_extension("sqlite.tmp");
+        symlink_to(&source, &alias_tmp);
+        assert_eq!(snapshot_to(&source, &alias_tmp_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&alias_tmp), "the temp symlink alias must survive");
+        assert!(path_is_absent(&alias_tmp_dest), "nothing may be promoted");
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+
+        // (c) `dest_path` is a dangling symlink, then a symlink to another regular
+        // file: neither is followed, deleted, or replaced.
+        let dangling_dest = dir.join("dangling-dest.sqlite");
+        let nowhere = dir.join("nowhere.sqlite");
+        symlink_to(&nowhere, &dangling_dest);
+        assert_eq!(snapshot_to(&source, &dangling_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&dangling_dest));
+        assert!(path_is_absent(&nowhere), "nothing may be created through the link");
+
+        let pointing_dest = dir.join("pointing-dest.sqlite");
+        symlink_to(&other, &pointing_dest);
+        assert_eq!(snapshot_to(&source, &pointing_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&pointing_dest));
+        assert_eq!(fs::read(&other).unwrap(), b"other-regular".to_vec(), "the link target must be untouched");
+
+        // (d) `tmp_path` is a dangling symlink, then a symlink to another regular
+        // file; an existing regular `dest_path` is preserved in both cases.
+        let dangling_tmp_dest = dir.join("dangling-tmp.sqlite");
+        seeded_db(&dangling_tmp_dest, "existing-dest");
+        let dangling_tmp = dangling_tmp_dest.with_extension("sqlite.tmp");
+        symlink_to(&nowhere, &dangling_tmp);
+        assert_eq!(snapshot_to(&source, &dangling_tmp_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&dangling_tmp));
+        assert!(path_is_absent(&nowhere));
+        assert_eq!(project_name(&dangling_tmp_dest), "existing-dest");
+
+        let pointing_tmp_dest = dir.join("pointing-tmp.sqlite");
+        seeded_db(&pointing_tmp_dest, "existing-dest");
+        let pointing_tmp = pointing_tmp_dest.with_extension("sqlite.tmp");
+        symlink_to(&other, &pointing_tmp);
+        assert_eq!(snapshot_to(&source, &pointing_tmp_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&pointing_tmp));
+        assert_eq!(fs::read(&other).unwrap(), b"other-regular".to_vec());
+        assert_eq!(project_name(&pointing_tmp_dest), "existing-dest");
+
+        // (e) `<dest>.prior.tmp` is a symlink while an existing regular destination
+        // is being replaced: the link is refused and nothing is displaced.
+        let symlink_prior_dest = dir.join("symlink-prior.sqlite");
+        seeded_db(&symlink_prior_dest, "existing-dest");
+        let symlink_prior = append_suffix(&symlink_prior_dest, ".prior.tmp");
+        symlink_to(&other, &symlink_prior);
+        assert_eq!(snapshot_to(&source, &symlink_prior_dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&symlink_prior), "the prior symlink must survive");
+        assert_eq!(fs::read(&other).unwrap(), b"other-regular".to_vec());
+        assert_eq!(project_name(&symlink_prior_dest), "existing-dest");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_to_refuses_symlink_source_and_symlink_source_sidecars() {
+        let dir = temp_dir("snapshot-symlink-source");
+        let real_source = dir.join("real.sqlite");
+        seeded_db(&real_source, "real");
+        let real_bytes = fs::read(&real_source).unwrap();
+        let dest = dir.join("safety.sqlite");
+        let tmp = dest.with_extension("sqlite.tmp");
+
+        // (a) A symlinked source is refused without touching its target.
+        let linked_source = dir.join("linked.sqlite");
+        symlink_to(&real_source, &linked_source);
+        assert_eq!(snapshot_to(&linked_source, &dest).unwrap_err(), RepositoryError::Internal);
+        assert!(is_symlink(&linked_source));
+        assert_eq!(fs::read(&real_source).unwrap(), real_bytes, "the link target must be untouched");
+        assert!(path_is_absent(&dest), "no destination may be created");
+        assert!(path_is_absent(&tmp));
+
+        // (b) Each source sidecar being a symlink refuses the snapshot, leaving
+        // the link and its target untouched and both output names absent.
+        let target = dir.join("sidecar-target");
+        fs::write(&target, b"sidecar-target-bytes").unwrap();
+        for suffix in SQLITE_SIDECAR_SUFFIXES {
+            let sidecar = append_suffix(&real_source, suffix);
+            symlink_to(&target, &sidecar);
+            assert_eq!(
+                snapshot_to(&real_source, &dest).unwrap_err(),
+                RepositoryError::Internal,
+                "a symlinked {suffix} must refuse the snapshot"
+            );
+            assert!(is_symlink(&sidecar), "the source sidecar symlink must survive");
+            assert_eq!(fs::read(&target).unwrap(), b"sidecar-target-bytes".to_vec());
+            assert_eq!(fs::read(&real_source).unwrap(), real_bytes);
+            assert!(path_is_absent(&dest), "no destination may be created");
+            assert!(path_is_absent(&tmp));
+            fs::remove_file(&sidecar).unwrap();
+        }
+
+        // (c) `verify_snapshot` refuses a symlinked database and a regular
+        // database with a symlinked sidecar.
+        assert_eq!(verify_snapshot(&linked_source).unwrap_err(), RepositoryError::IntegrityFailed);
+        for suffix in SQLITE_SIDECAR_SUFFIXES {
+            let sidecar = append_suffix(&real_source, suffix);
+            symlink_to(&target, &sidecar);
+            assert_eq!(
+                verify_snapshot(&real_source).unwrap_err(),
+                RepositoryError::IntegrityFailed,
+                "a symlinked {suffix} must fail verification"
+            );
+            assert!(is_symlink(&sidecar));
+            assert_eq!(fs::read(&target).unwrap(), b"sidecar-target-bytes".to_vec());
+            fs::remove_file(&sidecar).unwrap();
+        }
+        verify_snapshot(&real_source).unwrap();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_to_and_verify_snapshot_refuse_symlink_substituted_before_sqlite_open() {
+        let dir = temp_dir("snapshot-nofollow");
+        let source = dir.join("live.sqlite");
+        seeded_db(&source, "live");
+
+        // (a) The source is replaced with a symlink immediately before the
+        // read-only open: `SQLITE_OPEN_NOFOLLOW` rejects it, the target is never
+        // read, and the substituted link survives.
+        let external = dir.join("external.sqlite");
+        seeded_db(&external, "external");
+        let external_bytes = fs::read(&external).unwrap();
+        let dest = dir.join("safety.sqlite");
+        let tmp = dest.with_extension("sqlite.tmp");
+        let source_for_hook = source.clone();
+        let external_for_hook = external.clone();
+        let mut hook_ran = false;
+        assert_eq!(
+            snapshot_to_with(
+                &source,
+                &dest,
+                |stage| {
+                    if stage != SnapshotStage::BeforeOpenSource {
+                        return;
+                    }
+                    hook_ran = true;
+                    fs::remove_file(&source_for_hook).unwrap();
+                    symlink_to(&external_for_hook, &source_for_hook);
+                },
+                false,
+            )
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert!(hook_ran, "the BeforeOpenSource substitution must run");
+        assert!(is_symlink(&source), "the substituted symlink must survive");
+        assert_eq!(fs::read(&external).unwrap(), external_bytes, "the target must never be read");
+        assert!(path_is_absent(&dest), "no snapshot may be promoted");
+        assert!(path_is_absent(&tmp), "the owned staging file must be cleaned up");
+        assert!(
+            path_is_absent(&append_suffix(&external, "-journal")),
+            "the target must never be opened"
+        );
+
+        // (b) The staging path is replaced with a symlink immediately before the
+        // read-write open: the open is rejected, the target is never written,
+        // and the planted link is not this call's file, so it is preserved. A
+        // fresh regular source is used because (a) left `source` a symlink.
+        let source2 = dir.join("live2.sqlite");
+        seeded_db(&source2, "live2");
+        let dest2 = dir.join("safety2.sqlite");
+        let tmp2 = dest2.with_extension("sqlite.tmp");
+        let external2 = dir.join("external2.sqlite");
+        seeded_db(&external2, "external2");
+        let external2_bytes = fs::read(&external2).unwrap();
+        let tmp2_for_hook = tmp2.clone();
+        let external2_for_hook = external2.clone();
+        let mut hook_ran = false;
+        assert_eq!(
+            snapshot_to_with(
+                &source2,
+                &dest2,
+                |stage| {
+                    if stage != SnapshotStage::BeforeOpenDest {
+                        return;
+                    }
+                    hook_ran = true;
+                    fs::remove_file(&tmp2_for_hook).unwrap();
+                    symlink_to(&external2_for_hook, &tmp2_for_hook);
+                },
+                false,
+            )
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert!(hook_ran, "the BeforeOpenDest substitution must run");
+        assert!(is_symlink(&tmp2), "the substituted staging link must be preserved");
+        assert_eq!(fs::read_link(&tmp2).unwrap(), external2, "the planted link must keep its target");
+        assert_eq!(fs::read(&external2).unwrap(), external2_bytes, "the temp target must be untouched");
+        assert!(path_is_absent(&dest2), "nothing may be promoted");
+
+        // (c) `verify_snapshot_with` refuses a path swapped for a symlink right
+        // before its SQLite open, so the target is never read.
+        let verified = dir.join("verified.sqlite");
+        seeded_db(&verified, "verified");
+        let external3 = dir.join("external3.sqlite");
+        seeded_db(&external3, "external3");
+        let external3_bytes = fs::read(&external3).unwrap();
+        let verified_for_hook = verified.clone();
+        let external3_for_hook = external3.clone();
+        let mut hook_ran = false;
+        assert_eq!(
+            verify_snapshot_with(&verified, || {
+                hook_ran = true;
+                fs::remove_file(&verified_for_hook).unwrap();
+                symlink_to(&external3_for_hook, &verified_for_hook);
+            })
+            .unwrap_err(),
+            RepositoryError::IntegrityFailed
+        );
+        assert!(hook_ran, "the verification substitution must run");
+        assert!(is_symlink(&verified), "the substituted symlink must survive");
+        assert_eq!(fs::read(&external3).unwrap(), external3_bytes);
+        assert!(
+            path_is_absent(&append_suffix(&external3, "-wal")),
+            "the target must never be opened for verification"
+        );
+
+        // (d) A sidecar planted as a symlink between the pre-inspection and the
+        // verification open is caught by the no-follow open.
+        let verified2 = dir.join("verified2.sqlite");
+        seeded_db(&verified2, "verified2");
+        let wal_target = dir.join("wal-target");
+        fs::write(&wal_target, b"wal-target-bytes").unwrap();
+        let verified2_for_hook = verified2.clone();
+        let wal_target_for_hook = wal_target.clone();
+        let mut hook_ran = false;
+        assert_eq!(
+            verify_snapshot_with(&verified2, || {
+                hook_ran = true;
+                symlink_to(&wal_target_for_hook, &append_suffix(&verified2_for_hook, "-wal"));
+            })
+            .unwrap_err(),
+            RepositoryError::IntegrityFailed
+        );
+        assert!(hook_ran, "the sidecar substitution must run");
+        assert_eq!(fs::read(&wal_target).unwrap(), b"wal-target-bytes".to_vec());
+        assert!(is_symlink(&append_suffix(&verified2, "-wal")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn sidecar_and_marker_helpers_refuse_directories_and_unowned_replacements() {
+        let dir = temp_dir("sidecar-marker-dirs");
+        let db = dir.join("live.sqlite");
+        seeded_db(&db, "live");
+
+        // (a) `ensure_sidecars_isolated` refuses a directory at any sidecar, in
+        // both WAL-preservation modes.
+        for (suffix, name) in [("-wal", "wal"), ("-shm", "shm"), ("-journal", "journal")] {
+            let sidecar = append_suffix(&db, suffix);
+            fs::create_dir_all(&sidecar).unwrap();
+            for preserve in [true, false] {
+                assert_eq!(
+                    ensure_sidecars_isolated(&db, preserve).unwrap_err(),
+                    RepositoryError::Internal,
+                    "a directory at -{name} must be refused"
+                );
+            }
+            assert!(sidecar.is_dir(), "the directory must survive");
+            assert!(!sidecars_are_safe(&db), "a sidecar directory is unsafe");
+            fs::remove_dir_all(&sidecar).unwrap();
+        }
+        assert!(sidecars_are_safe(&db), "absent sidecars are safe");
+
+        // A regular sidecar is removed when it is ours, so a database can be
+        // opened in isolation.
+        fs::write(append_suffix(&db, "-wal"), b"wal-bytes").unwrap();
+        fs::write(append_suffix(&db, "-shm"), b"shm-bytes").unwrap();
+        assert_eq!(
+            ensure_sidecars_isolated(&db, true).unwrap_err(),
+            RepositoryError::Internal,
+            "a non-empty WAL must never be deleted when it is preserved"
+        );
+        assert_eq!(
+            fs::read(append_suffix(&db, "-wal")).unwrap(),
+            b"wal-bytes".to_vec(),
+            "the preserved WAL must survive untouched"
+        );
+        assert_eq!(
+            fs::read(append_suffix(&db, "-shm")).unwrap(),
+            b"shm-bytes".to_vec(),
+            "neither sidecar may be removed while the WAL is refused"
+        );
+        ensure_sidecars_isolated(&db, false).unwrap();
+        assert!(path_is_absent(&append_suffix(&db, "-wal")));
+        assert!(path_is_absent(&append_suffix(&db, "-shm")));
+
+        // A WAL observed empty that becomes non-empty before removal (renamed
+        // over, unlinked and recreated, or appended in place) is never deleted,
+        // and neither is the SHM.
+        let (wal, shm) = (append_suffix(&db, "-wal"), append_suffix(&db, "-shm"));
+        let substitute = dir.join("substitute-wal");
+        type WalSwap = fn(&Path, &Path);
+        let swaps: [(WalSwap, &[u8]); 3] = [
+            (|wal, sub| {
+                fs::write(sub, b"committed-wal-frames").unwrap();
+                fs::rename(sub, wal).unwrap();
+            }, b"committed-wal-frames"),
+            (|wal, _| {
+                fs::remove_file(wal).unwrap();
+                fs::write(wal, b"recreated-nonempty-wal").unwrap();
+            }, b"recreated-nonempty-wal"),
+            (|wal, _| fs::write(wal, b"appended-wal-frames").unwrap(), b"appended-wal-frames"),
+        ];
+        for (swap, expected) in swaps {
+            fs::write(&wal, b"").unwrap();
+            fs::write(&shm, b"shm-bytes").unwrap();
+            let mut hook_ran = false;
+            assert_eq!(
+                ensure_sidecars_isolated_with(&db, true, || {
+                    swap(&wal, &substitute);
+                    hook_ran = true;
+                })
+                .unwrap_err(),
+                RepositoryError::Internal
+            );
+            assert!(hook_ran);
+            assert_eq!(fs::read(&wal).unwrap(), expected.to_vec(), "the non-empty WAL must survive");
+            assert_eq!(fs::read(&shm).unwrap(), b"shm-bytes".to_vec(), "the SHM must survive");
+        }
+        fs::remove_file(&wal).unwrap();
+        fs::remove_file(&shm).unwrap();
+
+        // (b) `stash_recovery_sidecars` refuses a directory at any live or stash
+        // name without moving the sibling regular sidecars.
+        for (suffix, name) in [
+            ("-wal", "wal"),
+            ("-shm", "shm"),
+            ("-journal", "journal"),
+            (".retry-wal", "retry-wal"),
+            (".retry-shm", "retry-shm"),
+        ] {
+            let blocked = append_suffix(&db, suffix);
+            fs::create_dir_all(&blocked).unwrap();
+            if suffix != "-wal" {
+                fs::write(append_suffix(&db, "-wal"), b"wal-bytes").unwrap();
+            }
+            if suffix != "-shm" && suffix != "-wal" {
+                fs::write(append_suffix(&db, "-shm"), b"shm-bytes").unwrap();
+            }
+            assert_eq!(
+                stash_recovery_sidecars(&db).unwrap_err(),
+                RepositoryError::Internal,
+                "a directory at {name} must refuse the stash"
+            );
+            assert!(blocked.is_dir(), "the directory must survive");
+            if suffix != "-wal" {
+                assert_eq!(
+                    fs::read(append_suffix(&db, "-wal")).unwrap(),
+                    b"wal-bytes".to_vec(),
+                    "the sibling regular sidecar must not be moved"
+                );
+                fs::remove_file(append_suffix(&db, "-wal")).unwrap();
+            }
+            if suffix != "-shm" && suffix != "-wal" {
+                fs::remove_file(append_suffix(&db, "-shm")).unwrap();
+            }
+            fs::remove_dir_all(&blocked).unwrap();
+        }
+
+        // (c) `write_recovery_marker` refuses a directory, a newly arrived regular
+        // file when none was expected, and a replaced regular file when one was.
+        let marker = append_suffix(&db, ".restore-pending");
+        fs::create_dir_all(&marker).unwrap();
+        assert_eq!(
+            write_recovery_marker(&marker, None).unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert!(marker.is_dir(), "the marker directory must survive");
+        fs::remove_dir_all(&marker).unwrap();
+
+        let created_id = write_recovery_marker(&marker, None).unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"restore-pending".to_vec());
+        assert!(created_id.matches_symlink_path(&marker));
+        // Re-writing the marker this restore owns is idempotent and keeps the id.
+        let same_id = write_recovery_marker(&marker, Some(&created_id)).unwrap();
+        assert_eq!(same_id, created_id);
+        assert_eq!(fs::read(&marker).unwrap(), b"restore-pending".to_vec());
+
+        // A foreign regular file at the marker name is never adopted. The pin and
+        // the pre-created replacement guarantee a distinct identity (no inode or
+        // file-index reuse).
+        let pin = PinnedRegularFile::pin(&marker, created_id).unwrap();
+        let foreign = dir.join("foreign-marker");
+        fs::write(&foreign, b"foreign-marker").unwrap();
+        fs::remove_file(&marker).unwrap();
+        fs::rename(&foreign, &marker).unwrap();
+        assert_eq!(
+            write_recovery_marker(&marker, None).unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(fs::read(&marker).unwrap(), b"foreign-marker".to_vec());
+        assert_eq!(
+            write_recovery_marker(&marker, Some(&created_id)).unwrap_err(),
+            RepositoryError::Internal,
+            "a replaced marker must never be adopted"
+        );
+        assert_eq!(fs::read(&marker).unwrap(), b"foreign-marker".to_vec());
+
+        // (d) `remove_recovery_marker` refuses a directory, an unexpected regular
+        // file when nothing is owned, and a replaced regular file when one was.
+        assert_eq!(
+            remove_recovery_marker(&marker, None, false).unwrap_err(),
+            RepositoryError::Internal,
+            "an unexpected marker must never be deleted"
+        );
+        assert_eq!(fs::read(&marker).unwrap(), b"foreign-marker".to_vec());
+        assert_eq!(
+            remove_recovery_marker(&marker, Some(&created_id), false).unwrap_err(),
+            RepositoryError::Internal,
+            "a replaced marker must never be deleted"
+        );
+        assert_eq!(fs::read(&marker).unwrap(), b"foreign-marker".to_vec());
+
+        let dir_marker = append_suffix(&db, ".restore-pending-dir");
+        fs::create_dir_all(&dir_marker).unwrap();
+        assert_eq!(
+            remove_recovery_marker(&dir_marker, None, false).unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert!(dir_marker.is_dir(), "the directory must survive");
+        fs::remove_dir_all(&dir_marker).unwrap();
+
+        // An owned marker is removed, and a subsequent removal sees it absent.
+        drop(pin);
+        fs::remove_file(&marker).unwrap();
+        let owned_id = write_recovery_marker(&marker, None).unwrap();
+        remove_recovery_marker(&marker, Some(&owned_id), false).unwrap();
+        assert!(path_is_absent(&marker));
+        remove_recovery_marker(&marker, None, false).unwrap();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn stash_recovery_sidecars_restores_moved_sidecars_when_dest_replaced_between_passes() {
+        let dir = temp_dir("stash-replaced-dest");
+        // (a) A pre-existing regular `.retry-shm` is replaced by a distinct regular
+        // file between the passes: the stash fails, the already-moved `-wal` is
+        // restored, and the replacement is preserved untouched.
+        let db_a = dir.join("a.sqlite");
+        let (wal_a, shm_a) = (append_suffix(&db_a, "-wal"), append_suffix(&db_a, "-shm"));
+        let (retry_wal_a, retry_shm_a) = (append_suffix(&db_a, ".retry-wal"), append_suffix(&db_a, ".retry-shm"));
+        fs::write(&wal_a, b"wal-bytes").unwrap();
+        fs::write(&shm_a, b"shm-bytes").unwrap();
+        fs::write(&retry_shm_a, b"stale-retry-shm").unwrap();
+        let replacement = dir.join("replacement-shm");
+        fs::write(&replacement, b"replacement-shm-bytes").unwrap();
+        let (dest_for_hook, replacement_for_hook) = (retry_shm_a.clone(), replacement.clone());
+        assert_eq!(
+            stash_recovery_sidecars_with(&db_a, || {
+                fs::rename(&replacement_for_hook, &dest_for_hook).unwrap();
+            })
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(fs::read(&wal_a).unwrap(), b"wal-bytes".to_vec(), "the moved WAL must be restored");
+        assert!(path_is_absent(&retry_wal_a), "the stash name is free again");
+        assert_eq!(fs::read(&shm_a).unwrap(), b"shm-bytes".to_vec(), "the SHM must stay intact");
+        assert_eq!(
+            fs::read(&retry_shm_a).unwrap(),
+            b"replacement-shm-bytes".to_vec(),
+            "the replacement stash entry must survive untouched"
+        );
+
+        // (b) A brand-new regular `.retry-shm` arrives when it was absent in Pass 1:
+        // the same restore-and-preserve outcome holds.
+        let db_b = dir.join("b.sqlite");
+        let (wal_b, shm_b) = (append_suffix(&db_b, "-wal"), append_suffix(&db_b, "-shm"));
+        let (retry_wal_b, retry_shm_b) = (append_suffix(&db_b, ".retry-wal"), append_suffix(&db_b, ".retry-shm"));
+        fs::write(&wal_b, b"wal-bytes").unwrap();
+        fs::write(&shm_b, b"shm-bytes").unwrap();
+        let brand_new = dir.join("brand-new-shm");
+        fs::write(&brand_new, b"brand-new-shm-bytes").unwrap();
+        let (dest_for_hook, new_for_hook) = (retry_shm_b.clone(), brand_new.clone());
+        assert_eq!(
+            stash_recovery_sidecars_with(&db_b, || {
+                fs::rename(&new_for_hook, &dest_for_hook).unwrap();
+            })
+            .unwrap_err(),
+            RepositoryError::Internal
+        );
+        assert_eq!(fs::read(&wal_b).unwrap(), b"wal-bytes".to_vec(), "the moved WAL must be restored");
+        assert!(path_is_absent(&retry_wal_b));
+        assert_eq!(fs::read(&shm_b).unwrap(), b"shm-bytes".to_vec());
+        assert_eq!(
+            fs::read(&retry_shm_b).unwrap(),
+            b"brand-new-shm-bytes".to_vec(),
+            "a newly arrived stash entry must survive untouched"
+        );
+
+        // (c) A pre-existing `.retry-shm` is unlinked and recreated between the
+        // passes; (d) the live `-shm` is unlinked and recreated while a stale
+        // `.retry-shm` exists. The pins rule out inode reuse, so the stash fails,
+        // the moved `-wal` is restored, and every replacement survives.
+        for (case, recreate_live) in [("c", false), ("d", true)] {
+            let db = dir.join(format!("{case}.sqlite"));
+            let (wal, shm) = (append_suffix(&db, "-wal"), append_suffix(&db, "-shm"));
+            let (retry_wal, retry_shm) = (append_suffix(&db, ".retry-wal"), append_suffix(&db, ".retry-shm"));
+            fs::write(&wal, b"wal-bytes").unwrap();
+            fs::write(&shm, b"shm-bytes").unwrap();
+            fs::write(&retry_shm, b"stale-retry-shm").unwrap();
+            let (target, bytes): (&Path, &[u8]) = if recreate_live {
+                (&shm, b"recreated-live-shm")
+            } else {
+                (&retry_shm, b"recreated-retry-shm")
+            };
+            let mut hook_ran = false;
+            assert_eq!(
+                stash_recovery_sidecars_with(&db, || {
+                    fs::remove_file(target).unwrap();
+                    fs::write(target, bytes).unwrap();
+                    hook_ran = true;
+                })
+                .unwrap_err(),
+                RepositoryError::Internal
+            );
+            assert!(hook_ran);
+            assert_eq!(fs::read(&wal).unwrap(), b"wal-bytes".to_vec(), "({case}) the moved WAL must be restored");
+            assert!(path_is_absent(&retry_wal), "({case}) the stash name is free again");
+            if recreate_live {
+                assert_eq!(fs::read(&shm).unwrap(), b"recreated-live-shm".to_vec());
+                assert_eq!(fs::read(&retry_shm).unwrap(), b"stale-retry-shm".to_vec());
+            } else {
+                assert_eq!(fs::read(&shm).unwrap(), b"shm-bytes".to_vec());
+                assert_eq!(fs::read(&retry_shm).unwrap(), b"recreated-retry-shm".to_vec());
+            }
+        }
+
+        // A clean stash moves both sidecars and records their identities.
+        let db_clean = dir.join("clean.sqlite");
+        let (wal_clean, shm_clean) = (append_suffix(&db_clean, "-wal"), append_suffix(&db_clean, "-shm"));
+        fs::write(&wal_clean, b"wal-clean").unwrap();
+        fs::write(&shm_clean, b"shm-clean").unwrap();
+        let moved = stash_recovery_sidecars(&db_clean).unwrap();
+        assert!(moved.iter().all(Option::is_some));
+        assert!(path_is_absent(&wal_clean) && path_is_absent(&shm_clean));
+        assert_eq!(fs::read(append_suffix(&db_clean, ".retry-wal")).unwrap(), b"wal-clean".to_vec());
+        assert_eq!(fs::read(append_suffix(&db_clean, ".retry-shm")).unwrap(), b"shm-clean".to_vec());
+        restore_stashed_sidecars(&db_clean, moved);
+        assert_eq!(fs::read(&wal_clean).unwrap(), b"wal-clean".to_vec());
+        assert_eq!(fs::read(&shm_clean).unwrap(), b"shm-clean".to_vec());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_sidecars_isolated_refuses_symlinked_wal_shm_and_journal() {
+        let dir = temp_dir("isolate-symlinked-sidecars");
+        let db = dir.join("live.sqlite");
+        seeded_db(&db, "live");
+        let (wal, shm, journal) =
+            (append_suffix(&db, "-wal"), append_suffix(&db, "-shm"), append_suffix(&db, "-journal"));
+        let empty_target = dir.join("empty-target");
+        fs::write(&empty_target, b"").unwrap();
+        let full_target = dir.join("full-target");
+        fs::write(&full_target, b"full-target-bytes").unwrap();
+        let nowhere = dir.join("nowhere");
+
+        let refuses = |link: &Path| {
+            for preserve in [true, false] {
+                assert_eq!(
+                    ensure_sidecars_isolated(&db, preserve).unwrap_err(),
+                    RepositoryError::Internal,
+                    "a symlink at {} must be refused (preserve = {preserve})",
+                    link.display()
+                );
+                assert!(is_symlink(link), "the symlink must survive");
+            }
+            assert!(!sidecars_are_safe(&db), "a symlinked sidecar is unsafe");
+        };
+
+        // Dangling `-wal` symlink: refused, and its target is never created.
+        symlink_to(&nowhere, &wal);
+        refuses(&wal);
+        assert!(path_is_absent(&nowhere), "the dangling target must never be created");
+        fs::remove_file(&wal).unwrap();
+
+        // `-wal` symlink to an empty and to a non-empty target.
+        for target in [&empty_target, &full_target] {
+            let before = fs::read(target).unwrap();
+            symlink_to(target, &wal);
+            refuses(&wal);
+            assert_eq!(fs::read(target).unwrap(), before, "the target must be untouched");
+            fs::remove_file(&wal).unwrap();
+        }
+
+        // `-shm` symlink beside a regular `-wal`: the regular WAL is not removed.
+        fs::write(&wal, b"").unwrap();
+        symlink_to(&full_target, &shm);
+        refuses(&shm);
+        assert!(is_regular_file(&wal), "the sibling regular WAL must survive");
+        assert_eq!(fs::read(&full_target).unwrap(), b"full-target-bytes".to_vec());
+        fs::remove_file(&shm).unwrap();
+
+        // `-journal` symlink beside regular `-wal` and `-shm`: neither is removed.
+        fs::write(&shm, b"shm-bytes").unwrap();
+        symlink_to(&full_target, &journal);
+        refuses(&journal);
+        assert!(is_regular_file(&wal), "the sibling regular WAL must survive");
+        assert_eq!(fs::read(&shm).unwrap(), b"shm-bytes".to_vec(), "the sibling SHM must survive");
+        assert_eq!(fs::read(&full_target).unwrap(), b"full-target-bytes".to_vec());
+        fs::remove_file(&journal).unwrap();
+
+        assert!(sidecars_are_safe(&db), "regular sidecars are safe");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stash_and_restore_sidecars_refuse_symlinks_and_do_not_clobber() {
+        let dir = temp_dir("stash-symlinked-sidecars");
+        let db = dir.join("live.sqlite");
+        let (wal, shm) = (append_suffix(&db, "-wal"), append_suffix(&db, "-shm"));
+        let (retry_wal, retry_shm) = (append_suffix(&db, ".retry-wal"), append_suffix(&db, ".retry-shm"));
+        let target = dir.join("target");
+        fs::write(&target, b"target-bytes").unwrap();
+
+        // A symlink at any live or stash name refuses the stash before anything
+        // moves, and the sibling regular sidecars stay where they are.
+        for suffix in ["-wal", "-shm", "-journal", ".retry-wal", ".retry-shm"] {
+            let link = append_suffix(&db, suffix);
+            symlink_to(&target, &link);
+            if suffix != "-wal" {
+                fs::write(&wal, b"wal-bytes").unwrap();
+            }
+            if suffix != "-shm" {
+                fs::write(&shm, b"shm-bytes").unwrap();
+            }
+            assert_eq!(
+                stash_recovery_sidecars(&db).unwrap_err(),
+                RepositoryError::Internal,
+                "a symlink at {suffix} must refuse the stash"
+            );
+            assert!(is_symlink(&link), "the symlink at {suffix} must survive");
+            assert_eq!(fs::read(&target).unwrap(), b"target-bytes".to_vec());
+            if suffix != "-wal" {
+                assert_eq!(fs::read(&wal).unwrap(), b"wal-bytes".to_vec(), "the WAL must not move");
+                fs::remove_file(&wal).unwrap();
+            }
+            if suffix != "-shm" {
+                assert_eq!(fs::read(&shm).unwrap(), b"shm-bytes".to_vec(), "the SHM must not move");
+                fs::remove_file(&shm).unwrap();
+            }
+            for stash in [&retry_wal, &retry_shm] {
+                if stash != &link {
+                    assert!(path_is_absent(stash), "nothing may be stashed");
+                }
+            }
+            fs::remove_file(&link).unwrap();
+        }
+
+        // A dangling symlink planted at the live `-wal` after a valid stash is
+        // never clobbered: `.retry-wal` stays intact while `-shm` is restored.
+        fs::write(&wal, b"wal-bytes").unwrap();
+        fs::write(&shm, b"shm-bytes").unwrap();
+        let moved = stash_recovery_sidecars(&db).unwrap();
+        assert!(moved.iter().all(Option::is_some));
+        let nowhere = dir.join("nowhere");
+        symlink_to(&nowhere, &wal);
+        restore_stashed_sidecars(&db, moved);
+        assert!(is_symlink(&wal), "the planted symlink must not be clobbered");
+        assert!(path_is_absent(&nowhere), "the dangling target must never be created");
+        assert_eq!(fs::read(&retry_wal).unwrap(), b"wal-bytes".to_vec(), "the stash must stay intact");
+        assert_eq!(fs::read(&shm).unwrap(), b"shm-bytes".to_vec(), "the SHM must be restored");
+        assert!(path_is_absent(&retry_shm));
+        fs::remove_file(&wal).unwrap();
+        fs::remove_file(&retry_wal).unwrap();
+        fs::remove_file(&shm).unwrap();
+
+        // A `.retry-wal` replaced with a symlink after the stash is never promoted.
+        fs::write(&wal, b"wal-bytes").unwrap();
+        let moved = stash_recovery_sidecars(&db).unwrap();
+        assert!(moved[0].is_some() && moved[1].is_none());
+        fs::remove_file(&retry_wal).unwrap();
+        symlink_to(&target, &retry_wal);
+        restore_stashed_sidecars(&db, moved);
+        assert!(path_is_absent(&wal), "a symlinked stash entry must never be promoted");
+        assert!(is_symlink(&retry_wal), "the symlinked stash entry must survive");
+        assert_eq!(fs::read(&target).unwrap(), b"target-bytes".to_vec());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_marker_helpers_refuse_symlinks_and_preserve_regular_marker() {
+        let dir = temp_dir("marker-symlinks");
+        let marker = dir.join("live.sqlite.restore-pending");
+        let other = dir.join("other");
+        fs::write(&other, b"other").unwrap();
+        let other_id = FileIdentity::from_symlink_path(&other).unwrap();
+
+        // Dangling and pointing symlinks are refused by every helper; nothing is
+        // created, overwritten, or deleted.
+        let nowhere = dir.join("nowhere");
+        let target = dir.join("target");
+        fs::write(&target, b"target-bytes").unwrap();
+        for link_target in [&nowhere, &target] {
+            symlink_to(link_target, &marker);
+            assert_eq!(write_recovery_marker(&marker, None).unwrap_err(), RepositoryError::Internal);
+            assert_eq!(
+                write_recovery_marker(&marker, Some(&other_id)).unwrap_err(),
+                RepositoryError::Internal
+            );
+            assert_eq!(remove_recovery_marker(&marker, None, false).unwrap_err(), RepositoryError::Internal);
+            assert_eq!(
+                remove_recovery_marker(&marker, Some(&other_id), false).unwrap_err(),
+                RepositoryError::Internal
+            );
+            assert!(is_symlink(&marker), "the marker symlink must survive");
+            assert_eq!(&fs::read_link(&marker).unwrap(), link_target);
+            fs::remove_file(&marker).unwrap();
+        }
+        assert!(path_is_absent(&nowhere), "the dangling target must never be created");
+        assert_eq!(fs::read(&target).unwrap(), b"target-bytes".to_vec(), "the target must be untouched");
+
+        // A regular marker is created, confirmed by identity, and removed when owned.
+        let id = write_recovery_marker(&marker, None).unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"restore-pending".to_vec());
+        assert_eq!(write_recovery_marker(&marker, Some(&id)).unwrap(), id);
+        assert!(id.matches_symlink_path(&marker), "a repeated write keeps the same file");
+        remove_recovery_marker(&marker, Some(&id), false).unwrap();
+        assert!(path_is_absent(&marker));
+
+        // A failed directory sync after the unlink recreates the marker exclusively.
+        let id = write_recovery_marker(&marker, None).unwrap();
+        assert_eq!(remove_recovery_marker(&marker, Some(&id), true).unwrap_err(), RepositoryError::Internal);
+        assert!(is_regular_file(&marker), "the marker must be put back");
+        assert_eq!(fs::read(&marker).unwrap(), b"restore-pending".to_vec());
 
         let _ = fs::remove_dir_all(&dir);
     }

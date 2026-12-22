@@ -43,9 +43,10 @@ pub use pmapp_core::backup::{snapshot_to, verify_snapshot};
 // No-follow / no-clobber filesystem primitives shared with `pmapp-core`, where
 // their Unix symlink and inode behaviour is unit-tested.
 use pmapp_core::backup::{
-    clear_stale_regular_file, copy_new_synced, is_regular_file, path_is_absent, paths_alias,
-    remove_if_owned_regular_file, rename_no_clobber, sync_parent_dir, write_new_synced, FileIdentity,
-    NoClobberError,
+    append_suffix, clear_stale_regular_file, copy_new_synced, ensure_sidecars_isolated,
+    inspect_optional_regular_file, is_regular_file, path_is_absent, paths_alias, remove_if_owned_regular_file,
+    remove_recovery_marker, rename_no_clobber, restore_stashed_sidecars, sidecars_are_safe, stash_recovery_sidecars,
+    sync_parent_dir, write_new_synced, write_recovery_marker, FileIdentity, NoClobberError, PinnedRegularFile,
 };
 
 // ── Rotated recovery snapshots (E9-FR9) ────────────────────────────────────
@@ -427,13 +428,6 @@ fn cleanup_inactive_marked_retry_prior(path: &Path, fail_remove: bool, fail_meta
     }
 }
 
-/// `pmapp.sqlite` + `-wal` -> `pmapp.sqlite-wal` (whole file name).
-fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
 /// Reports whether `db_path` is a regular file, without following a symlink.
 ///
 /// `Ok(true)`: a regular file. `Ok(false)`: nothing there at all. Anything else
@@ -495,65 +489,9 @@ impl Drop for IntakePauseGuard {
     }
 }
 
-/// Removes `-wal`/`-shm`; with `preserve_nonempty_wal`, never deletes a non-empty WAL.
-fn ensure_sidecars_isolated(db_path: &Path, preserve_nonempty_wal: bool) -> Result<(), RepositoryError> {
-    let wal = append_suffix(db_path, "-wal");
-    let shm = append_suffix(db_path, "-shm");
-
-    if preserve_nonempty_wal && wal.exists() && fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(true) {
-        return Err(RepositoryError::Internal);
-    }
-
-    for sidecar in [&wal, &shm] {
-        match fs::remove_file(sidecar) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(RepositoryError::Internal),
-        }
-    }
-
-    if wal.exists() || shm.exists() {
-        return Err(RepositoryError::Internal);
-    }
-    Ok(())
-}
-
-fn write_recovery_marker(marker_path: &Path) -> Result<(), RepositoryError> {
-    write_synced(marker_path, b"restore-pending")
-}
-
-fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), RepositoryError> {
-    let mut file = fs::File::create(path).map_err(|_| RepositoryError::Internal)?;
-    file.write_all(bytes).map_err(|_| RepositoryError::Internal)?;
-    file.sync_all().map_err(|_| RepositoryError::Internal)?;
-    drop(file);
-    sync_parent_dir(path)
-}
-
 fn sync_file(path: &Path) -> Result<(), RepositoryError> {
     let file = fs::OpenOptions::new().read(true).write(true).open(path);
     file.and_then(|f| f.sync_all()).map_err(|_| RepositoryError::Internal)
-}
-
-// `sync_parent_dir` lives in `pmapp-core` with the other filesystem
-// primitives: it flushes the parent directory on Unix and is a no-op on NTFS,
-// which rejects unprivileged directory flushes.
-
-/// An unlink whose directory sync fails puts the marker back.
-fn remove_recovery_marker(marker_path: &Path, fail_sync: bool) -> Result<(), RepositoryError> {
-    match fs::remove_file(marker_path) {
-        Ok(()) if fail_sync || sync_parent_dir(marker_path).is_err() => {
-            let _ = write_recovery_marker(marker_path);
-            Err(RepositoryError::Internal)
-        }
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(RepositoryError::Internal),
-    }
-}
-
-fn remove_file_best_effort(path: &Path) {
-    let _ = fs::remove_file(path);
 }
 
 /// Writes the candidate to `staging` and returns the identity of the file it
@@ -604,7 +542,10 @@ async fn run_restore_transaction(
 
     let marker_path = crate::db::runtime::restore_recovery_marker_path(&db_path);
     let fail_marker_remove_sync = hooks.fail_marker_remove_sync;
-    let mut ctx = RestoreContext { was_open: begin.was_open, had_marker: marker_path.exists(), marker_path, fail_marker_remove_sync };
+    // `had_marker` is decided by a no-follow inspection inside the body, never
+    // by `exists()`, which reports a dangling symlink as absent.
+    let mut ctx =
+        RestoreContext { was_open: begin.was_open, had_marker: false, marker_path, marker: None, fail_marker_remove_sync };
     let restore_result = run_restore_body(&runtime, &source, &db_path, &backup_dir, &mut hooks, &mut guard, &mut ctx).await;
 
     // Success always resumes intake, even from the closed-and-paused state.
@@ -622,38 +563,38 @@ struct RestoreContext {
     was_open: bool,
     had_marker: bool,
     marker_path: PathBuf,
+    /// The recovery marker this restore owns (pre-existing or created here),
+    /// pinned so a replacement is never adopted or deleted.
+    marker: Option<PinnedRegularFile>,
     fail_marker_remove_sync: bool,
 }
 
-const STASHED_SIDECARS: [(&str, &str); 2] = [("-wal", ".retry-wal"), ("-shm", ".retry-shm")];
+impl RestoreContext {
+    fn marker_id(&self) -> Option<&FileIdentity> {
+        self.marker.as_ref().map(PinnedRegularFile::id)
+    }
 
-/// Recovery retry: moves stale sidecars aside so they can be put back.
-fn stash_recovery_sidecars(db_path: &Path) -> Result<[bool; 2], RepositoryError> {
-    let mut moved = [false; 2];
-    let mut ok = true;
-    for (i, (live, stashed)) in STASHED_SIDECARS.iter().enumerate() {
-        let (src, dst) = (append_suffix(db_path, live), append_suffix(db_path, stashed));
-        if ok && src.exists() {
-            remove_file_best_effort(&dst);
-            moved[i] = fs::rename(&src, &dst).is_ok();
-            ok = moved[i] && !src.exists();
+    /// Creates the marker exclusively, or confirms the one this restore owns.
+    fn ensure_marker(&mut self) -> Result<(), RepositoryError> {
+        let id = write_recovery_marker(&self.marker_path, self.marker_id())?;
+        if self.marker.is_none() {
+            self.marker = Some(PinnedRegularFile::pin(&self.marker_path, id).ok_or(RepositoryError::Internal)?);
         }
+        Ok(())
     }
-    if ok && sync_parent_dir(db_path).is_ok() {
-        return Ok(moved);
-    }
-    restore_stashed_sidecars(db_path, moved);
-    Err(RepositoryError::Internal)
-}
 
-fn restore_stashed_sidecars(db_path: &Path, moved: [bool; 2]) {
-    for (i, (live, stashed)) in STASHED_SIDECARS.iter().enumerate() {
-        let (live, stashed) = (append_suffix(db_path, live), append_suffix(db_path, stashed));
-        if moved[i] && stashed.exists() && !live.exists() {
-            let _ = fs::rename(&stashed, &live);
-        }
+    /// Removes the marker only while it is still the file this restore owns.
+    /// The pin stays alive through the unlink so its identity cannot recycle.
+    fn clear_marker(&mut self) -> Result<(), RepositoryError> {
+        let marker = self.marker.take();
+        let res = remove_recovery_marker(
+            &self.marker_path,
+            marker.as_ref().map(PinnedRegularFile::id),
+            self.fail_marker_remove_sync,
+        );
+        drop(marker);
+        res
     }
-    let _ = sync_parent_dir(db_path);
 }
 
 async fn run_restore_body(
@@ -666,12 +607,18 @@ async fn run_restore_body(
     ctx: &mut RestoreContext,
 ) -> Result<(), RepositoryError> {
     let was_open = ctx.was_open;
-    let marked_retry = !was_open && ctx.had_marker;
 
     // Validate `db_path` *before* snapshotting: a symlink or directory must
     // never be read through. Nothing has been written yet, so an error here
     // leaves the intake state and every file exactly as they were.
     let db_present = inspect_db_path(db_path)?;
+    // Same for the marker: a symlink or directory there is refused before
+    // anything is written; a regular marker is pinned as owned by this restore.
+    if let Some(id) = inspect_optional_regular_file(&ctx.marker_path)? {
+        ctx.had_marker = true;
+        ctx.marker = Some(PinnedRegularFile::pin(&ctx.marker_path, id).ok_or(RepositoryError::Internal)?);
+    }
+    let marked_retry = !was_open && ctx.had_marker;
 
     fs::create_dir_all(backup_dir).map_err(|_| RepositoryError::Internal)?;
     let safety = backup_dir.join("restore-safety.sqlite");
@@ -706,12 +653,11 @@ async fn run_restore_body(
         Ok(present) => (present, true),
         Err(_) => (false, false),
     };
-    let mut stashed = [false; 2];
+    let mut stashed: [Option<FileIdentity>; 2] = [None; 2];
     let isolated = if marked_retry {
-        write_recovery_marker(&ctx.marker_path).is_ok()
-            && stash_recovery_sidecars(db_path).map(|moved| stashed = moved).is_ok()
+        ctx.ensure_marker().is_ok() && stash_recovery_sidecars(db_path).map(|moved| stashed = moved).is_ok()
     } else {
-        ensure_sidecars_isolated(db_path, true).is_ok() && write_recovery_marker(&ctx.marker_path).is_ok()
+        ensure_sidecars_isolated(db_path, true).is_ok() && ctx.ensure_marker().is_ok()
     };
     // Validate every swap participant before touching any of them — including
     // the prior path when `db_path` is absent, which the old `had_prior` guard
@@ -822,8 +768,9 @@ async fn run_restore_body(
     hooks.stage(RestoreStage::BeforeReopen).await;
     // An await point: revalidate the identity right before opening, so a
     // replacement installed during `BeforeReopen` is rolled back (preserving
-    // both it and the prior) instead of being opened as the candidate.
-    if !promoted_id.matches_symlink_path(db_path) {
+    // both it and the prior) instead of being opened as the candidate. A
+    // symlinked or directory sidecar is never handed to SQLite either.
+    if !promoted_id.matches_symlink_path(db_path) || !sidecars_are_safe(db_path) {
         drop(prior);
         return rollback_and_reopen(
             runtime, db_path, backup_dir, hooks, guard, ctx, had_prior, Some(promoted_id), RepositoryError::Internal,
@@ -910,14 +857,19 @@ async fn reopen_untouched_before_swap(
 ) -> RepositoryError {
     // `is_regular_file`, not `exists()`: a symlink substituted at `db_path`
     // must never be opened.
-    if ctx.was_open && is_regular_file(db_path) && runtime.open_after_restore().await.is_ok() {
+    // A symlinked or directory sidecar must never be followed by SQLite.
+    if ctx.was_open
+        && is_regular_file(db_path)
+        && sidecars_are_safe(db_path)
+        && runtime.open_after_restore().await.is_ok()
+    {
         return clear_marker_and_arm(runtime, ctx, guard).await.err().unwrap_or(RepositoryError::Internal);
     }
 
     if ctx.was_open {
-        let _ = write_recovery_marker(&ctx.marker_path);
+        let _ = ctx.ensure_marker();
         RepositoryError::restore_recovery_required()
-    } else if !ctx.had_marker && remove_recovery_marker(&ctx.marker_path, ctx.fail_marker_remove_sync).is_err() {
+    } else if !ctx.had_marker && ctx.clear_marker().is_err() {
         RepositoryError::restore_recovery_required()
     } else {
         // An earlier marker (unrecovered restore) must stay.
@@ -928,10 +880,12 @@ async fn reopen_untouched_before_swap(
 /// Clears the marker after a reopen and arms the resume, or closes on failure.
 async fn clear_marker_and_arm(
     runtime: &RepositoryRuntime,
-    ctx: &RestoreContext,
+    ctx: &mut RestoreContext,
     guard: &mut IntakePauseGuard,
 ) -> Result<(), RepositoryError> {
-    if remove_recovery_marker(&ctx.marker_path, ctx.fail_marker_remove_sync).is_err() {
+    // A marker replaced by anything this restore did not create (a foreign
+    // file, symlink, or directory) is preserved and the runtime stays closed.
+    if ctx.clear_marker().is_err() {
         let _ = runtime.close_for_restore().await;
         return Err(RepositoryError::restore_recovery_required());
     }
@@ -1046,14 +1000,15 @@ async fn rollback_and_reopen(
 async fn try_reopen_rollback(
     runtime: &RepositoryRuntime,
     db_path: &Path,
-    ctx: &RestoreContext,
+    ctx: &mut RestoreContext,
     guard: &mut IntakePauseGuard,
     promoted_id: &FileIdentity,
     cause_err: &RepositoryError,
 ) -> Option<Result<(), RepositoryError>> {
     // Only the file this rollback just promoted may be synced and opened.
-    let promoted_ok =
-        promoted_id.matches_symlink_path(db_path) && sync_file(db_path).and(sync_parent_dir(db_path)).is_ok();
+    let promoted_ok = promoted_id.matches_symlink_path(db_path)
+        && sidecars_are_safe(db_path)
+        && sync_file(db_path).and(sync_parent_dir(db_path)).is_ok();
     if promoted_ok && runtime.open_after_restore().await.is_ok() {
         // Same post-open recheck as `run_restore_body`: close a handle whose
         // file was swapped, then fall through, which removes only the file this
@@ -4411,6 +4366,263 @@ mod tests {
         assert!(path_is_absent(&append_suffix(&db_path, ".prior")));
 
         runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Installs a synchronous `work` at `at`.
+    fn hooks_at(at: RestoreStage, work: impl Fn() + Send + Sync + 'static) -> RestoreHooks {
+        let mut hooks = RestoreHooks::default();
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage == at {
+                work();
+            }
+            None
+        }));
+        hooks
+    }
+
+    fn assert_closed_and_paused(runtime: &RepositoryRuntime) {
+        assert!(!runtime.is_open(), "the runtime must stay closed");
+        assert!(runtime.is_intake_paused(), "intake must stay paused");
+    }
+
+    async fn assert_live_untouched(runtime: &RepositoryRuntime) {
+        assert!(runtime.is_open(), "a pre-close failure must leave the runtime open");
+        assert!(!runtime.is_intake_paused(), "intake must resume");
+        assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_preserves_regular_marker_replaced_at_before_reopen() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-marker-replaced").await;
+        let package = build_valid_package(&dir);
+        let marker = marker_of(&db_path);
+        let foreign = dir.join("foreign-marker");
+        let (marker_for_hook, foreign_for_hook) = (marker.clone(), foreign.clone());
+        // The replacement exists before the marker is unlinked, so its identity
+        // is guaranteed distinct on every filesystem.
+        let hooks = hooks_at(RestoreStage::BeforeReopen, move || {
+            fs::write(&foreign_for_hook, b"foreign-marker").unwrap();
+            fs::remove_file(&marker_for_hook).unwrap();
+            fs::rename(&foreign_for_hook, &marker_for_hook).unwrap();
+        });
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert_closed_and_paused(&runtime);
+        assert_eq!(fs::read(&marker).unwrap(), b"foreign-marker".to_vec(), "the foreign marker must survive");
+        assert!(path_is_absent(&foreign));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_from_candidate_refuses_directory_at_marker_safety_and_journal_sidecar() {
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-dir-entries").await;
+        let package = build_valid_package(&dir);
+        let marker = marker_of(&db_path);
+        let safety = backup_dir.join("restore-safety.sqlite");
+
+        // (a) A directory at the marker fails before the snapshot.
+        fs::create_dir_all(&marker).unwrap();
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir).await.unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert_live_untouched(&runtime).await;
+        assert!(marker.is_dir(), "the marker directory must survive");
+        assert!(path_is_absent(&safety), "no snapshot may be taken");
+        fs::remove_dir_all(&marker).unwrap();
+
+        // The same refusal leaves a closed runtime closed.
+        let closed_dir = dir.join("closed");
+        fs::create_dir_all(&closed_dir).unwrap();
+        let closed_db = closed_dir.join("live.sqlite");
+        seeded_runtime_db(&closed_db);
+        fs::create_dir_all(marker_of(&closed_db)).unwrap();
+        let closed = RepositoryRuntime::new(closed_db.clone());
+        let err = restore_from_candidate(&closed, &package, &closed_db, &closed_dir.join("backups"))
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!closed.is_open(), "a closed runtime must stay closed");
+        assert!(marker_of(&closed_db).is_dir());
+
+        // (b) A directory at the safety snapshot or its temp name fails before close.
+        for blocked in [safety.clone(), backup_dir.join("restore-safety.sqlite.tmp")] {
+            fs::create_dir_all(&blocked).unwrap();
+            let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir).await.unwrap_err();
+            assert_eq!(err, RepositoryError::Internal);
+            assert_live_untouched(&runtime).await;
+            assert!(blocked.is_dir(), "the directory must survive");
+            assert!(path_is_absent(&marker));
+            fs::remove_dir_all(&blocked).unwrap();
+        }
+
+        // (c) A directory planted at `-journal` after close is never removed and
+        // SQLite is never reopened beside it.
+        let journal = append_suffix(&db_path, "-journal");
+        let journal_for_hook = journal.clone();
+        let hooks = hooks_at(RestoreStage::AfterClose, move || fs::create_dir_all(&journal_for_hook).unwrap());
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert_closed_and_paused(&runtime);
+        assert!(is_regular_file(&db_path), "the live database must stay in place");
+        assert!(journal.is_dir(), "the journal directory must survive");
+
+        // (d) A directory replacing the marker at BeforeReopen is preserved.
+        let (dir2, db_path2, backup_dir2, runtime2) = live_runtime("restore-dir-marker-reopen").await;
+        let marker2 = marker_of(&db_path2);
+        let marker_for_hook = marker2.clone();
+        let hooks = hooks_at(RestoreStage::BeforeReopen, move || {
+            fs::remove_file(&marker_for_hook).unwrap();
+            fs::create_dir_all(&marker_for_hook).unwrap();
+        });
+        let err = restore_from_candidate_with_hooks(&runtime2, &package, &db_path2, &backup_dir2, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert_closed_and_paused(&runtime2);
+        assert!(marker2.is_dir(), "the marker directory must survive");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_refuses_symlinked_safety_snapshot_target() {
+        use std::os::unix::fs::symlink;
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-symlink-safety").await;
+        let package = build_valid_package(&dir);
+        fs::create_dir_all(&backup_dir).unwrap();
+
+        // A symlink at the safety snapshot name.
+        let external = dir.join("external-safety");
+        fs::write(&external, b"external-safety-bytes").unwrap();
+        let safety = backup_dir.join("restore-safety.sqlite");
+        symlink(&external, &safety).unwrap();
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir).await.unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert_live_untouched(&runtime).await;
+        assert!(fs::symlink_metadata(&safety).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&safety).unwrap(), external);
+        assert_eq!(fs::read(&external).unwrap(), b"external-safety-bytes".to_vec());
+        fs::remove_file(&safety).unwrap();
+
+        // A dangling symlink at the safety temp name.
+        let nowhere = dir.join("nowhere");
+        let tmp = backup_dir.join("restore-safety.sqlite.tmp");
+        symlink(&nowhere, &tmp).unwrap();
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir).await.unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert_live_untouched(&runtime).await;
+        assert!(fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink());
+        assert!(path_is_absent(&nowhere), "the dangling target must never be created");
+        assert!(path_is_absent(&safety));
+        assert!(path_is_absent(&marker_of(&db_path)));
+
+        runtime.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_refuses_symlinked_recovery_marker() {
+        use std::os::unix::fs::symlink;
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-symlink-marker").await;
+        let package = build_valid_package(&dir);
+        let marker = marker_of(&db_path);
+        let target = dir.join("marker-target");
+        fs::write(&target, b"marker-target-bytes").unwrap();
+
+        // (a) A pre-existing marker symlink fails before the snapshot.
+        symlink(&target, &marker).unwrap();
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir).await.unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert_live_untouched(&runtime).await;
+        assert!(fs::symlink_metadata(&marker).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"marker-target-bytes".to_vec());
+        assert!(path_is_absent(&backup_dir.join("restore-safety.sqlite")), "no snapshot may be taken");
+        fs::remove_file(&marker).unwrap();
+
+        // (b) A symlink replacing the owned marker at BeforeReopen is preserved.
+        let (marker_for_hook, target_for_hook) = (marker.clone(), target.clone());
+        let hooks = hooks_at(RestoreStage::BeforeReopen, move || {
+            fs::remove_file(&marker_for_hook).unwrap();
+            symlink(&target_for_hook, &marker_for_hook).unwrap();
+        });
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert_closed_and_paused(&runtime);
+        assert!(fs::symlink_metadata(&marker).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&marker).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"marker-target-bytes".to_vec());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_from_candidate_refuses_symlinked_wal_shm_and_journal_sidecars() {
+        use std::os::unix::fs::symlink;
+        // (a) A symlink planted at a live sidecar after close is never followed,
+        // deleted, or handed to SQLite.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let (dir, db_path, backup_dir, runtime) = live_runtime(&format!("restore-symlink{suffix}")).await;
+            let package = build_valid_package(&dir);
+            let target = dir.join("sidecar-target");
+            fs::write(&target, b"sidecar-target-bytes").unwrap();
+            let link = append_suffix(&db_path, suffix);
+            let (link_for_hook, target_for_hook) = (link.clone(), target.clone());
+            let hooks = hooks_at(RestoreStage::AfterClose, move || {
+                if fs::symlink_metadata(&link_for_hook).is_ok() {
+                    fs::remove_file(&link_for_hook).unwrap();
+                }
+                symlink(&target_for_hook, &link_for_hook).unwrap();
+            });
+            let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+                .await
+                .unwrap_err();
+            assert_eq!(err, RepositoryError::restore_recovery_required(), "{suffix}");
+            assert_closed_and_paused(&runtime);
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "{suffix} link must survive");
+            assert_eq!(fs::read_link(&link).unwrap(), target);
+            assert_eq!(fs::read(&target).unwrap(), b"sidecar-target-bytes".to_vec(), "{suffix} target untouched");
+            assert!(is_regular_file(&db_path), "the live database must stay in place");
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        // (b) A marked retry refuses a symlinked `.retry-wal` before moving the
+        // regular `-wal`.
+        let dir = temp_dir("restore-symlink-retry-wal");
+        let db_path = dir.join("live.sqlite");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        seeded_runtime_db(&db_path);
+        fs::write(marker_of(&db_path), b"restore-pending").unwrap();
+        let wal = append_suffix(&db_path, "-wal");
+        fs::write(&wal, b"interrupted-wal").unwrap();
+        let target = dir.join("retry-target");
+        fs::write(&target, b"retry-target-bytes").unwrap();
+        let retry_wal = append_suffix(&db_path, ".retry-wal");
+        symlink(&target, &retry_wal).unwrap();
+        let package = build_valid_package(&dir);
+
+        let runtime = RepositoryRuntime::new(db_path.clone());
+        assert_eq!(runtime.open().await.unwrap_err(), RepositoryError::restore_recovery_required());
+        let err = restore_from_candidate(&runtime, &package, &db_path, &backup_dir).await.unwrap_err();
+        assert_eq!(err, RepositoryError::Internal);
+        assert!(!runtime.is_open());
+        assert_eq!(fs::read(&wal).unwrap(), b"interrupted-wal".to_vec(), "the regular WAL must stay");
+        assert!(is_regular_file(&marker_of(&db_path)), "the marker must stay");
+        assert!(fs::symlink_metadata(&retry_wal).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"retry-target-bytes".to_vec());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
