@@ -331,6 +331,84 @@ describe('workspace phone layout: the shared date axis renders fewer ticks', () 
   });
 });
 
+/*
+ * Acceptance-criteria column (FP-ca922b82): the table gained a seventh column,
+ * so the widths are rebalanced to 100% and the criteria cell gets its own pixel
+ * budget at the narrowest table width. A multi-digit count must wrap inside
+ * that cell rather than overprint the planned-window column beside it.
+ */
+describe('workspace overview table: acceptance-criteria column', () => {
+  const desktop = desktopPart(VIEW_CSS);
+  const block = phoneBlock(VIEW_CSS);
+
+  const COLUMN_WIDTHS: readonly (readonly [string, string])[] = [
+    ['.pm-theme-col--name', '19%'],
+    ['.pm-theme-col--weight', '7%'],
+    ['.pm-theme-col--status', '18%'],
+    ['.pm-theme-col--points', '8%'],
+    ['.pm-theme-col--criteria', '11%'],
+    ['.pm-theme-col--timeline', '24%'],
+    ['.pm-theme-col--risk', '13%'],
+  ];
+
+  /** The percentage declared by a column rule, as a number. */
+  function widthPercent(css: string, selector: string): number {
+    const match = ruleFor(css, selector).match(/width:\s*([0-9.]+)%/);
+    expect(match, `${selector} must declare a percentage width`).not.toBeNull();
+    return Number(match![1]);
+  }
+
+  /** The pixel `min-width` of the theme grid, from the desktop or phone rules. */
+  function gridMinWidth(css: string): number {
+    const match = ruleFor(css, '.pm-theme-grid').match(/min-width:\s*([0-9.]+)px/);
+    expect(match, '.pm-theme-grid must declare a pixel min-width').not.toBeNull();
+    return Number(match![1]);
+  }
+
+  it('keeps all seven column widths summing to 100%', () => {
+    const total = COLUMN_WIDTHS.reduce((sum, [, width]) => sum + Number(width.replace('%', '')), 0);
+    expect(total).toBe(100);
+    for (const [selector, width] of COLUMN_WIDTHS) {
+      expect(widthPercent(desktop, selector)).toBe(Number(width.replace('%', '')));
+    }
+  });
+
+  it('reserves at least 110px for the criteria column at the phone table width', () => {
+    const phoneMinWidth = gridMinWidth(block);
+    expect(phoneMinWidth).toBeLessThanOrEqual(gridMinWidth(desktop) + 0);
+    const criteriaCell = (widthPercent(desktop, '.pm-theme-col--criteria') / 100) * phoneMinWidth;
+    expect(criteriaCell).toBeGreaterThanOrEqual(110);
+  });
+
+  it('lets a multi-digit count wrap inside the criteria cell instead of overprinting the timeline', () => {
+    expectDeclared(
+      desktop,
+      '.pm-workspace-ac',
+      'display: inline-block;',
+      'box-sizing: border-box;',
+      'max-width: 100%;',
+    );
+    expectDeclared(
+      desktop,
+      '.pm-theme-col--criteria .pm-workspace-ac',
+      'max-width: 100%;',
+      'white-space: normal;',
+      'overflow-wrap: anywhere;',
+    );
+  });
+
+  it('renders the badge inside the criteria cell, immediately before the timeline cell', () => {
+    expect(VIEW_TSX).toContain('<td className="pm-theme-col pm-theme-col--criteria">');
+    expect(VIEW_TSX).toContain('<AcceptanceCriteriaBadge count={theme.acceptanceCriteria} />');
+    expect(VIEW_TSX.indexOf('pm-theme-col--criteria')).toBeLessThan(
+      VIEW_TSX.indexOf('pm-theme-col--timeline">'),
+    );
+    // The non-sortable header keeps the shared header label style.
+    expect(VIEW_TSX).toContain('<span className="pm-theme-col__label">{column.label}</span>');
+    expectDeclared(desktop, '.pm-workspace-sr-only', 'clip-path: inset(50%);');
+  });
+});
+
 describe('workspace phone layout: existing hooks and accessible names survive', () => {
   it('keeps every selector and label the browser suite drives', () => {
     expect(VIEW_TSX).toContain('className="pm-theme-row" data-theme-id={theme.themeId}');

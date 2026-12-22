@@ -358,12 +358,13 @@
 
 .pm-theme-grid {
   width: 100%;
-  min-width: 1040px;
+  min-width: 1160px;
   border-collapse: collapse;
   table-layout: fixed;
 }
 
-.pm-theme-grid__caption {
+.pm-theme-grid__caption,
+.pm-workspace-sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -389,7 +390,7 @@
 }
 
 .pm-theme-col--name {
-  width: 22%;
+  width: 19%;
 }
 
 .pm-theme-col--weight {
@@ -397,19 +398,26 @@
 }
 
 .pm-theme-col--status {
-  width: 19%;
+  width: 18%;
 }
 
 .pm-theme-col--points {
   width: 8%;
 }
 
+/* Acceptance criteria: enough room for a count and its badge at the table's
+   minimum width, so the badge wraps inside its own cell rather than spilling
+   into the planned-window column. */
+.pm-theme-col--criteria {
+  width: 11%;
+}
+
 .pm-theme-col--timeline {
-  width: 30%;
+  width: 24%;
 }
 
 .pm-theme-col--risk {
-  width: 14%;
+  width: 13%;
 }
 
 .pm-theme-col--weight,
@@ -450,6 +458,58 @@
 
 .pm-theme-sort__icon {
   color: var(--pm-text-muted);
+}
+
+/* Non-sortable header cell label, matching the sort buttons' typography. */
+.pm-theme-col__label {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--pm-space-1) 0;
+  color: var(--pm-text-secondary);
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Acceptance-criteria readiness badge (project card + theme row). */
+.pm-workspace-ac {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 1px var(--pm-space-2);
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-sm);
+  background-color: var(--pm-canvas);
+  color: var(--pm-text-secondary);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.pm-workspace-ac--complete {
+  border-color: color-mix(in oklch, var(--pm-success) 42%, transparent);
+  background-color: color-mix(in oklch, var(--pm-success) 14%, var(--pm-surface));
+  color: var(--pm-success);
+}
+
+.pm-workspace-ac--complete .pm-fig {
+  /* The card's figure rule would otherwise recolour a complete badge; the
+     success tone wins so the card and the theme row read the same. */
+  color: inherit;
+}
+
+.pm-workspace-ac--none {
+  color: var(--pm-text-muted);
+}
+
+/* Inside the fixed-width criteria cell a large count ("1234/1500 AC") wraps
+   within the cell instead of protruding into the planned window. */
+.pm-theme-col--criteria .pm-workspace-ac {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 [aria-sort='ascending'] .pm-theme-sort,
@@ -602,7 +662,7 @@
   }
 
   .pm-theme-grid {
-    min-width: 920px;
+    min-width: 1060px;
   }
 
   .pm-theme-col--name {

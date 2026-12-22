@@ -9,6 +9,7 @@ import {
   projectWorkspaceProjectRow,
   projectWorkspaceOverview,
   SUPPORTED_PROJECT_COUNT,
+  tallyAcceptanceCriteria,
 } from './workspace-overview.projection';
 import { attributeNodesToNearestTheme } from '../../domain/analysis/theme-attribution.policy';
 import type { WorkspaceProjectRow } from '../../contracts/workspace-overview';
@@ -559,5 +560,184 @@ describe('workspace-overview timeline span projection (Story 24.2)', () => {
 
     const bucket = grouped.get(T1) ?? [];
     expect(bucket.map((f) => f.featureId)).toEqual([F9]);
+  });
+});
+
+describe('workspace-overview acceptance-criteria projection (FP-ca922b82)', () => {
+  const AC1 = '019ffe00-0000-7000-8000-000000000070';
+  const AC2 = '019ffe00-0000-7000-8000-000000000071';
+  const AC3 = '019ffe00-0000-7000-8000-000000000072';
+  const AC4 = '019ffe00-0000-7000-8000-000000000073';
+  const AC5 = '019ffe00-0000-7000-8000-000000000074';
+  const AC6 = '019ffe00-0000-7000-8000-000000000075';
+  const AC7 = '019ffe00-0000-7000-8000-000000000076';
+  const AC8 = '019ffe00-0000-7000-8000-000000000077';
+  const C1 = '019ffe00-0000-7000-8000-000000000080';
+  const F3 = '019ffe00-0000-7000-8000-000000000081';
+  const F4 = '019ffe00-0000-7000-8000-000000000082';
+  const T3 = '019ffe00-0000-7000-8000-000000000083';
+  const FT = '019ffe00-0000-7000-8000-000000000084';
+
+  const input = (nodes: readonly ReturnType<typeof n>[]): ProjectAnalysisInput => ({
+    projectId: P1,
+    projectName: 'Alpha',
+    projectRevision: 1,
+    nodes,
+    phases: [],
+    unlockEdges: [],
+    dismissals: [],
+  });
+
+  const themeOf = (row: WorkspaceProjectRow, themeId: string) =>
+    row.themes.find((t) => t.themeId === themeId)!;
+
+  it('counts direct AcceptanceCriterion children of Features for project and themes, frozen', () => {
+    const row = projectWorkspaceProjectRow(
+      input([
+        n({ id: V1, projectId: P1, nodeType: 'Vision', title: 'Vision' }),
+        n({ id: T1, projectId: P1, parentId: V1, nodeType: 'Theme', title: 'Theme A' }),
+        n({ id: F1, projectId: P1, parentId: T1, nodeType: 'Feature', title: 'F1' }),
+        n({ id: AC1, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'AC 1', completed: true }),
+        n({ id: AC2, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'AC 2', completed: false }),
+        n({ id: F2, projectId: P1, parentId: T1, nodeType: 'Feature', title: 'F2' }),
+        n({ id: AC3, projectId: P1, parentId: F2, nodeType: 'AcceptanceCriterion', title: 'AC 3', completed: true }),
+        n({ id: AC4, projectId: P1, parentId: F2, nodeType: 'AcceptanceCriterion', title: 'AC 4', completed: true }),
+      ]),
+    );
+
+    expect(row.acceptanceCriteria).toEqual({ completed: 3, total: 4 });
+    expect(themeOf(row, T1).acceptanceCriteria).toEqual({ completed: 3, total: 4 });
+    expect(Object.isFrozen(row.acceptanceCriteria)).toBe(true);
+    expect(Object.isFrozen(themeOf(row, T1).acceptanceCriteria)).toBe(true);
+  });
+
+  it('ignores criteria attached to non-Feature nodes and root-level criteria', () => {
+    const row = projectWorkspaceProjectRow(
+      input([
+        n({ id: V1, projectId: P1, nodeType: 'Vision', title: 'Vision' }),
+        n({ id: AC1, projectId: P1, parentId: V1, nodeType: 'AcceptanceCriterion', title: 'On vision', completed: true }),
+        n({ id: T1, projectId: P1, parentId: V1, nodeType: 'Theme', title: 'Theme A' }),
+        n({ id: AC2, projectId: P1, parentId: T1, nodeType: 'AcceptanceCriterion', title: 'On theme', completed: true }),
+        n({ id: C1, projectId: P1, parentId: T1, nodeType: 'Component', title: 'Component' }),
+        n({ id: AC3, projectId: P1, parentId: C1, nodeType: 'AcceptanceCriterion', title: 'On component', completed: true }),
+        n({ id: AC4, projectId: P1, parentId: null, nodeType: 'AcceptanceCriterion', title: 'Root criterion' }),
+        n({ id: AC5, projectId: P1, parentId: V1, nodeType: null, title: 'Untyped parent' }),
+        n({ id: AC6, projectId: P1, parentId: AC5, nodeType: 'AcceptanceCriterion', title: 'On untyped', completed: true }),
+      ]),
+    );
+
+    expect(row.acceptanceCriteria).toEqual({ completed: 0, total: 0 });
+    expect(themeOf(row, T1).acceptanceCriteria).toEqual({ completed: 0, total: 0 });
+  });
+
+  it('counts only direct criteria: grandchild criteria under another criterion are ignored', () => {
+    const row = projectWorkspaceProjectRow(
+      input([
+        n({ id: T1, projectId: P1, nodeType: 'Theme', title: 'Theme A' }),
+        n({ id: F1, projectId: P1, parentId: T1, nodeType: 'Feature', title: 'F1' }),
+        n({ id: AC1, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'Direct', completed: true }),
+        n({ id: AC2, projectId: P1, parentId: AC1, nodeType: 'AcceptanceCriterion', title: 'Nested', completed: false }),
+      ]),
+    );
+
+    expect(row.acceptanceCriteria).toEqual({ completed: 1, total: 1 });
+    expect(themeOf(row, T1).acceptanceCriteria).toEqual({ completed: 1, total: 1 });
+  });
+
+  it('ignores non-criteria children of a Feature and counts a nested Feature once', () => {
+    const row = projectWorkspaceProjectRow(
+      input([
+        n({ id: T1, projectId: P1, nodeType: 'Theme', title: 'Theme A' }),
+        n({ id: F1, projectId: P1, parentId: T1, nodeType: 'Feature', title: 'Outer' }),
+        n({ id: AC1, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'Outer AC', completed: true }),
+        // A completed Component is not a criterion, even with completed: true.
+        n({ id: C1, projectId: P1, parentId: F1, nodeType: 'Component', title: 'Not a criterion', completed: true }),
+        n({ id: F3, projectId: P1, parentId: F1, nodeType: 'Feature', title: 'Inner' }),
+        n({ id: AC2, projectId: P1, parentId: F3, nodeType: 'AcceptanceCriterion', title: 'Inner AC', completed: false }),
+      ]),
+    );
+
+    expect(row.acceptanceCriteria).toEqual({ completed: 1, total: 2 });
+    expect(themeOf(row, T1).acceptanceCriteria).toEqual({ completed: 1, total: 2 });
+  });
+
+  it('adds unattributed Features to the project total only', () => {
+    const row = projectWorkspaceProjectRow(
+      input([
+        n({ id: V1, projectId: P1, nodeType: 'Vision', title: 'Vision' }),
+        n({ id: T1, projectId: P1, parentId: V1, nodeType: 'Theme', title: 'Theme A' }),
+        n({ id: F1, projectId: P1, parentId: T1, nodeType: 'Feature', title: 'Attributed' }),
+        n({ id: AC1, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'AC 1', completed: true }),
+        n({ id: AC2, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'AC 2' }),
+        // Feature directly under the Vision: no Theme ancestor.
+        n({ id: F2, projectId: P1, parentId: V1, nodeType: 'Feature', title: 'Unattributed' }),
+        n({ id: AC3, projectId: P1, parentId: F2, nodeType: 'AcceptanceCriterion', title: 'AC 3', completed: true }),
+        n({ id: AC4, projectId: P1, parentId: F2, nodeType: 'AcceptanceCriterion', title: 'AC 4', completed: true }),
+      ]),
+    );
+
+    expect(themeOf(row, T1).acceptanceCriteria).toEqual({ completed: 1, total: 2 });
+    expect(row.acceptanceCriteria).toEqual({ completed: 3, total: 4 });
+    const themeSum = row.themes.reduce((acc, t) => acc + t.acceptanceCriteria.total, 0);
+    expect(row.acceptanceCriteria.total - themeSum).toBe(2);
+  });
+
+  it('attributes a nested Theme Feature to its nearest Theme only, counted once in the project', () => {
+    const row = projectWorkspaceProjectRow(
+      input([
+        n({ id: V1, projectId: P1, nodeType: 'Vision', title: 'Vision' }),
+        n({ id: T1, projectId: P1, parentId: V1, nodeType: 'Theme', title: 'Theme A' }),
+        n({ id: T3, projectId: P1, parentId: T1, nodeType: 'Theme', title: 'Theme B' }),
+        n({ id: FT, projectId: P1, parentId: T3, nodeType: 'Feature', title: 'Deep Feature' }),
+        n({ id: AC7, projectId: P1, parentId: FT, nodeType: 'AcceptanceCriterion', title: 'AC 7', completed: true }),
+        n({ id: AC8, projectId: P1, parentId: FT, nodeType: 'AcceptanceCriterion', title: 'AC 8' }),
+      ]),
+    );
+
+    expect(themeOf(row, T3).acceptanceCriteria).toEqual({ completed: 1, total: 2 });
+    expect(themeOf(row, T1).acceptanceCriteria).toEqual({ completed: 0, total: 0 });
+    expect(row.acceptanceCriteria).toEqual({ completed: 1, total: 2 });
+  });
+
+  it('reports zero counts for themes and projects with no criteria', () => {
+    const row = projectWorkspaceProjectRow(
+      input([
+        n({ id: V1, projectId: P1, nodeType: 'Vision', title: 'Vision' }),
+        n({ id: T1, projectId: P1, parentId: V1, nodeType: 'Theme', title: 'Empty theme' }),
+        n({ id: F4, projectId: P1, parentId: T1, nodeType: 'Feature', title: 'Feature with no criteria' }),
+      ]),
+    );
+
+    expect(row.acceptanceCriteria).toEqual({ completed: 0, total: 0 });
+    expect(themeOf(row, T1).acceptanceCriteria).toEqual({ completed: 0, total: 0 });
+    expect(Object.isFrozen(themeOf(row, T1).acceptanceCriteria)).toBe(true);
+  });
+
+  it('is deterministic regardless of input node order', () => {
+    const nodes = [
+      n({ id: V1, projectId: P1, nodeType: 'Vision', title: 'Vision' }),
+      n({ id: T1, projectId: P1, parentId: V1, nodeType: 'Theme', title: 'Theme A' }),
+      n({ id: F1, projectId: P1, parentId: T1, nodeType: 'Feature', title: 'F1' }),
+      n({ id: AC1, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'AC 1', completed: true }),
+      n({ id: AC2, projectId: P1, parentId: F1, nodeType: 'AcceptanceCriterion', title: 'AC 2' }),
+      n({ id: F2, projectId: P1, parentId: V1, nodeType: 'Feature', title: 'Unattributed' }),
+      n({ id: AC3, projectId: P1, parentId: F2, nodeType: 'AcceptanceCriterion', title: 'AC 3', completed: true }),
+    ];
+
+    const forward = projectWorkspaceProjectRow(input(nodes));
+    const reversed = projectWorkspaceProjectRow(input([...nodes].reverse()));
+
+    expect(reversed.acceptanceCriteria).toEqual(forward.acceptanceCriteria);
+    expect(reversed.themes.map((t) => t.acceptanceCriteria)).toEqual(
+      forward.themes.map((t) => t.acceptanceCriteria),
+    );
+  });
+
+  it('tallies a Feature id once even when it is listed twice', () => {
+    const counts = new Map([[F1, Object.freeze({ completed: 1, total: 3 })]]);
+    const tally = tallyAcceptanceCriteria([F1, F1], counts);
+    expect(tally).toEqual({ completed: 1, total: 3 });
+    expect(Object.isFrozen(tally)).toBe(true);
+    expect(tallyAcceptanceCriteria([F2], counts)).toEqual({ completed: 0, total: 0 });
   });
 });

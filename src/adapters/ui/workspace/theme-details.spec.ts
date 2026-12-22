@@ -56,6 +56,7 @@ function theme(
       delivered: features.filter((f) => f.deliveryStatus === 'delivered').length,
     }),
     points: Object.freeze({ done: 0, total: 0, unestimated: 0 }),
+    acceptanceCriteria: Object.freeze({ completed: 0, total: 0 }),
     features,
     ...overrides,
   });

@@ -44,6 +44,16 @@ export interface WorkspacePoints {
   readonly unestimated: number;
 }
 
+/**
+ * Derived acceptance-criteria completion counts over a set of Features.
+ * Counts only direct `AcceptanceCriterion` children of each Feature and is
+ * never persisted.
+ */
+export interface WorkspaceAcceptanceCriteriaCounts {
+  readonly completed: number;
+  readonly total: number;
+}
+
 export interface WorkspaceFeatureRow {
   readonly featureId: string;
   readonly title: string;
@@ -70,6 +80,8 @@ export interface WorkspaceThemeRow {
   /** Feature delivery-status buckets for this theme's attributed Features. */
   readonly statusCounts: WorkspaceStatusCounts;
   readonly points: WorkspacePoints;
+  /** Acceptance-criteria coverage over this theme's attributed Features. */
+  readonly acceptanceCriteria: WorkspaceAcceptanceCriteriaCounts;
   /**
    * This theme's Features, pre-order (containment/document order), each once.
    * Bounded presentation data for the expandable read-only details.
@@ -87,6 +99,11 @@ export interface WorkspaceProjectRow {
   /** Project-wide Feature status buckets, including unattributed Features. */
   readonly statusCounts: WorkspaceStatusCounts;
   readonly points: WorkspacePoints;
+  /**
+   * Project-wide acceptance-criteria coverage, including unattributed
+   * Features' direct criteria.
+   */
+  readonly acceptanceCriteria: WorkspaceAcceptanceCriteriaCounts;
   /**
    * Features whose nearest Theme ancestor is null. Non-zero only when project
    * totals exceed the sum of the displayed theme buckets (AC 24.1-2).

@@ -22,6 +22,7 @@ import type {
   WorkspacePoints,
   WorkspaceThemeRow,
   WorkspaceFeatureRow,
+  WorkspaceAcceptanceCriteriaCounts,
 } from '../../contracts/workspace-overview';
 import {
   createWorkspaceOverviewProjection,
@@ -36,6 +37,10 @@ import { filterActiveFindings } from '../../domain/analysis/dismissal-filter.pol
 import { computeThemeRollup, computeStrategicEffortBalance } from '../../domain/analysis/strategic-balance.policy';
 import { attributeNodesToNearestTheme } from '../../domain/analysis/theme-attribution.policy';
 import { deriveNodeSchedule } from '../../domain/tree/schedule.policy';
+import {
+  countAcceptanceCriteriaByNode,
+  type AcceptanceCriteriaCount,
+} from '../forecast/sprint-board-projection';
 
 export interface ProjectAnalysisInput {
   readonly projectId: string;
@@ -172,6 +177,30 @@ export function tallyPoints(
   return Object.freeze({ done, total, unestimated });
 }
 
+/**
+ * Acceptance-criteria coverage over a set of Features. Only a Feature's direct
+ * `AcceptanceCriterion` children count (the canonical rule, already applied by
+ * `countAcceptanceCriteriaByNode`), so a Feature's criteria are counted once
+ * however many times its id is listed. Frozen, derived, never persisted.
+ */
+export function tallyAcceptanceCriteria(
+  featureIds: readonly string[],
+  criteriaByNode: ReadonlyMap<string, AcceptanceCriteriaCount>,
+): WorkspaceAcceptanceCriteriaCounts {
+  const seen = new Set<string>();
+  let completed = 0;
+  let total = 0;
+  for (const id of featureIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const entry = criteriaByNode.get(id);
+    if (!entry) continue;
+    completed += entry.completed;
+    total += entry.total;
+  }
+  return Object.freeze({ completed, total });
+}
+
 function freezeCounts(counts: {
   notStarted: number;
   inProgress: number;
@@ -224,6 +253,10 @@ export function projectWorkspaceProjectRow(input: ProjectAnalysisInput): Workspa
   }
 
   const featuresByTheme = groupFeaturesByTheme(nodes, attribution);
+  // Acceptance-criteria counts per node, in one pass over the tree. Rolled up
+  // over Feature ids only, so criteria hanging off any other node type are
+  // ignored (AC FP-ca922b82).
+  const criteriaByNode = countAcceptanceCriteriaByNode(nodes);
 
   const themes: WorkspaceThemeRow[] = rollup.map((row) => {
     const themeNode = findNode(nodes, row.themeId);
@@ -315,6 +348,12 @@ export function projectWorkspaceProjectRow(input: ProjectAnalysisInput): Workspa
       points: tallyPoints(
         featureNodes.filter((n) => attribution.get(n.id) === row.themeId),
       ),
+      // Only this theme's attributed Features count; unattributed Features
+      // reach the project total alone.
+      acceptanceCriteria: tallyAcceptanceCriteria(
+        themeFeatures.map((f) => f.featureId),
+        criteriaByNode,
+      ),
       features: Object.freeze(themeFeatures),
     });
   });
@@ -336,6 +375,12 @@ export function projectWorkspaceProjectRow(input: ProjectAnalysisInput): Workspa
     featureCount: featureNodes.length,
     statusCounts: freezeCounts(projectTally),
     points: tallyPoints(featureNodes),
+    // Every Feature contributes its direct criteria once, unattributed ones
+    // included, so the project total is honest against the theme rows.
+    acceptanceCriteria: tallyAcceptanceCriteria(
+      featureNodes.map((f) => f.id),
+      criteriaByNode,
+    ),
     unattributedFeatureCount,
     openFindingCount,
     coverage: Object.freeze({

@@ -12,6 +12,7 @@ function fakeRow(projectId: string, revision: number): WorkspaceProjectRow {
     featureCount: 0,
     statusCounts: Object.freeze({ notStarted: 0, inProgress: 0, delivered: 0 }),
     points: Object.freeze({ done: 0, total: 0, unestimated: 0 }),
+    acceptanceCriteria: Object.freeze({ completed: 0, total: 0 }),
     unattributedFeatureCount: 0,
     openFindingCount: 0,
     coverage: Object.freeze({ weightCoveragePercentage: 0, effortCoveragePercentage: 0, scheduleCoveragePercentage: 0 }),

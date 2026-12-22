@@ -18,6 +18,7 @@ function theme(themeName: string, overrides: Partial<WorkspaceThemeRow> = {}): W
     findingCounts: { orphan: 0, sequencing: 0, effort: 0 },
     statusCounts: { notStarted: 4, inProgress: 0, delivered: 0 },
     points: { done: 0, total: 0, unestimated: 0 },
+    acceptanceCriteria: Object.freeze({ completed: 0, total: 0 }),
     features: [],
     ...overrides,
   };

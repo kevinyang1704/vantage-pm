@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
+  WorkspaceAcceptanceCriteriaCounts,
   WorkspaceOverviewProjection,
   WorkspacePoints,
   WorkspaceProjectRow,
   WorkspaceThemeRow,
 } from '../../../contracts/workspace-overview';
+import { formatAcceptanceCriteriaReadiness } from '../../../application/forecast/sprint-board-projection';
 import { DeleteProjectDialog } from './delete-project-dialog';
 import { CoherenceChips } from './coherence-chips';
 import { encodeCoherenceChips } from './coherence.encoding';
@@ -78,6 +80,35 @@ function pointsPhrase(points: WorkspacePoints): string {
   return `${points.done} of ${points.total} points done`;
 }
 
+/**
+ * Acceptance-criteria readiness on a project card or theme row. The visible
+ * abbreviation (`2/4 AC`) is hidden from assistive tech and paired with the
+ * spoken phrase, so a screen reader announces the full sentence once; `title`
+ * carries the same phrase for a pointer. Both are read-only derived counts.
+ */
+function AcceptanceCriteriaBadge({
+  count,
+  className,
+}: {
+  count: WorkspaceAcceptanceCriteriaCounts;
+  className?: string;
+}): React.ReactElement {
+  const ac = formatAcceptanceCriteriaReadiness(count);
+  return (
+    <span
+      className={['pm-workspace-ac', `pm-workspace-ac--${ac.state}`, className]
+        .filter(Boolean)
+        .join(' ')}
+      title={ac.ariaLabel}
+    >
+      <span className={ac.state === 'none' ? undefined : 'pm-fig'} aria-hidden="true">
+        {ac.label}
+      </span>
+      <span className="pm-workspace-sr-only">{ac.ariaLabel}</span>
+    </span>
+  );
+}
+
 function ProjectDeliverySummary({ project }: { project: WorkspaceProjectRow }): React.ReactElement {
   return (
     <p className="pm-project-card-summary">
@@ -96,6 +127,10 @@ function ProjectDeliverySummary({ project }: { project: WorkspaceProjectRow }): 
           <span className="pm-fig">{project.points.total}</span> points done
         </span>
       )}
+      <AcceptanceCriteriaBadge
+        count={project.acceptanceCriteria}
+        className="pm-project-card-count pm-project-card-count--ac"
+      />
       {project.openFindingCount > 0 ? (
         <span className="pm-flag-count-chip pm-flag-count-chip--has-flags">
           {riskCountPhrase(project.openFindingCount)}
@@ -117,13 +152,23 @@ function ProjectDeliverySummary({ project }: { project: WorkspaceProjectRow }): 
 type SortKey = 'theme' | 'weight' | 'status' | 'points' | 'window' | 'risk';
 type SortState = Readonly<{ key: SortKey; direction: 'ascending' | 'descending' }> | null;
 
-const SORT_COLUMNS: readonly { key: SortKey; label: string; className: string }[] = [
-  { key: 'theme', label: 'Theme', className: 'pm-theme-col--name' },
-  { key: 'weight', label: 'Weight', className: 'pm-theme-col--weight' },
-  { key: 'status', label: 'Feature status', className: 'pm-theme-col--status' },
-  { key: 'points', label: 'Points', className: 'pm-theme-col--points' },
-  { key: 'window', label: 'Planned window', className: 'pm-theme-col--timeline' },
-  { key: 'risk', label: 'Risk', className: 'pm-theme-col--risk' },
+type ThemeColumn =
+  | { readonly id: SortKey; readonly sortable: true; readonly label: string; readonly className: string }
+  | { readonly id: 'criteria'; readonly sortable: false; readonly label: string; readonly className: string };
+
+/**
+ * Column definitions in display order. `criteria` is a read-only derived figure
+ * with nothing to order by, so it is rendered as a plain header cell while the
+ * other columns keep their sort button (SortKey and `sortThemes` unchanged).
+ */
+const THEME_COLUMNS: readonly ThemeColumn[] = [
+  { id: 'theme', sortable: true, label: 'Theme', className: 'pm-theme-col--name' },
+  { id: 'weight', sortable: true, label: 'Weight', className: 'pm-theme-col--weight' },
+  { id: 'status', sortable: true, label: 'Feature status', className: 'pm-theme-col--status' },
+  { id: 'points', sortable: true, label: 'Points', className: 'pm-theme-col--points' },
+  { id: 'criteria', sortable: false, label: 'Criteria', className: 'pm-theme-col--criteria' },
+  { id: 'window', sortable: true, label: 'Planned window', className: 'pm-theme-col--timeline' },
+  { id: 'risk', sortable: true, label: 'Risk', className: 'pm-theme-col--risk' },
 ];
 
 /** Sort value for a theme row; `null` always sorts last whatever the direction. */
@@ -465,11 +510,22 @@ export function WorkspaceOverview({
                         <caption className="pm-theme-grid__caption">Delivery by theme</caption>
                         <thead>
                           <tr className="pm-theme-row pm-theme-row--header">
-                            {SORT_COLUMNS.map((column) => {
-                              const direction = sort?.key === column.key ? sort.direction : 'none';
+                            {THEME_COLUMNS.map((column) => {
+                              if (!column.sortable) {
+                                return (
+                                  <th
+                                    key={column.id}
+                                    scope="col"
+                                    className={`pm-theme-col ${column.className}`}
+                                  >
+                                    <span className="pm-theme-col__label">{column.label}</span>
+                                  </th>
+                                );
+                              }
+                              const direction = sort?.key === column.id ? sort.direction : 'none';
                               return (
                                 <th
-                                  key={column.key}
+                                  key={column.id}
                                   scope="col"
                                   className={`pm-theme-col ${column.className}`}
                                   aria-sort={direction}
@@ -477,12 +533,12 @@ export function WorkspaceOverview({
                                   <button
                                     type="button"
                                     className="pm-theme-sort"
-                                    onClick={() => cycleSort(column.key)}
+                                    onClick={() => cycleSort(column.id)}
                                   >
                                     {column.label}
                                     <SortIcon direction={direction} />
                                   </button>
-                                  {column.key === 'window' &&
+                                  {column.id === 'window' &&
                                     (domain ? (
                                       <ThemeTimelineAxis
                                         domain={domain}
@@ -582,6 +638,10 @@ export function WorkspaceOverview({
                                     )}
                                   </td>
 
+                                  <td className="pm-theme-col pm-theme-col--criteria">
+                                    <AcceptanceCriteriaBadge count={theme.acceptanceCriteria} />
+                                  </td>
+
                                   <td className="pm-theme-col pm-theme-col--timeline">
                                     {domain ? (
                                       <ThemeTimelineLane
@@ -617,7 +677,7 @@ export function WorkspaceOverview({
                                 </tr>
                                 {theme.featureCount > 0 && (
                                   <tr className="pm-theme-details-row" hidden={!isOpen}>
-                                    <td colSpan={SORT_COLUMNS.length}>
+                                    <td colSpan={THEME_COLUMNS.length}>
                                       <ThemeDetailsPanel
                                         projectId={project.projectId}
                                         theme={theme}
