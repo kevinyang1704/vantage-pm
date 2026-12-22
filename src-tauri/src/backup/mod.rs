@@ -4369,6 +4369,286 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Independent capability probe for POSIX-delete semantics, kept local to
+    /// this crate: it opens a disposable probe file, holds an external reader
+    /// with `FILE_SHARE_DELETE`, and calls `SetFileInformationByHandle` with
+    /// `FileDispositionInfoEx` through a separate `DELETE` handle. It never
+    /// goes through `pmapp_core`'s delete path, so the answer describes the
+    /// volume and the OS build instead of the code under test.
+    #[cfg(windows)]
+    fn probe_posix_delete_supported(dir: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+        const FILE_DISPOSITION_INFO_EX_CLASS: i32 = 21;
+        const FILE_DISPOSITION_FLAG_DELETE: u32 = 1;
+        const FILE_DISPOSITION_FLAG_POSIX_SEMANTICS: u32 = 2;
+        /// `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`,
+        /// `ERROR_INVALID_PARAMETER`, `ERROR_CALL_NOT_IMPLEMENTED`,
+        /// `ERROR_INVALID_LEVEL`.
+        const UNSUPPORTED_OS_ERRORS: [i32; 5] = [1, 50, 87, 120, 124];
+
+        #[repr(C)]
+        struct FileDispositionInfoEx {
+            flags: u32,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetFileInformationByHandle(
+                file: *mut core::ffi::c_void,
+                file_information_class: i32,
+                file_information: *const core::ffi::c_void,
+                buffer_size: u32,
+            ) -> i32;
+        }
+
+        let probe = dir.join("posix-delete-probe");
+        let _ = fs::remove_file(&probe);
+        fs::write(&probe, b"probe").unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&probe)
+            .unwrap();
+        let delete_handle = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&probe)
+            .unwrap();
+        let info = FileDispositionInfoEx {
+            flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: `delete_handle` owns a valid handle for the call and `info`
+        // is a live buffer of the size passed.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                delete_handle.as_raw_handle(),
+                FILE_DISPOSITION_INFO_EX_CLASS,
+                (&info as *const FileDispositionInfoEx).cast(),
+                std::mem::size_of::<FileDispositionInfoEx>() as u32,
+            )
+        };
+        if ok == 0 {
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            drop(delete_handle);
+            drop(reader);
+            let _ = fs::remove_file(&probe);
+            assert!(
+                UNSUPPORTED_OS_ERRORS.contains(&code),
+                "the POSIX-delete probe may only fail as unsupported, got OS error {code}"
+            );
+            return false;
+        }
+        drop(delete_handle);
+        let unlinked = path_is_absent(&probe);
+        drop(reader);
+        let _ = fs::remove_file(&probe);
+        unlinked
+    }
+
+    /// A rollback that cannot unlink a promoted candidate because an external
+    /// reader holds it with `FILE_SHARE_DELETE` still reopens the live database
+    /// on volumes with POSIX delete. On volumes without it the rollback must
+    /// fail closed, keeping both `.prior` and the delete-pending `db_path`. A
+    /// reader without `FILE_SHARE_DELETE` keeps failing closed everywhere.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn restore_from_candidate_rolls_back_when_candidate_held_with_share_delete_on_windows() {
+        use std::io::{Read, Seek};
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+
+        fn read_header(file: &mut fs::File) -> Vec<u8> {
+            file.seek(std::io::SeekFrom::Start(0)).unwrap();
+            let mut header = vec![0u8; SQLITE_HEADER.len()];
+            file.read_exact(&mut header).unwrap();
+            header
+        }
+
+        // Case 1: the reader shares delete access, so only POSIX-delete
+        // semantics free the `db_path` directory entry while it is open.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-candidate-shared-delete").await;
+        let posix_supported = probe_posix_delete_supported(&dir);
+        let package = build_future_schema_package(&dir);
+        let prior = append_suffix(&db_path, ".prior");
+        let held: Arc<std::sync::Mutex<Option<fs::File>>> = Arc::new(std::sync::Mutex::new(None));
+
+        let mut hooks = RestoreHooks::default();
+        let (hook_db, hook_held) = (db_path.clone(), held.clone());
+        hooks.before_rollback = Some(Box::new(move |_prior: &Path, _safety: &Path| {
+            // An external reader (an indexer, say) holding the promoted
+            // candidate across rollback.
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .open(&hook_db)
+                .unwrap();
+            *hook_held.lock().unwrap() = Some(file);
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        if posix_supported {
+            assert_eq!(err, RepositoryError::IntegrityFailed);
+            assert!(runtime.is_open(), "the rollback must reopen the previous database");
+            assert!(!runtime.is_intake_paused(), "intake must resume after a recovered rollback");
+            assert!(!marker_of(&db_path).exists(), "a recovered rollback removes the marker");
+            assert!(
+                path_is_absent(&prior),
+                "the prior database is promoted back onto `db_path`"
+            );
+            assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Live".to_string()]);
+            let mut reader = held.lock().unwrap().take().expect("the reader handle must still be open");
+            assert_eq!(
+                read_header(&mut reader),
+                SQLITE_HEADER.to_vec(),
+                "the reader still sees the unlinked candidate, not the reopened database"
+            );
+            drop(reader);
+        } else {
+            assert_eq!(err, RepositoryError::restore_recovery_required());
+            assert_closed_and_paused(&runtime);
+            assert!(marker_of(&db_path).exists(), "the recovery marker must be kept");
+            assert!(
+                !path_is_absent(&db_path),
+                "the legacy delete leaves the candidate delete-pending while the reader is open"
+            );
+            assert!(
+                is_regular_file(&prior),
+                "the prior database must survive untouched for recovery"
+            );
+            let mut reader = held.lock().unwrap().take().expect("the reader handle must still be open");
+            assert_eq!(read_header(&mut reader), SQLITE_HEADER.to_vec());
+            drop(reader);
+            assert!(
+                path_is_absent(&db_path),
+                "the delete-pending candidate goes away once the reader closes"
+            );
+            assert!(
+                is_regular_file(&prior),
+                "the prior database still survives after the reader closes"
+            );
+        }
+
+        if runtime.is_open() {
+            runtime.close().await.unwrap();
+        }
+        let _ = held.lock().unwrap().take();
+        let _ = fs::remove_dir_all(&dir);
+
+        // Case 2: a reader without `FILE_SHARE_DELETE` fails the delete on every
+        // Windows volume, so rollback stays closed and paused.
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-candidate-no-share-delete").await;
+        let package = build_future_schema_package(&dir);
+        let prior = append_suffix(&db_path, ".prior");
+        let held: Arc<std::sync::Mutex<Option<fs::File>>> = Arc::new(std::sync::Mutex::new(None));
+        let mut hooks = RestoreHooks::default();
+        let (hook_db, hook_held) = (db_path.clone(), held.clone());
+        hooks.before_rollback = Some(Box::new(move |_prior: &Path, _safety: &Path| {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&hook_db)
+                .unwrap();
+            *hook_held.lock().unwrap() = Some(file);
+        }));
+
+        let err = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RepositoryError::restore_recovery_required());
+        assert_closed_and_paused(&runtime);
+        assert!(marker_of(&db_path).exists(), "the recovery marker must be kept");
+        assert!(!path_is_absent(&db_path), "the locked candidate must remain on disk");
+        assert!(
+            is_regular_file(&prior),
+            "the prior database must survive untouched for recovery"
+        );
+
+        let _ = held.lock().unwrap().take();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Active-prior cleanup when `FILE_SHARE_DELETE` reader holds `.prior`: on
+    /// volumes with POSIX delete the name is gone before the reader closes and
+    /// the restore succeeds; on volumes without it the restore still opens the
+    /// restored database but reports `RestoreCleanupFailed`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn restore_from_candidate_cleans_up_prior_held_with_share_delete_on_windows() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+
+        let (dir, db_path, backup_dir, runtime) = live_runtime("restore-prior-shared-delete").await;
+        let posix_supported = probe_posix_delete_supported(&dir);
+        let package = build_valid_package(&dir);
+        let prior = append_suffix(&db_path, ".prior");
+        let held: Arc<std::sync::Mutex<Option<fs::File>>> = Arc::new(std::sync::Mutex::new(None));
+
+        let mut hooks = RestoreHooks::default();
+        let (hook_prior, hook_held) = (prior.clone(), held.clone());
+        hooks.on_stage = Some(Box::new(move |stage: RestoreStage| -> Option<StageWork> {
+            if stage != RestoreStage::BeforeReopen {
+                return None;
+            }
+            // A reader holding the prior open *with* delete sharing: the handle
+            // delete succeeds, but only POSIX-delete semantics unlink the name
+            // before that reader closes.
+            let (prior, held) = (hook_prior.clone(), hook_held.clone());
+            Some(Box::pin(async move {
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .open(&prior)
+                    .unwrap();
+                *held.lock().unwrap() = Some(file);
+            }) as StageWork)
+        }));
+
+        let result = restore_from_candidate_with_hooks(&runtime, &package, &db_path, &backup_dir, hooks).await;
+        if posix_supported {
+            result.unwrap();
+            assert!(runtime.is_open(), "the restored database must stay open");
+            assert!(!runtime.is_intake_paused(), "intake must be resumed");
+            assert!(
+                path_is_absent(&prior),
+                "POSIX delete unlinks the prior name while the reader is still open"
+            );
+            assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Restored".to_string()]);
+        } else {
+            assert_eq!(result.unwrap_err(), RepositoryError::RestoreCleanupFailed);
+            assert!(runtime.is_open(), "the restored database must stay open");
+            assert!(!runtime.is_intake_paused(), "intake must be resumed");
+            assert!(
+                !path_is_absent(&prior),
+                "the legacy delete leaves the prior delete-pending while the reader is open"
+            );
+            assert_eq!(project_names(&runtime.query_projects().await.unwrap()), vec!["Restored".to_string()]);
+            drop(held.lock().unwrap().take());
+            assert!(
+                path_is_absent(&prior),
+                "the delete-pending prior goes away once the reader closes"
+            );
+        }
+
+        runtime.close().await.unwrap();
+        let _ = held.lock().unwrap().take();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Installs a synchronous `work` at `at`.
     fn hooks_at(at: RestoreStage, work: impl Fn() + Send + Sync + 'static) -> RestoreHooks {
         let mut hooks = RestoreHooks::default();

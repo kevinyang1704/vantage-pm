@@ -867,13 +867,17 @@ mod windows_identity {
     use std::io::ErrorKind;
     use std::os::windows::ffi::OsStrExt;
 
-    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+    use windows_sys::Win32::Foundation::{
+        ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL,
+        ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
-        FileDispositionInfo, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        MoveFileExW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-        FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+        FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, MoveFileExW, SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
+        FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     use super::{
@@ -954,7 +958,63 @@ mod windows_identity {
     /// Marks the file behind `file` for deletion. The handle, not the name,
     /// decides what is deleted, so a file swapped in under the same name
     /// after the handle was opened is never touched.
+    ///
+    /// POSIX-delete semantics (`FileDispositionInfoEx` with
+    /// `FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`)
+    /// are tried first: they unlink the directory entry as soon as this handle
+    /// closes, even while another handle holds the file open with
+    /// `FILE_SHARE_DELETE`. The legacy `FileDispositionInfo` request is used
+    /// only when the OS or the volume reports POSIX deletion unsupported, and
+    /// leaves the name delete-pending until the last handle closes.
     pub(super) fn delete_by_handle(file: &fs::File) -> std::io::Result<()> {
+        delete_by_handle_with(file, set_posix_delete_disposition, set_legacy_delete_disposition)
+    }
+
+    /// True only when `err` reports that the OS or the volume cannot do
+    /// POSIX-style deletion at all. Every other failure — an access-denied
+    /// handle, a lock that forbids the delete, a disk error — is a real delete
+    /// failure that the legacy request must not mask.
+    pub(super) fn is_posix_delete_unsupported(err: &std::io::Error) -> bool {
+        if err.kind() == ErrorKind::Unsupported {
+            return true;
+        }
+        matches!(
+            err.raw_os_error(),
+            Some(code)
+                if code == ERROR_INVALID_FUNCTION as i32
+                    || code == ERROR_NOT_SUPPORTED as i32
+                    || code == ERROR_INVALID_PARAMETER as i32
+                    || code == ERROR_CALL_NOT_IMPLEMENTED as i32
+                    || code == ERROR_INVALID_LEVEL as i32
+        )
+    }
+
+    /// Marks the file behind `file` for POSIX-semantics deletion, which unlinks
+    /// the directory entry when this handle closes regardless of other open
+    /// handles that shared delete access.
+    fn set_posix_delete_disposition(file: &fs::File) -> std::io::Result<()> {
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: valid handle owned by `file`; `info` outlives the call.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle() as _,
+                FileDispositionInfoEx,
+                (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Marks the file behind `file` for legacy deletion: the name stays
+    /// delete-pending until the last handle to the file closes.
+    pub(super) fn set_legacy_delete_disposition(file: &fs::File) -> std::io::Result<()> {
         let info = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: valid handle owned by `file`; `info` outlives the call.
         let ok = unsafe {
@@ -969,6 +1029,25 @@ mod windows_identity {
             Err(std::io::Error::last_os_error())
         } else {
             Ok(())
+        }
+    }
+
+    /// Deletes the file behind `file` with `try_posix`, falling back to
+    /// `try_legacy` only when POSIX deletion is unsupported here. Both delete
+    /// requests are injected so the policy is testable on any platform build.
+    pub(super) fn delete_by_handle_with<P, L>(
+        file: &fs::File,
+        try_posix: P,
+        try_legacy: L,
+    ) -> std::io::Result<()>
+    where
+        P: FnOnce(&fs::File) -> std::io::Result<()>,
+        L: FnOnce(&fs::File) -> std::io::Result<()>,
+    {
+        match try_posix(file) {
+            Ok(()) => Ok(()),
+            Err(err) if is_posix_delete_unsupported(&err) => try_legacy(file),
+            Err(err) => Err(err),
         }
     }
 
@@ -1125,7 +1204,10 @@ pub fn remove_if_owned_regular_file(path: &Path, expected: &FileIdentity) -> boo
             return false;
         }
         let deleted = windows_identity::delete_by_handle(&file).is_ok();
-        // The name goes away once this last handle closes.
+        // POSIX delete unlinks the name as soon as this handle closes, so an
+        // external reader that shared delete access cannot keep the path
+        // occupied. The legacy fallback on volumes without POSIX deletion only
+        // unlinks once the last handle to the file closes.
         drop(file);
         deleted
     }
@@ -2455,6 +2537,261 @@ mod tests {
                 None,
                 "a symlink to a hard link is still not a regular-file identity"
             );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Independent capability probe for POSIX-delete semantics: it creates a
+    /// disposable file, opens an external reader with `FILE_SHARE_DELETE`, and
+    /// asks the kernel directly for `FileDispositionInfoEx` through a separate
+    /// handle. It deliberately avoids `windows_identity::delete_by_handle` and
+    /// `remove_if_owned_regular_file`, so the answer describes the volume and
+    /// the OS build rather than the code under test.
+    #[cfg(windows)]
+    fn probe_posix_delete_supported(dir: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE,
+            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        let probe = dir.join("posix-delete-probe");
+        let _ = fs::remove_file(&probe);
+        fs::write(&probe, b"probe").unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&probe)
+            .unwrap();
+        let delete_handle = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&probe)
+            .unwrap();
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: `delete_handle` owns a valid handle for the call, and `info`
+        // is a live initialized buffer of the size passed.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                delete_handle.as_raw_handle() as _,
+                FileDispositionInfoEx,
+                (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            drop(delete_handle);
+            drop(reader);
+            let _ = fs::remove_file(&probe);
+            assert!(
+                windows_identity::is_posix_delete_unsupported(&err),
+                "the POSIX-delete probe may only fail as unsupported, got {err}"
+            );
+            return false;
+        }
+        drop(delete_handle);
+        let unlinked = path_is_absent(&probe);
+        drop(reader);
+        let _ = fs::remove_file(&probe);
+        unlinked
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_delete_by_handle_posix_unlinks_name_while_share_delete_reader_open() {
+        use std::io::Read;
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        let dir = temp_dir("windows-posix-unlink");
+        let posix_supported = probe_posix_delete_supported(&dir);
+        let original = b"candidate-bytes";
+
+        for share_mode in [
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+        ] {
+            let path = dir.join(format!("candidate-{share_mode}"));
+            let replacement = dir.join(format!("replacement-{share_mode}"));
+            let id = write_new_synced(&path, original).unwrap();
+            let mut reader = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(share_mode)
+                .open(&path)
+                .unwrap();
+
+            assert!(
+                remove_if_owned_regular_file(&path, &id),
+                "a reader with FILE_SHARE_DELETE must not stop the handle-based delete"
+            );
+
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(
+                bytes,
+                original.to_vec(),
+                "the open reader must still see the bytes of the deleted file"
+            );
+
+            if posix_supported {
+                assert!(
+                    path_is_absent(&path),
+                    "POSIX delete must unlink the name while the reader handle is still open"
+                );
+                fs::write(&replacement, b"replacement-bytes").unwrap();
+                assert!(
+                    rename_no_clobber(&replacement, &path, None).is_ok(),
+                    "the unlinked name must be free for a replacement"
+                );
+                assert_eq!(fs::read(&path).unwrap(), b"replacement-bytes".to_vec());
+            } else {
+                assert!(
+                    !path_is_absent(&path),
+                    "the legacy fallback leaves the name delete-pending until the last handle closes"
+                );
+                drop(reader);
+                assert!(
+                    path_is_absent(&path),
+                    "the name goes away once the last handle to the file closes"
+                );
+                fs::write(&replacement, b"replacement-bytes").unwrap();
+                assert!(
+                    rename_no_clobber(&replacement, &path, None).is_ok(),
+                    "the released name must accept a replacement"
+                );
+                assert_eq!(fs::read(&path).unwrap(), b"replacement-bytes".to_vec());
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_delete_by_handle_refuses_when_reader_lacks_share_delete() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let dir = temp_dir("windows-no-share-delete");
+        let path = dir.join("candidate");
+        let original = b"candidate-bytes";
+        let id = write_new_synced(&path, original).unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+
+        assert!(
+            !remove_if_owned_regular_file(&path, &id),
+            "a reader without FILE_SHARE_DELETE must refuse the handle-based delete"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original.to_vec(),
+            "a refused delete must leave the file intact"
+        );
+        assert_eq!(
+            FileIdentity::from_symlink_path(&path),
+            Some(id),
+            "the refused file keeps its identity"
+        );
+
+        drop(reader);
+        assert!(
+            remove_if_owned_regular_file(&path, &id),
+            "once the reader closes the same delete succeeds"
+        );
+        assert!(path_is_absent(&path));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_delete_by_handle_falls_back_to_legacy_only_on_unsupported_errors() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_LEVEL, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+            ERROR_SHARING_VIOLATION,
+        };
+
+        let dir = temp_dir("windows-posix-fallback");
+
+        // An unsupported POSIX delete plus a working legacy fallback: the file
+        // is still deleted through the handle.
+        let unsupported = [
+            std::io::Error::from_raw_os_error(ERROR_INVALID_FUNCTION as i32),
+            std::io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED as i32),
+            std::io::Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32),
+            std::io::Error::from_raw_os_error(ERROR_CALL_NOT_IMPLEMENTED as i32),
+            std::io::Error::from_raw_os_error(ERROR_INVALID_LEVEL as i32),
+            std::io::Error::from(ErrorKind::Unsupported),
+        ];
+        for (index, err) in unsupported.into_iter().enumerate() {
+            let path = dir.join(format!("fallback-ok-{index}"));
+            write_new_synced(&path, b"payload").unwrap();
+            let file = windows_identity::open_for_identity(&path, false, true).unwrap();
+            assert!(
+                windows_identity::delete_by_handle_with(
+                    &file,
+                    move |_| Err(err),
+                    windows_identity::set_legacy_delete_disposition,
+                )
+                .is_ok(),
+                "case {index}: an unsupported POSIX delete must fall back to the legacy delete"
+            );
+            drop(file);
+            assert!(path_is_absent(&path), "case {index}: the legacy fallback must delete the file");
+        }
+
+        // An unsupported POSIX delete plus a failing legacy fallback: the legacy
+        // error is propagated, never swallowed, and the file survives.
+        let path = dir.join("fallback-fails");
+        write_new_synced(&path, b"payload").unwrap();
+        let file = windows_identity::open_for_identity(&path, false, true).unwrap();
+        let err = windows_identity::delete_by_handle_with(
+            &file,
+            |_| Err(std::io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED as i32)),
+            |_| Err(std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED as i32),
+            "the legacy fallback error must be propagated"
+        );
+        drop(file);
+        assert!(is_regular_file(&path), "a failed delete must leave the file in place");
+        assert_eq!(fs::read(&path).unwrap(), b"payload".to_vec());
+
+        // Every other POSIX delete error is returned directly, with no legacy
+        // fallback attempt at all.
+        for (index, code) in [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION].into_iter().enumerate() {
+            let path = dir.join(format!("no-fallback-{index}"));
+            write_new_synced(&path, b"payload").unwrap();
+            let file = windows_identity::open_for_identity(&path, false, true).unwrap();
+            let err = windows_identity::delete_by_handle_with(
+                &file,
+                |_| Err(std::io::Error::from_raw_os_error(code as i32)),
+                |_| panic!("the legacy fallback must not run for a non-unsupported error"),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.raw_os_error(),
+                Some(code as i32),
+                "case {index}: the POSIX delete error must be returned unchanged"
+            );
+            drop(file);
+            assert!(is_regular_file(&path), "case {index}: the file must survive");
         }
 
         let _ = fs::remove_dir_all(&dir);
