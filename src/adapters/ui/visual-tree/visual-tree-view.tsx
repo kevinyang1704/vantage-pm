@@ -13,7 +13,7 @@ import { computeSiblingInsertion } from '../../../application/outline/create-sib
 import { useShellMode } from '../shell/responsive';
 import { positionForAppend } from '../../../domain/tree/sibling-position.policy';
 import { createUuidV7 } from '../../../../spikes/phase-0-durability/src/command-receipt';
-import { EdgeInspectionPanel } from '../edges/edge-inspection-panel';
+import { EdgeInspectionPanel, collectEdgeFindingSets } from '../edges/edge-inspection-panel';
 import { ScheduleEditorModal } from '../scheduling/schedule-editor-modal';
 import type { OutlineNodeReadModel } from '../../../application/outline/outline-read-model';
 import type { VisualNodeCardModel } from './visual-node-card.types';
@@ -359,6 +359,14 @@ export function VisualTreeView({
     return unlockEdges.filter((e) => e.sourceNodeId === selectedNodeId);
   }, [unlockEdges, selectedNodeId]);
 
+  // Both badge sets come from the whole findings list: the canvas projection
+  // deliberately leaves cycle findings out, but the inspector labels every
+  // edge it shows, including cross-theme cycle edges.
+  const edgeFindingSets = useMemo(
+    () => collectEdgeFindingSets(coherenceFindings ?? []),
+    [coherenceFindings],
+  );
+
   return (
     <div className="pm-visual-tree-view">
       <div className="pm-sr-only" aria-live="polite" aria-atomic="true">
@@ -448,7 +456,8 @@ export function VisualTreeView({
         inboundEdges={inspectedInbound}
         outboundEdges={inspectedOutbound}
         allEdges={unlockEdges}
-        violationEdgeIds={new Set(visualFindings?.violationFindingsByEdgeId.keys())}
+        violationEdgeIds={edgeFindingSets.violationEdgeIds}
+        cycleEdgeIds={edgeFindingSets.cycleEdgeIds}
         onClose={() => onCloseEdgeInspector?.()}
         onNavigateToNode={(targetId) => {
           setSelectedNodeId(targetId);

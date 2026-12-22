@@ -12,11 +12,79 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import type { CoherenceFinding } from '../../../contracts/analysis-protocol';
+import type { CoherenceFinding, UnlockCycleFinding } from '../../../contracts/analysis-protocol';
 import type { GroupedCoherenceReview } from '../../../application/review/coherence-review.projection';
 import { riskCountPhrase } from '../vocabulary';
 import { focusableWithin, useShellMode } from '../shell/responsive';
 import './coherence-review-panel.css';
+
+/** One node in an `UnlockCycle` finding's loop-closing path (A -> B -> C -> A). */
+export interface CyclePathStep {
+  readonly index: number;
+  readonly nodeId: string;
+  readonly title: string;
+  readonly isLoopClosing: boolean;
+}
+
+/**
+ * Ordered cycle-path steps for an `UnlockCycle` finding.
+ *
+ * `detectUnlockCycles` emits a loop-closing path (the first node repeats at the
+ * end), so the final step is the one that closes the loop. A finding with an
+ * empty path has no readable cycle to show, so it yields no steps and the list
+ * is omitted entirely.
+ */
+export function buildCyclePathSteps(
+  finding: Pick<UnlockCycleFinding, 'pathNodeIds' | 'pathNodeTitles'>,
+): readonly CyclePathStep[] {
+  const { pathNodeIds, pathNodeTitles } = finding;
+  if (pathNodeIds.length === 0) return Object.freeze([]);
+  const firstNodeId = pathNodeIds[0];
+  return Object.freeze(
+    pathNodeIds.map((nodeId, index) =>
+      Object.freeze({
+        index,
+        nodeId,
+        title: pathNodeTitles[index]?.trim() || '(Untitled)',
+        isLoopClosing: index > 0 && index === pathNodeIds.length - 1 && nodeId === firstNodeId,
+      }),
+    ),
+  );
+}
+
+/**
+ * The ordered, clickable path of an `UnlockCycle` finding. Each step is a
+ * native button so it is reachable by Tab and activated by Enter or Space; the
+ * separator arrows live inside the `<li>` so the `<ol>` holds list items only.
+ */
+export const CyclePathSteps: React.FC<{
+  finding: UnlockCycleFinding;
+  onFocusNode: (nodeId: string) => void;
+}> = ({ finding, onFocusNode }) => {
+  const steps = buildCyclePathSteps(finding);
+  if (steps.length === 0) return null;
+  return (
+    <ol className="pm-coherence-panel__cycle-path" aria-label="Cycle path">
+      {steps.map((step) => (
+        <li key={`${finding.id}-step-${step.index}`} className="pm-coherence-panel__cycle-step">
+          <button
+            type="button"
+            className="pm-coherence-panel__cycle-step-btn"
+            data-node-id={step.nodeId}
+            onClick={() => onFocusNode(step.nodeId)}
+          >
+            {step.title}
+          </button>
+          {step.index < steps.length - 1 && (
+            <span className="pm-coherence-panel__cycle-arrow" aria-hidden="true">
+              →
+            </span>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+};
 
 export interface CoherenceReviewPanelProps {
   isOpen: boolean;
@@ -96,7 +164,9 @@ export const CoherenceReviewPanel: React.FC<CoherenceReviewPanelProps> = ({
     <aside
       ref={panelRef}
       className="pm-coherence-panel pm-phone-panel"
-      role="complementary"
+      // Mounted inside the shell's <main>: a named region, not a nested
+      // complementary landmark (axe landmark-complementary-is-top-level).
+      role="region"
       aria-label="Coherence Review Panel"
     >
       <div className="pm-coherence-panel__header pm-phone-panel__header">
@@ -185,6 +255,9 @@ export const CoherenceReviewPanel: React.FC<CoherenceReviewPanelProps> = ({
                           {finding.title}
                         </button>
                         <p className="pm-coherence-panel__narrative">{finding.narrative}</p>
+                        {finding.kind === 'UnlockCycle' && finding.pathNodeIds.length > 0 && (
+                          <CyclePathSteps finding={finding} onFocusNode={onFocusNode} />
+                        )}
                         {finding.actionableEditPrompt && (
                           <p className="pm-coherence-panel__action-hint">
                             {finding.actionableEditPrompt}

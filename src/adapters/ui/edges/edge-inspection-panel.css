@@ -177,6 +177,7 @@
 .pm-edge-inspection-panel__edge-details {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: var(--pm-font-section-label-size);
 }
@@ -189,6 +190,17 @@
   padding: 1px 4px;
   border-radius: 3px;
   border: 1px solid var(--pm-border);
+}
+
+.pm-edge-inspection-panel__cycle-badge {
+  font-family: var(--pm-font-sans);
+  font-size: var(--pm-font-section-label-size);
+  font-weight: 600;
+  color: var(--pm-danger);
+  background: var(--pm-danger-bg);
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--pm-danger);
 }
 
 .pm-edge-inspection-panel__violation-badge {

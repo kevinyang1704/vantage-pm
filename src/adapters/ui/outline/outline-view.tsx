@@ -55,7 +55,7 @@ import {
 } from '../../../application/outline/outline-filter';
 import { findingSeverityLabel } from '../vocabulary';
 import { useShellMode } from '../shell/responsive';
-import { EdgeInspectionPanel } from '../edges/edge-inspection-panel';
+import { EdgeInspectionPanel, collectEdgeFindingSets } from '../edges/edge-inspection-panel';
 import { PhaseManagerModal } from '../phases/phase-manager-modal';
 import { ScheduleEditorModal } from '../scheduling/schedule-editor-modal';
 import { EffortWeightModal } from '../planning/effort-weight-modal';
@@ -183,6 +183,10 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
     }
     return map;
   }, [coherenceFindings]);
+  const edgeFindingSets = useMemo(
+    () => collectEdgeFindingSets(coherenceFindings),
+    [coherenceFindings],
+  );
   const [localNodes, setLocalNodes] = useState<readonly OutlineNodeReadModel[]>(model.nodes);
   const [bodyTexts, setBodyTexts] = useState<ReadonlyMap<string, string | null>>(new Map());
   const [collapsedNodeIds, setCollapsedNodeIds] = useState<ReadonlySet<string>>(
@@ -1904,6 +1908,8 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
         inboundEdges={inspectedEdges.inbound}
         outboundEdges={inspectedEdges.outbound}
         allEdges={model.unlockEdges}
+        violationEdgeIds={edgeFindingSets.violationEdgeIds}
+        cycleEdgeIds={edgeFindingSets.cycleEdgeIds}
         isOpen={isEdgeInspectorOpen}
         onClose={() => setIsEdgeInspectorOpen(false)}
         onNavigateToNode={(targetId) => {

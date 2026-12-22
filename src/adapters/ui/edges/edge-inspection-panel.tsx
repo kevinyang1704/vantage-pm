@@ -5,8 +5,70 @@
 import React, { useState, useMemo } from 'react';
 import type { UnlockEdge } from '../../../domain/edge/unlock-edge.entity';
 import type { OutlineNodeReadModel } from '../../../application/outline/outline-read-model';
+import type { CoherenceFinding } from '../../../contracts/analysis-protocol';
 import { OutlineIcon } from '../outline/outline-icons';
 import './edge-inspection-panel.css';
+
+/** The edge IDs behind the two badges this panel shows, per finding kind. */
+export interface EdgeFindingSets {
+  readonly violationEdgeIds: ReadonlySet<string>;
+  readonly cycleEdgeIds: ReadonlySet<string>;
+}
+
+/**
+ * Split coherence findings into the two edge badge sets.
+ *
+ * Sequencing conflicts name the single edge that breaks their ordering rule,
+ * while an unlock cycle names every edge along its loop — both are read from
+ * the same findings list so a panel can label an edge as either, or both.
+ */
+export function collectEdgeFindingSets(
+  findings: readonly CoherenceFinding[],
+): EdgeFindingSets {
+  const violationEdgeIds = new Set<string>();
+  const cycleEdgeIds = new Set<string>();
+  for (const finding of findings) {
+    if (
+      finding.kind === 'PhaseSequencingConflict' ||
+      finding.kind === 'DateSequencingConflict'
+    ) {
+      violationEdgeIds.add(finding.edgeId);
+    } else if (finding.kind === 'UnlockCycle') {
+      for (const edgeId of finding.edgeIds) cycleEdgeIds.add(edgeId);
+    }
+  }
+  return Object.freeze({ violationEdgeIds, cycleEdgeIds });
+}
+
+/**
+ * The status badges for one unlock edge: `Cycle` when the edge closes part of
+ * an unlock loop, `Conflict` when it breaks a sequencing rule. Both can apply
+ * to the same edge, so they render side by side rather than one replacing the
+ * other.
+ */
+export const EdgeStatusBadges: React.FC<{ isCycle: boolean; isViolation: boolean }> = ({
+  isCycle,
+  isViolation,
+}) => (
+  <>
+    {isCycle && (
+      <span
+        className="pm-edge-inspection-panel__cycle-badge"
+        title="Part of a circular unlock cycle"
+      >
+        Cycle
+      </span>
+    )}
+    {isViolation && (
+      <span
+        className="pm-edge-inspection-panel__violation-badge"
+        title="Sequencing violation detected"
+      >
+        Conflict
+      </span>
+    )}
+  </>
+);
 
 export interface EdgeInspectionPanelProps {
   currentNodeId: string | null;
@@ -15,6 +77,8 @@ export interface EdgeInspectionPanelProps {
   outboundEdges: readonly UnlockEdge[];
   allEdges?: readonly UnlockEdge[];
   violationEdgeIds?: ReadonlySet<string>;
+  cycleEdgeIds?: ReadonlySet<string>;
+  initialScope?: 'node' | 'subtree';
   isOpen: boolean;
   onClose: () => void;
   onNavigateToNode: (nodeId: string) => void;
@@ -29,13 +93,15 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
   outboundEdges,
   allEdges,
   violationEdgeIds,
+  cycleEdgeIds,
+  initialScope = 'node',
   isOpen,
   onClose,
   onNavigateToNode,
   onCreateEdge,
   onDeleteEdge,
 }) => {
-  const [scope, setScope] = useState<'node' | 'subtree'>('node');
+  const [scope, setScope] = useState<'node' | 'subtree'>(initialScope);
   const [selectedTargetNodeId, setSelectedTargetNodeId] = useState<string>('');
   const [selectedDirection, setSelectedDirection] = useState<'unlocks' | 'unlockedBy'>('unlocks');
 
@@ -104,7 +170,13 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
   };
 
   return (
-    <aside className="pm-edge-inspection-panel" aria-label="Unlock Edge Inspector">
+    <aside
+      className="pm-edge-inspection-panel"
+      // Mounted inside the shell's <main>: a named region, not a nested
+      // complementary landmark (axe landmark-complementary-is-top-level).
+      role="region"
+      aria-label="Unlock Edge Inspector"
+    >
       <div className="pm-edge-inspection-panel__header">
         <h2 className="pm-edge-inspection-panel__title">
           <span className="pm-edge-inspection-panel__icon">
@@ -163,7 +235,6 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
               {subtreeEdges.map((edge) => {
                 const src = nodeMap.get(edge.sourceNodeId);
                 const tgt = nodeMap.get(edge.targetNodeId);
-                const isViolation = violationEdgeIds?.has(edge.id);
                 return (
                   <li key={edge.id} className="pm-edge-inspection-panel__item pm-edge-inspection-panel__item--subtree">
                     <div className="pm-edge-inspection-panel__item-main">
@@ -188,11 +259,10 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
                       </div>
                       <div className="pm-edge-inspection-panel__edge-details">
                         {renderNodeMetaBadge(tgt)}
-                        {isViolation && (
-                          <span className="pm-edge-inspection-panel__violation-badge" title="Sequencing violation detected">
-                            Conflict
-                          </span>
-                        )}
+                        <EdgeStatusBadges
+                          isCycle={cycleEdgeIds?.has(edge.id) ?? false}
+                          isViolation={violationEdgeIds?.has(edge.id) ?? false}
+                        />
                       </div>
                     </div>
                     <button
@@ -221,7 +291,6 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
               <ul className="pm-edge-inspection-panel__list">
                 {inboundEdges.map((edge) => {
                   const src = nodeMap.get(edge.sourceNodeId);
-                  const isViolation = violationEdgeIds?.has(edge.id);
                   return (
                     <li key={edge.id} className="pm-edge-inspection-panel__item">
                       <div className="pm-edge-inspection-panel__item-main">
@@ -235,11 +304,10 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
                         </button>
                         <div className="pm-edge-inspection-panel__edge-details">
                           {renderNodeMetaBadge(src)}
-                          {isViolation && (
-                            <span className="pm-edge-inspection-panel__violation-badge" title="Sequencing violation detected">
-                              Conflict
-                            </span>
-                          )}
+                          <EdgeStatusBadges
+                            isCycle={cycleEdgeIds?.has(edge.id) ?? false}
+                            isViolation={violationEdgeIds?.has(edge.id) ?? false}
+                          />
                         </div>
                       </div>
                       <button
@@ -267,7 +335,6 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
               <ul className="pm-edge-inspection-panel__list">
                 {outboundEdges.map((edge) => {
                   const tgt = nodeMap.get(edge.targetNodeId);
-                  const isViolation = violationEdgeIds?.has(edge.id);
                   return (
                     <li key={edge.id} className="pm-edge-inspection-panel__item">
                       <div className="pm-edge-inspection-panel__item-main">
@@ -281,11 +348,10 @@ export const EdgeInspectionPanel: React.FC<EdgeInspectionPanelProps> = ({
                         </button>
                         <div className="pm-edge-inspection-panel__edge-details">
                           {renderNodeMetaBadge(tgt)}
-                          {isViolation && (
-                            <span className="pm-edge-inspection-panel__violation-badge" title="Sequencing violation detected">
-                              Conflict
-                            </span>
-                          )}
+                          <EdgeStatusBadges
+                            isCycle={cycleEdgeIds?.has(edge.id) ?? false}
+                            isViolation={violationEdgeIds?.has(edge.id) ?? false}
+                          />
                         </div>
                       </div>
                       <button
