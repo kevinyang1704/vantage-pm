@@ -1166,27 +1166,76 @@ pub(crate) fn open_connection(
     })
 }
 
-/// Upsert-key (`ON CONFLICT`, prepared not run) and column probes over every product and local-file table.
-const REQUIRED_SCHEMA_PROBES: [&str; 18] = [
-    "SELECT id, name, position FROM workspaces",
+/// Column and `ON CONFLICT` uniqueness probes over every product, local-file,
+/// collaboration, and recovery table. Each statement is prepared, never
+/// executed, so a candidate that kept every column but lost a primary or unique
+/// key the runtime writes target is refused before inspection or restore.
+const REQUIRED_SCHEMA_PROBES: [&str; 32] = [
+    "INSERT INTO workspaces(id, name, position) VALUES(?1, ?2, ?3) ON CONFLICT(id) DO NOTHING",
     "INSERT INTO app_settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO NOTHING",
     "INSERT INTO projects(id, name, revision, workspace_id) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
-    "SELECT command_id, project_id, command_type, base_revision, target_revision, result_json, actor_id FROM product_command_receipt",
-    "SELECT id, project_id, name, position FROM phases",
-    "SELECT id, project_id, parent_id, title, body_text, position, node_type, start_date, end_date, duration_days, schedule_source_mode, completed, effort_points, effort_points_done, strategic_weight, phase_id, delivery_status FROM nodes",
+    "INSERT INTO product_command_receipt(command_id, project_id, command_type, base_revision, target_revision, result_json, actor_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(command_id) DO NOTHING",
+    "INSERT INTO phases(id, project_id, name, position) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO phases(id, project_id, name, position) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id, project_id) DO NOTHING",
+    "INSERT INTO nodes(id, project_id, parent_id, title, body_text, position, node_type, start_date, end_date, duration_days, schedule_source_mode, completed, effort_points, effort_points_done, strategic_weight, phase_id, delivery_status) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO nodes(id, project_id, position) VALUES(?1, ?2, ?3) ON CONFLICT(id, project_id) DO NOTHING",
+    "INSERT INTO nodes(id, project_id, parent_id, position) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, IFNULL(parent_id, ''), position) DO NOTHING",
     "INSERT INTO node_custom_fields(project_id, node_id, field_key, field_value) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, node_id, field_key) DO NOTHING",
     "INSERT INTO type_template_fields(project_id, node_type, field_key, field_label, position) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(project_id, node_type, field_key) DO NOTHING",
-    "SELECT id, project_id, source_node_id, target_node_id FROM unlock_edges",
+    "INSERT INTO unlock_edges(id, project_id, source_node_id, target_node_id) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO unlock_edges(id, project_id, source_node_id, target_node_id) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, source_node_id, target_node_id) DO NOTHING",
     "INSERT INTO view_state(project_id, view_id, view_state_revision, collapsed_node_ids, zoom_root_id, scroll_top, focused_theme_id, date_window_start, date_window_end, granularity, pan_x, pan_y, scale, nav_collapsed) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(project_id, view_id) DO NOTHING",
-    "SELECT project_id, finding_id, finding_kind, target_id, fingerprint, dismissed_at FROM finding_dismissals",
-    "SELECT id, project_id, affected_node_id, causal_node_id, causal_node_title, delta_days, causal_date_summary, created_at, acknowledged_at FROM affected_reasons",
-    "SELECT id, project_id, node_id, question_text, status, decision_text, position, resolved_at_iso, created_at_iso FROM node_open_questions",
+    "INSERT INTO finding_dismissals(project_id, finding_id, finding_kind, target_id, fingerprint, dismissed_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(project_id, finding_kind, target_id, fingerprint) DO NOTHING",
+    "INSERT INTO affected_reasons(id, project_id, affected_node_id, causal_node_id, causal_node_title, delta_days, causal_date_summary, created_at, acknowledged_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO node_open_questions(id, project_id, node_id, question_text, status, decision_text, position, resolved_at_iso, created_at_iso) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO NOTHING",
     "INSERT INTO forecast_plans(project_id, selected_feature_ids, parallel_groups, blocked_feature_ids, points_per_sprint, sprint_length_days, cadence, start_sprint_ordinal, start_date, policy_version, planning_level, roster, assignments, sprint_plan) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(project_id) DO NOTHING",
-    "SELECT scenario_id, project_id, label, baseline_revision, baseline_fingerprint, policy_version, created_at_iso, baseline_json, patch_json FROM forecast_scenarios",
+    "INSERT INTO forecast_scenarios(scenario_id, project_id, label, baseline_revision, baseline_fingerprint, policy_version, created_at_iso, baseline_json, patch_json) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(scenario_id) DO NOTHING",
     "INSERT INTO local_file_state(project_id, state_json) VALUES(?1, ?2) ON CONFLICT(project_id) DO NOTHING",
     "INSERT INTO local_file_recovery(project_id, snapshot_json, state_json, applied_revision) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id) DO NOTHING",
     "INSERT INTO local_file_receipt(project_id, operation_id, payload_hash, revision) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, operation_id) DO NOTHING",
+    "INSERT INTO collaboration_outbox(project_id, command_id, command_json, commit_attempt_id, queued_at_iso, group_id, group_index) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(project_id, command_id) DO NOTHING",
+    "INSERT INTO collaboration_cursor(project_id, cursor, stream_epoch, recovery_required, recovery_reason) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(project_id) DO NOTHING",
+    "INSERT INTO collaboration_outbox_quarantine(project_id, command_id, raw_json, quarantined_at_iso) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, command_id) DO NOTHING",
+    "INSERT INTO collaboration_confirmed_state(project_id, snapshot_json) VALUES(?1, ?2) ON CONFLICT(project_id) DO NOTHING",
+    "INSERT INTO collaboration_attempt_receipt(project_id, command_id, commit_attempt_id, command_json, result_json) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(project_id, command_id, commit_attempt_id) DO NOTHING",
+    "INSERT INTO collaboration_rejections(project_id, command_id, command_json, commit_attempt_id, queued_at_iso, reason) VALUES(?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(project_id, command_id) DO NOTHING",
+    "INSERT INTO collaboration_quarantine_metadata(recovery_id, project_id, command_id, metadata_json) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(recovery_id) DO NOTHING",
+    "INSERT INTO collaboration_authoritative_history(project_id, stream_epoch, server_revision, entry_json) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, stream_epoch, server_revision) DO NOTHING",
+    "INSERT INTO collaboration_recovery_envelope(project_id, envelope_json) VALUES(?1, ?2) ON CONFLICT(project_id) DO NOTHING",
+    "INSERT INTO collaboration_recovery_archive(archive_id, project_id, prior_epoch, prior_cursor, reason, archive_json, created_at_iso) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(archive_id) DO NOTHING",
 ];
+
+/// Recovery sidecar keys the runtime lets SQLite generate: inserts omit these
+/// columns, so the schema must keep true rowid-alias `INTEGER PRIMARY KEY`
+/// semantics. `ON CONFLICT` alone also prepares against `UNIQUE`, `INT
+/// PRIMARY KEY`, `INTEGER PRIMARY KEY DESC`, and `WITHOUT ROWID`, all of which
+/// would store `NULL` or fail the runtime insert.
+const GENERATED_INTEGER_PRIMARY_KEYS: [(&str, &str); 2] = [
+    ("collaboration_quarantine_metadata", "recovery_id"),
+    ("collaboration_recovery_archive", "archive_id"),
+];
+
+/// Requires `column` to be `table`'s only primary key, declared `INTEGER`, on a
+/// rowid table. SQLite builds a `pk` autoindex for every non-alias primary key
+/// (`WITHOUT ROWID`, `PRIMARY KEY DESC`, `INT PRIMARY KEY`, composite keys), so
+/// its absence is what identifies a generated rowid alias.
+fn verify_generated_integer_primary_key(conn: &Connection, table: &str, column: &str) -> Result<(), RepositoryError> {
+    fn fail<E>(_: E) -> RepositoryError { RepositoryError::IntegrityFailed }
+    let pk_columns = {
+        let mut statement = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(fail)?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(5)?))).map_err(fail)?;
+        let mut pk = Vec::new();
+        for row in rows { let (name, declared, position) = row.map_err(fail)?; if position > 0 { pk.push((name, declared)); } }
+        pk
+    };
+    if pk_columns.len() != 1 || pk_columns[0].0 != column || !pk_columns[0].1.eq_ignore_ascii_case("INTEGER") {
+        return Err(RepositoryError::IntegrityFailed);
+    }
+    let mut statement = conn.prepare(&format!("PRAGMA index_list({table})")).map_err(fail)?;
+    let origins = statement.query_map([], |row| row.get::<_, String>(3)).map_err(fail)?;
+    for origin in origins { if origin.map_err(fail)? == "pk" { return Err(RepositoryError::IntegrityFailed); } }
+    Ok(())
+}
 
 /// Verifies a disposable restore-candidate copy; returns `(original_schema_version, project_count)`.
 pub fn verify_candidate_database(candidate_path: &Path) -> Result<(i64, u64), RepositoryError> {
@@ -1206,6 +1255,7 @@ pub fn verify_candidate_database(candidate_path: &Path) -> Result<(i64, u64), Re
     let conn = conn_slot.take().ok_or(RepositoryError::IntegrityFailed)?;
     query_projects(&conn).map_err(fail)?;
     for probe in REQUIRED_SCHEMA_PROBES { conn.prepare(probe).map_err(fail)?; }
+    for (table, column) in GENERATED_INTEGER_PRIMARY_KEYS { verify_generated_integer_primary_key(&conn, table, column)?; }
     let projects: i64 = conn.query_row("SELECT COUNT(1) FROM projects", [], |row| row.get(0)).map_err(fail)?;
     drop(conn); // release before the caller removes the copy (Windows)
     Ok((original_schema_version, u64::try_from(projects).map_err(fail)?))
@@ -2068,6 +2118,48 @@ mod tests {
         conn.execute_batch(&format!("DROP TABLE {table}_old;")).unwrap();
     }
 
+    /// Rebuilds `table` from `ddl` (the `CREATE TABLE` plus any indexes it
+    /// needs) without letting SQLite rewrite other tables' foreign-key text
+    /// (`legacy_alter_table`), so a fixture loses exactly the constraint under
+    /// test and nothing else. Named indexes of the outgoing copy are dropped
+    /// first so `ddl` can recreate them.
+    fn rebuild_table_keep_references(conn: &Connection, table: &str, ddl: &str) {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;").unwrap();
+        conn.execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_old;")).unwrap();
+        let indexes = {
+            let mut statement = conn.prepare(&format!("PRAGMA index_list({table}_old)")).unwrap();
+            let names = statement
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .unwrap();
+            names
+        };
+        for name in indexes {
+            if !name.starts_with("sqlite_autoindex") {
+                conn.execute_batch(&format!("DROP INDEX IF EXISTS {name};")).unwrap();
+            }
+        }
+        conn.execute_batch(ddl).unwrap();
+        conn.execute_batch(&format!("DROP TABLE {table}_old; PRAGMA legacy_alter_table = OFF;")).unwrap();
+    }
+
+    /// Proves SQLite's own preliminary checks still pass on a mutated candidate,
+    /// so it is the schema probes (not `integrity_check` / `foreign_key_check`)
+    /// that reject each fixture.
+    fn assert_preliminary_pragmas_ok(conn: &Connection) {
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let violations = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(violations, 0);
+    }
+
     #[test]
     fn verify_candidate_database_rejects_missing_view_state_primary_key() {
         let dir = runtime_temp_dir("candidate-view-state-pk");
@@ -2186,6 +2278,511 @@ mod tests {
                 "{table}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Applies `mutate` to a fresh candidate, proves the mutation left SQLite's
+    /// own preliminary checks green, then asserts `verify_candidate_database`
+    /// refuses the copy — so it is the schema probes that reject the fixture.
+    fn assert_candidate_rejected(dir: &Path, tag: &str, mutate: impl FnOnce(&Connection)) {
+        let conn = candidate_database(dir, tag);
+        mutate(&conn);
+        assert_preliminary_pragmas_ok(&conn);
+        drop(conn);
+        assert_eq!(
+            verify_candidate_database(&dir.join(format!("candidate-{tag}.sqlite"))),
+            Err(RepositoryError::IntegrityFailed),
+            "{tag}"
+        );
+    }
+
+    /// Every product table's runtime conflict target, plus the secondary unique
+    /// keys and the expression index the write statements rely on, must be
+    /// present even when all columns are.
+    #[test]
+    fn verify_candidate_database_rejects_missing_product_primary_and_unique_keys() {
+        let dir = runtime_temp_dir("candidate-product-keys");
+
+        // Tables that keep every column but lose `PRIMARY KEY` altogether.
+        for (tag, table, ddl) in [
+            ("receipt-pk", "product_command_receipt", r#"CREATE TABLE product_command_receipt(
+            command_id      TEXT    NOT NULL,
+            project_id      TEXT    NOT NULL,
+            command_type    TEXT    NOT NULL,
+            base_revision   INTEGER NOT NULL,
+            target_revision INTEGER NOT NULL,
+            result_json     TEXT    NOT NULL,
+            actor_id        TEXT
+          )"#),
+            ("dismissals-pk", "finding_dismissals", r#"CREATE TABLE finding_dismissals(
+            project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            finding_id   TEXT NOT NULL,
+            finding_kind TEXT NOT NULL,
+            target_id    TEXT NOT NULL,
+            fingerprint  TEXT NOT NULL,
+            dismissed_at TEXT NOT NULL
+          )"#),
+            ("affected-reasons-pk", "affected_reasons", r#"CREATE TABLE affected_reasons(
+            id                  TEXT    NOT NULL,
+            project_id          TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            affected_node_id    TEXT    NOT NULL,
+            causal_node_id      TEXT    NOT NULL,
+            causal_node_title   TEXT    NOT NULL,
+            delta_days          INTEGER NOT NULL,
+            causal_date_summary TEXT    NOT NULL,
+            created_at          TEXT    NOT NULL,
+            acknowledged_at     TEXT,
+            FOREIGN KEY (affected_node_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE,
+            FOREIGN KEY (causal_node_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE
+          )"#),
+            ("open-questions-pk", "node_open_questions", r#"CREATE TABLE node_open_questions(
+            id              TEXT    NOT NULL,
+            project_id      TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            node_id         TEXT    NOT NULL,
+            question_text   TEXT    NOT NULL,
+            status          TEXT    NOT NULL CHECK(status IN ('OPEN','DECIDED')),
+            decision_text   TEXT,
+            position        INTEGER NOT NULL,
+            resolved_at_iso TEXT,
+            created_at_iso  TEXT    NOT NULL,
+            FOREIGN KEY (node_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE
+          )"#),
+            ("scenarios-pk", "forecast_scenarios", r#"CREATE TABLE forecast_scenarios(
+            scenario_id          TEXT    NOT NULL,
+            project_id           TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            label                TEXT    NOT NULL,
+            baseline_revision    INTEGER NOT NULL,
+            baseline_fingerprint TEXT    NOT NULL,
+            policy_version       TEXT    NOT NULL DEFAULT 'shared-capacity-v1',
+            created_at_iso       TEXT    NOT NULL,
+            baseline_json        TEXT    NOT NULL,
+            patch_json           TEXT    NOT NULL
+          )"#),
+        ] {
+            assert_candidate_rejected(&dir, tag, |conn| {
+                rebuild_table_keep_references(conn, table, ddl);
+            });
+        }
+
+        // `workspaces` without `PRIMARY KEY (id)`; the only foreign key that
+        // points at it is dropped so SQLite's own checks stay green.
+        assert_candidate_rejected(&dir, "workspaces-pk", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "workspaces",
+                r#"CREATE TABLE workspaces(
+                id       TEXT    NOT NULL,
+                name     TEXT    NOT NULL,
+                position INTEGER NOT NULL
+              );"#,
+            );
+            rebuild_table_keep_references(
+                conn,
+                "projects",
+                r#"CREATE TABLE projects(
+                id           TEXT PRIMARY KEY,
+                name         TEXT NOT NULL,
+                revision     INTEGER NOT NULL DEFAULT 0,
+                workspace_id TEXT
+              );
+              CREATE INDEX projects_by_workspace ON projects(workspace_id, name);"#,
+            );
+        });
+
+        // `phases` keeps `UNIQUE (id, project_id)` but loses `PRIMARY KEY (id)`;
+        // `nodes.phase_id` is the one reference to `phases(id)`, so it goes.
+        assert_candidate_rejected(&dir, "phases-pk", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "phases",
+                r#"CREATE TABLE phases(
+                id          TEXT    NOT NULL,
+                project_id  TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                name        TEXT    NOT NULL,
+                position    INTEGER NOT NULL,
+                UNIQUE (id, project_id)
+              );
+              CREATE INDEX phases_by_project ON phases(project_id, position);"#,
+            );
+            rebuild_table_keep_references(conn, "nodes", NODES_DDL_WITHOUT_PHASE_REFERENCE);
+        });
+
+        // `phases` keeps `PRIMARY KEY (id)` but loses `UNIQUE (id, project_id)`.
+        assert_candidate_rejected(&dir, "phases-project-unique", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "phases",
+                r#"CREATE TABLE phases(
+                id          TEXT    PRIMARY KEY,
+                project_id  TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                name        TEXT    NOT NULL,
+                position    INTEGER NOT NULL
+              );
+              CREATE INDEX phases_by_project ON phases(project_id, position);"#,
+            );
+        });
+
+        // `nodes` keeps `UNIQUE (id, project_id)` and the sibling-order index
+        // but loses `PRIMARY KEY (id)`.
+        assert_candidate_rejected(&dir, "nodes-pk", |conn| {
+            rebuild_table_keep_references(conn, "nodes", NODES_DDL_WITHOUT_PRIMARY_KEY);
+        });
+
+        // `nodes` keeps `PRIMARY KEY (id)` and the sibling-order index but loses
+        // `UNIQUE (id, project_id)`; every reference to that composite key is
+        // dropped so SQLite's own checks stay green.
+        assert_candidate_rejected(&dir, "nodes-project-unique", |conn| {
+            rebuild_table_keep_references(conn, "nodes", NODES_DDL_WITHOUT_COMPOSITE_UNIQUE);
+            for (table, ddl) in [
+                ("node_custom_fields", r#"CREATE TABLE node_custom_fields(
+                project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                node_id     TEXT NOT NULL,
+                field_key   TEXT NOT NULL,
+                field_value TEXT,
+                PRIMARY KEY (project_id, node_id, field_key)
+              )"#),
+                ("unlock_edges", r#"CREATE TABLE unlock_edges(
+                id              TEXT NOT NULL PRIMARY KEY,
+                project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                source_node_id  TEXT NOT NULL,
+                target_node_id  TEXT NOT NULL,
+                UNIQUE (project_id, source_node_id, target_node_id)
+              );
+              CREATE INDEX unlock_edges_by_source ON unlock_edges(project_id, source_node_id);
+              CREATE INDEX unlock_edges_by_target ON unlock_edges(project_id, target_node_id);"#),
+                ("affected_reasons", r#"CREATE TABLE affected_reasons(
+                id                  TEXT    NOT NULL PRIMARY KEY,
+                project_id          TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                affected_node_id    TEXT    NOT NULL,
+                causal_node_id      TEXT    NOT NULL,
+                causal_node_title   TEXT    NOT NULL,
+                delta_days          INTEGER NOT NULL,
+                causal_date_summary TEXT    NOT NULL,
+                created_at          TEXT    NOT NULL,
+                acknowledged_at     TEXT
+              );
+              CREATE INDEX affected_reasons_by_node ON affected_reasons(project_id, affected_node_id);"#),
+                ("node_open_questions", r#"CREATE TABLE node_open_questions(
+                id              TEXT    PRIMARY KEY,
+                project_id      TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                node_id         TEXT    NOT NULL,
+                question_text   TEXT    NOT NULL,
+                status          TEXT    NOT NULL CHECK(status IN ('OPEN','DECIDED')),
+                decision_text   TEXT,
+                position        INTEGER NOT NULL,
+                resolved_at_iso TEXT,
+                created_at_iso  TEXT    NOT NULL
+              );
+              CREATE INDEX node_open_questions_by_node
+                ON node_open_questions(project_id, node_id, position);"#),
+            ] {
+                rebuild_table_keep_references(conn, table, ddl);
+            }
+        });
+
+        // Sibling ordering: every column and both table keys stay, only the
+        // expression unique index behind `ON CONFLICT(project_id, IFNULL(parent_id, ''), position)`
+        // is dropped.
+        assert_candidate_rejected(&dir, "nodes-sibling-order", |conn| {
+            conn.execute_batch("DROP INDEX nodes_sibling_order;").unwrap();
+        });
+
+        // `unlock_edges` keeps `UNIQUE (project_id, source_node_id, target_node_id)`
+        // but loses `PRIMARY KEY (id)`.
+        assert_candidate_rejected(&dir, "unlock-edges-pk", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "unlock_edges",
+                r#"CREATE TABLE unlock_edges(
+                id              TEXT NOT NULL,
+                project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                source_node_id  TEXT NOT NULL,
+                target_node_id  TEXT NOT NULL,
+                UNIQUE (project_id, source_node_id, target_node_id),
+                FOREIGN KEY (source_node_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE,
+                FOREIGN KEY (target_node_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE
+              );
+              CREATE INDEX unlock_edges_by_source ON unlock_edges(project_id, source_node_id);
+              CREATE INDEX unlock_edges_by_target ON unlock_edges(project_id, target_node_id);"#,
+            );
+        });
+
+        // `unlock_edges` keeps `PRIMARY KEY (id)` but loses the composite unique
+        // key its dedup upsert targets.
+        assert_candidate_rejected(&dir, "unlock-edges-unique", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "unlock_edges",
+                r#"CREATE TABLE unlock_edges(
+                id              TEXT NOT NULL PRIMARY KEY,
+                project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                source_node_id  TEXT NOT NULL,
+                target_node_id  TEXT NOT NULL,
+                FOREIGN KEY (source_node_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE,
+                FOREIGN KEY (target_node_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE
+              );
+              CREATE INDEX unlock_edges_by_source ON unlock_edges(project_id, source_node_id);
+              CREATE INDEX unlock_edges_by_target ON unlock_edges(project_id, target_node_id);"#,
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `nodes` as shipped, minus only `phase_id`'s reference to `phases(id)`.
+    const NODES_DDL_WITHOUT_PHASE_REFERENCE: &str = "CREATE TABLE nodes(
+            id                   TEXT    NOT NULL,
+            project_id           TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            parent_id            TEXT,
+            title                TEXT    NOT NULL DEFAULT '',
+            body_text            TEXT,
+            position             INTEGER NOT NULL,
+            node_type            TEXT,
+            start_date           TEXT,
+            end_date             TEXT,
+            duration_days        INTEGER,
+            schedule_source_mode TEXT,
+            completed            BOOLEAN NOT NULL DEFAULT 0,
+            effort_points        INTEGER,
+            effort_points_done   INTEGER,
+            strategic_weight     INTEGER,
+            phase_id             TEXT,
+            delivery_status      TEXT,
+            PRIMARY KEY (id),
+            UNIQUE (id, project_id),
+            FOREIGN KEY (parent_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE
+          );
+          CREATE UNIQUE INDEX nodes_sibling_order
+            ON nodes(project_id, IFNULL(parent_id, ''), position);
+          CREATE INDEX nodes_by_parent ON nodes(project_id, IFNULL(parent_id, ''), position);";
+
+    /// `nodes` as shipped, minus `PRIMARY KEY (id)`.
+    const NODES_DDL_WITHOUT_PRIMARY_KEY: &str = "CREATE TABLE nodes(
+            id                   TEXT    NOT NULL,
+            project_id           TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            parent_id            TEXT,
+            title                TEXT    NOT NULL DEFAULT '',
+            body_text            TEXT,
+            position             INTEGER NOT NULL,
+            node_type            TEXT,
+            start_date           TEXT,
+            end_date             TEXT,
+            duration_days        INTEGER,
+            schedule_source_mode TEXT,
+            completed            BOOLEAN NOT NULL DEFAULT 0,
+            effort_points        INTEGER,
+            effort_points_done   INTEGER,
+            strategic_weight     INTEGER,
+            phase_id             TEXT REFERENCES phases(id),
+            delivery_status      TEXT,
+            UNIQUE (id, project_id),
+            FOREIGN KEY (parent_id, project_id) REFERENCES nodes(id, project_id) ON DELETE CASCADE
+          );
+          CREATE UNIQUE INDEX nodes_sibling_order
+            ON nodes(project_id, IFNULL(parent_id, ''), position);
+          CREATE INDEX nodes_by_parent ON nodes(project_id, IFNULL(parent_id, ''), position);";
+
+    /// `nodes` as shipped, minus `UNIQUE (id, project_id)` and the self
+    /// reference that depends on it.
+    const NODES_DDL_WITHOUT_COMPOSITE_UNIQUE: &str = "CREATE TABLE nodes(
+            id                   TEXT    NOT NULL,
+            project_id           TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            parent_id            TEXT,
+            title                TEXT    NOT NULL DEFAULT '',
+            body_text            TEXT,
+            position             INTEGER NOT NULL,
+            node_type            TEXT,
+            start_date           TEXT,
+            end_date             TEXT,
+            duration_days        INTEGER,
+            schedule_source_mode TEXT,
+            completed            BOOLEAN NOT NULL DEFAULT 0,
+            effort_points        INTEGER,
+            effort_points_done   INTEGER,
+            strategic_weight     INTEGER,
+            phase_id             TEXT REFERENCES phases(id),
+            delivery_status      TEXT,
+            PRIMARY KEY (id)
+          );
+          CREATE UNIQUE INDEX nodes_sibling_order
+            ON nodes(project_id, IFNULL(parent_id, ''), position);
+          CREATE INDEX nodes_by_parent ON nodes(project_id, IFNULL(parent_id, ''), position);";
+
+    /// The collaboration and recovery sidecars are queried and upserted on every
+    /// shared-project write, so a candidate must carry all of them, their
+    /// columns, and their conflict targets.
+    #[test]
+    fn verify_candidate_database_rejects_missing_collaboration_tables_columns_and_keys() {
+        let dir = runtime_temp_dir("candidate-collaboration");
+
+        // A dropped sidecar table is refused.
+        for (tag, table) in [
+            ("cursor-dropped", "collaboration_cursor"),
+            ("outbox-dropped", "collaboration_outbox"),
+            ("envelope-dropped", "collaboration_recovery_envelope"),
+        ] {
+            assert_candidate_rejected(&dir, tag, |conn| {
+                conn.execute_batch(&format!("DROP TABLE {table};")).unwrap();
+            });
+        }
+
+        // A dropped required column is refused, even on a table that keeps its key.
+        assert_candidate_rejected(&dir, "cursor-column", |conn| {
+            conn.execute_batch("ALTER TABLE collaboration_cursor DROP COLUMN stream_epoch;").unwrap();
+        });
+        assert_candidate_rejected(&dir, "outbox-column", |conn| {
+            conn.execute_batch("ALTER TABLE collaboration_outbox DROP COLUMN group_id;").unwrap();
+        });
+
+        // Every sidecar table intact except for its primary/unique key.
+        for (tag, table, ddl) in [
+            ("outbox-pk", "collaboration_outbox", r#"CREATE TABLE collaboration_outbox(
+            project_id        TEXT    NOT NULL,
+            command_id        TEXT    NOT NULL,
+            command_json      TEXT    NOT NULL,
+            commit_attempt_id INTEGER NOT NULL,
+            queued_at_iso     TEXT    NOT NULL,
+            group_id          TEXT,
+            group_index       INTEGER
+          )"#),
+            ("cursor-pk", "collaboration_cursor", r#"CREATE TABLE collaboration_cursor(
+            project_id        TEXT    NOT NULL,
+            cursor            INTEGER NOT NULL,
+            stream_epoch      INTEGER,
+            recovery_required INTEGER NOT NULL DEFAULT 0,
+            recovery_reason   TEXT
+          )"#),
+            ("outbox-quarantine-pk", "collaboration_outbox_quarantine", r#"CREATE TABLE collaboration_outbox_quarantine(
+            project_id         TEXT NOT NULL,
+            command_id         TEXT NOT NULL,
+            raw_json           TEXT,
+            quarantined_at_iso TEXT NOT NULL
+          )"#),
+            ("confirmed-state-pk", "collaboration_confirmed_state", r#"CREATE TABLE collaboration_confirmed_state(
+            project_id    TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL
+          )"#),
+            ("attempt-receipt-pk", "collaboration_attempt_receipt", r#"CREATE TABLE collaboration_attempt_receipt(
+            project_id        TEXT    NOT NULL,
+            command_id        TEXT    NOT NULL,
+            commit_attempt_id INTEGER NOT NULL,
+            command_json      TEXT    NOT NULL,
+            result_json       TEXT    NOT NULL
+          )"#),
+            ("rejections-pk", "collaboration_rejections", r#"CREATE TABLE collaboration_rejections(
+            project_id        TEXT    NOT NULL,
+            command_id        TEXT    NOT NULL,
+            command_json      TEXT    NOT NULL,
+            commit_attempt_id INTEGER NOT NULL,
+            queued_at_iso     TEXT    NOT NULL,
+            reason            TEXT    NOT NULL
+          );
+          CREATE INDEX collaboration_rejections_by_project ON collaboration_rejections(project_id);"#),
+            ("quarantine-metadata-pk", "collaboration_quarantine_metadata", r#"CREATE TABLE collaboration_quarantine_metadata(
+            recovery_id   INTEGER NOT NULL,
+            project_id    TEXT    NOT NULL,
+            command_id    TEXT    NOT NULL,
+            metadata_json TEXT    NOT NULL
+          )"#),
+            ("authoritative-history-pk", "collaboration_authoritative_history", r#"CREATE TABLE collaboration_authoritative_history(
+            project_id      TEXT    NOT NULL,
+            stream_epoch    INTEGER NOT NULL,
+            server_revision INTEGER NOT NULL,
+            entry_json      TEXT    NOT NULL
+          )"#),
+            ("recovery-envelope-pk", "collaboration_recovery_envelope", r#"CREATE TABLE collaboration_recovery_envelope(
+            project_id    TEXT NOT NULL,
+            envelope_json TEXT NOT NULL
+          )"#),
+            ("recovery-archive-pk", "collaboration_recovery_archive", r#"CREATE TABLE collaboration_recovery_archive(
+            archive_id     INTEGER NOT NULL,
+            project_id     TEXT    NOT NULL,
+            prior_epoch    INTEGER,
+            prior_cursor   INTEGER NOT NULL,
+            reason         TEXT    NOT NULL,
+            archive_json   TEXT    NOT NULL,
+            created_at_iso TEXT    NOT NULL
+          );
+          CREATE INDEX collaboration_recovery_archive_by_project
+            ON collaboration_recovery_archive(project_id, archive_id);"#),
+        ] {
+            assert_candidate_rejected(&dir, tag, |conn| {
+                rebuild_table_keep_references(conn, table, ddl);
+            });
+        }
+
+        // `UNIQUE` instead of a rowid alias: the `ON CONFLICT` probe prepares,
+        // but runtime inserts omit the column and would insert NULL or fail.
+        for (tag, table, ddl) in [
+            ("quarantine-metadata-unique", "collaboration_quarantine_metadata", r#"CREATE TABLE collaboration_quarantine_metadata(
+            recovery_id   INTEGER NOT NULL UNIQUE,
+            project_id    TEXT    NOT NULL,
+            command_id    TEXT    NOT NULL,
+            metadata_json TEXT    NOT NULL
+          )"#),
+            ("recovery-archive-unique", "collaboration_recovery_archive", r#"CREATE TABLE collaboration_recovery_archive(
+            archive_id     INTEGER NOT NULL UNIQUE,
+            project_id     TEXT    NOT NULL,
+            prior_epoch    INTEGER,
+            prior_cursor   INTEGER NOT NULL,
+            reason         TEXT    NOT NULL,
+            archive_json   TEXT    NOT NULL,
+            created_at_iso TEXT    NOT NULL
+          );
+          CREATE INDEX collaboration_recovery_archive_by_project
+            ON collaboration_recovery_archive(project_id, archive_id);"#),
+        ] {
+            assert_candidate_rejected(&dir, tag, |conn| {
+                rebuild_table_keep_references(conn, table, ddl);
+            });
+        }
+
+        // `INT` is not the rowid-alias type, and a `WITHOUT ROWID` primary key
+        // is not a generated rowid either — both still satisfy `ON CONFLICT`.
+        assert_candidate_rejected(&dir, "quarantine-metadata-int-pk", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "collaboration_quarantine_metadata",
+                r#"CREATE TABLE collaboration_quarantine_metadata(
+                recovery_id   INT  PRIMARY KEY,
+                project_id    TEXT NOT NULL,
+                command_id    TEXT NOT NULL,
+                metadata_json TEXT NOT NULL
+              )"#,
+            );
+        });
+        // `INTEGER PRIMARY KEY DESC` is a legacy exception: SQLite indexes it
+        // rather than aliasing the rowid, so inserts omitting it store NULL.
+        assert_candidate_rejected(&dir, "quarantine-metadata-desc-pk", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "collaboration_quarantine_metadata",
+                r#"CREATE TABLE collaboration_quarantine_metadata(
+                recovery_id   INTEGER PRIMARY KEY DESC,
+                project_id    TEXT NOT NULL,
+                command_id    TEXT NOT NULL,
+                metadata_json TEXT NOT NULL
+              )"#,
+            );
+        });
+        assert_candidate_rejected(&dir, "recovery-archive-without-rowid", |conn| {
+            rebuild_table_keep_references(
+                conn,
+                "collaboration_recovery_archive",
+                r#"CREATE TABLE collaboration_recovery_archive(
+                archive_id     INTEGER PRIMARY KEY,
+                project_id     TEXT    NOT NULL,
+                prior_epoch    INTEGER,
+                prior_cursor   INTEGER NOT NULL,
+                reason         TEXT    NOT NULL,
+                archive_json   TEXT    NOT NULL,
+                created_at_iso TEXT    NOT NULL
+              ) WITHOUT ROWID;
+              CREATE INDEX collaboration_recovery_archive_by_project
+                ON collaboration_recovery_archive(project_id, archive_id);"#,
+            );
+        });
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
