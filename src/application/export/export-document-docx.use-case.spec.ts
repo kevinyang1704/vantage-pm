@@ -11,8 +11,14 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import JSZip from 'jszip';
 import type { ForecastSummaryScope, OutlineVisibleScope } from '../../contracts/view-scope';
 import { createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
-import type { ForecastResult } from '../../domain/forecast/forecast-result';
-import { resolveForecastSummaryScope } from './project-document';
+import type { ForecastInputs, ForecastResult } from '../../domain/forecast/forecast-result';
+import type { PersistedForecastScenario } from '../../domain/forecast/scenario';
+import type { ScenarioEvaluation } from '../../domain/forecast/scenario-evaluate';
+import {
+  bindSettledScenarioEvaluation,
+  resolveForecastSummaryScope,
+  type SettledScenarioEvaluation,
+} from './project-document';
 import type { ExportDocxResult, ExportGanttPptxResult } from '../../contracts/export-protocol';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import type { UnlockEdge } from '../../domain/edge/unlock-edge.entity';
@@ -756,5 +762,163 @@ describe('ForecastSummary DOCX export', () => {
     const xml1 = await xmlFromBytes(first.value.bytes);
     const xml2 = await xmlFromBytes(second.value.bytes);
     expect(xml1).toBe(xml2);
+  });
+
+  /* ── Saved Scenarios table in the Forecast Summary DOCX (FP-f3f484c5) ──── */
+
+  function savedScenario(id: string, label: string, patch: Record<string, unknown>) {
+    return {
+      scenarioId: id,
+      projectId: FP,
+      label,
+      baselineRevision: PROJECT_REVISION,
+      baselineFingerprint: 'baseline-fp',
+      policyVersion: 'shared-capacity-v1',
+      createdAtISO: '2026-09-01T00:00:00Z',
+      baseline: {
+        planningLevel: 'Feature',
+        orderedScope: [F1, F2],
+        configuration: {
+          pointsPerSprint: 10,
+          sprintLengthDays: 14,
+          cadence: 'fixed-contiguous',
+          startSprintOrdinal: 10,
+          startDate: '2026-09-07',
+        },
+        parallelGroups: [],
+        blockedFeatureIds: [],
+        factMap: {
+          [F1]: { effortPoints: 10, nodeType: 'Feature', projectId: FP, ancestorIds: [THEME_F] },
+          [F2]: { effortPoints: 10, nodeType: 'Feature', projectId: FP, ancestorIds: [THEME_F] },
+        },
+      },
+      patch,
+    } as unknown as PersistedForecastScenario;
+  }
+
+  function savedInputs(): ForecastInputs {
+    return {
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      policyVersion: 'shared-capacity-v1',
+      selectedFeatureIds: [F1, F2],
+      estimates: { [F1]: 10, [F2]: 10 },
+      pointsPerSprint: 10,
+      sprintLengthDays: 14,
+      startSprintOrdinal: 10,
+      startDate: '2026-09-07',
+      parallelGroups: [],
+      blockedFeatureIds: [],
+    };
+  }
+
+  const MANY_CAUSES = Array.from({ length: 30 }, (_, i) => ({
+    kind: 'EstimateIncreased' as const,
+    field: 'estimate' as const,
+    featureId: `019ffe40-0000-7000-8000-0000000001${String(i).padStart(2, '0')}`,
+    before: 10,
+    after: 20,
+  }));
+
+  function savedScope(): ForecastSummaryScope {
+    const longScenario = savedScenario('019ffe40-0000-7000-8000-000000009001', 'Long\u0001 comparison', {
+      pointsPerSprint: 20,
+    });
+    const sameCompletionScenario = savedScenario(
+      '019ffe40-0000-7000-8000-000000009002',
+      'Order change',
+      { orderedScope: [F2, F1] },
+    );
+
+    const longEvaluation = {
+      ok: true,
+      baselineInputs: savedInputs(),
+      variantInputs: savedInputs(),
+      baselineResult: conditionalResult,
+      variantResult: conditionalResult,
+      comparison: {
+        causes: MANY_CAUSES,
+        changedDimensions: { date: false, sequence: false, coverage: true, validity: false },
+        sameCompletion: false,
+      },
+      groupCleanups: [],
+      assignmentCleanups: [],
+    } as unknown as ScenarioEvaluation;
+
+    const sameCompletionEvaluation = {
+      ...longEvaluation,
+      comparison: {
+        causes: [
+          {
+            kind: 'OrderChanged' as const,
+            field: 'order' as const,
+            before: [F1, F2],
+            after: [F2, F1],
+          },
+        ],
+        changedDimensions: { date: false, sequence: true, coverage: false, validity: false },
+        sameCompletion: true,
+      },
+    } as unknown as ScenarioEvaluation;
+
+    const evaluations = new Map<string, SettledScenarioEvaluation>([
+      [
+        longScenario.scenarioId,
+        bindSettledScenarioEvaluation(longScenario, longEvaluation),
+      ],
+      [
+        sameCompletionScenario.scenarioId,
+        bindSettledScenarioEvaluation(sameCompletionScenario, sameCompletionEvaluation),
+      ],
+    ]);
+
+    return resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      nodes: forecastNodes,
+      plan: forecastPlan,
+      result: conditionalResult,
+      scenarios: [longScenario, sameCompletionScenario],
+      scenarioEvaluations: evaluations,
+    });
+  }
+
+  it('renders a Saved Scenarios table with continuation rows for a long comparison', async () => {
+    const scope = savedScope();
+    expect(scope.savedScenarios).toHaveLength(2);
+    expect(scope.savedScenarios![0].comparisonSummary.length).toBeGreaterThan(360);
+
+    const result = await exportDocumentDocx({ ...input(conditionalResult), scope });
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+
+    const validation = await validateDocx(result.value.bytes);
+    expect(validation.valid).toBe(true);
+
+    const text = validation.extractedText.join('\n');
+    expect(text).toContain('Saved Scenarios');
+    expect(text).toContain('Scenario');
+    expect(text).toContain('Baseline Completion');
+    expect(text).toContain('Variant Completion');
+    expect(text).toContain('Sprint 11 (2026-09-20)');
+    expect(text).toContain('Same completion · feature timing changed');
+    expect(text).toContain('Long comparison (cont.)');
+    // The control character in the label never reaches word/document.xml.
+    expect(text).toContain('Long comparison');
+    expect(text).not.toContain('\u0001');
+    // Every settled cause survives the split into continuation rows.
+    for (const cause of MANY_CAUSES) {
+      expect(text).toContain(`Estimate (…${cause.featureId.slice(-6)}): 10 → 20 pts`);
+    }
+
+    const xml = await xmlFromBytes(result.value.bytes);
+    expect(xml).not.toContain('</w:tbl><w:tbl');
+    expect(xml).not.toContain('\u0001');
+  });
+
+  it('omits the Saved Scenarios table when no scenarios are settled', async () => {
+    const result = await exportDocumentDocx(input(conditionalResult));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    const text = (await validateDocx(result.value.bytes)).extractedText.join('\n');
+    expect(text).not.toContain('Saved Scenarios');
   });
 });

@@ -15,8 +15,20 @@
  */
 
 import type { DeliveryStatus, Node } from '../../domain/tree/node.entity';
-import { createForecastPlan, type ForecastNodeLevel, type ForecastPlan } from '../../domain/forecast/forecast-plan.entity';
+import {
+  createForecastPlan,
+  DEFAULT_FORECAST_NODE_LEVEL,
+  STAFFED_FORECAST_POLICY_VERSION,
+  type ForecastNodeLevel,
+  type ForecastPlan,
+  type ForecastPolicyVersion,
+} from '../../domain/forecast/forecast-plan.entity';
 import type { ForecastResult } from '../../domain/forecast/forecast-result';
+import type { PersistedForecastScenario } from '../../domain/forecast/scenario';
+import type { ScenarioEvaluation } from '../../domain/forecast/scenario-evaluate';
+import type { ForecastChangeCause, ForecastComparison } from '../../domain/forecast/compare.policy';
+import { formatStaffingWeightUnits } from '../../domain/forecast/forecast-validators';
+import { scenarioContentKey } from '../forecast/scenario-evaluation-cache';
 import {
   buildDeliveryBoard,
   type DeliverySourceRow,
@@ -41,7 +53,12 @@ import {
   resolveDocxExportOptions,
   sanitizeDocxXmlText,
 } from '../../contracts/document';
-import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../contracts/view-scope';
+import type {
+  ForecastSavedScenarioSummary,
+  ForecastSummaryScope,
+  OverviewScope,
+  ViewScope,
+} from '../../contracts/view-scope';
 import type { WorkspaceStatusCounts, WorkspaceThemeRow } from '../../contracts/workspace-overview';
 import {
   projectWorkspaceProjectRow,
@@ -336,6 +353,16 @@ export function summarizeDocxExportPreview(input: SummarizeDocxExportPreviewInpu
    schedule. Every figure is carried through verbatim from the settled
    `ForecastResult` / `ForecastPlan`; this module only arranges them. */
 
+/** `Saved Scenarios` comparison table columns, in render order. */
+const SAVED_SCENARIOS_COLUMNS: readonly string[] = Object.freeze([
+  'Scenario',
+  'Baseline',
+  'Baseline Completion',
+  'Variant Completion',
+  'Comparison',
+  'Status',
+]);
+
 /** Singular planning-level noun for scope notes. */
 const FORECAST_LEVEL_NOUN: Record<ForecastNodeLevel, string> = {
   Theme: 'theme',
@@ -354,6 +381,361 @@ const FORECAST_STATE_LABEL: Record<ForecastResult['state'], string> = {
   overflow: 'Overflow',
 };
 
+/** `n thing` / `n things` — shared by the Forecast and Overview summaries. */
+function pluralize(count: number, singular: string): string {
+  return `${count} ${singular}${count === 1 ? '' : 's'}`;
+}
+
+/* ── Saved forecast scenarios (FP-f3f484c5) ──────────────────────────────────
+   Saved scenarios are historical workflow assertions: their evaluation is
+   settled in the analysis worker from captured facts, and this module merely
+   arranges the already-computed `ScenarioEvaluation` strings for export. No
+   forecast arithmetic runs here, and item IDs are never resolved against the
+   live `nodes` titles — a saved scenario must read the same after a rename. */
+
+/**
+ * A worker-settled evaluation bound to the exact scenario content that
+ * produced it. The binding makes stale projections impossible: a same-ID
+ * replacement, relabel, or prior-project evaluation cannot be mistaken for the
+ * current scenario's answer (including `ok: false` failures, which carry no
+ * project id of their own).
+ */
+export interface SettledScenarioEvaluation {
+  readonly contentKey: string;
+  readonly evaluation: ScenarioEvaluation;
+}
+
+/** Bind a settled evaluation to the content key of the scenario it answers. */
+export function bindSettledScenarioEvaluation(
+  scenario: PersistedForecastScenario,
+  evaluation: ScenarioEvaluation,
+): SettledScenarioEvaluation {
+  return Object.freeze({
+    contentKey: scenarioContentKey(scenario),
+    evaluation,
+  });
+}
+
+/** Whole-set completion text for one settled result, verbatim as the live view reads it. */
+function formatForecastCompletion(result: ForecastResult): string {
+  const arithmetic = result.arithmetic;
+  return arithmetic && arithmetic.completionSprint !== null && arithmetic.completionDate !== null
+    ? `Sprint ${arithmetic.completionSprint} (${arithmetic.completionDate})${
+        arithmetic.asOfDate ? ` · as of ${arithmetic.asOfDate}` : ''
+      }`
+    : 'Withheld';
+}
+
+/** Policy display label, matching the Forecast workspace vocabulary. */
+function formatPolicyLabel(policyVersion: ForecastPolicyVersion): string {
+  return policyVersion === STAFFED_FORECAST_POLICY_VERSION ? 'Staffed' : 'Shared';
+}
+
+/**
+ * Short item reference for historical summaries: `…<last six chars>`. Saved
+ * scenarios capture no titles (Story 23.8 AC 23.8-6), so live `nodes` titles
+ * are deliberately never consulted here.
+ */
+function shortScenarioItemId(id: string): string {
+  return `…${id.slice(-6)}`;
+}
+
+/** One comparison cause as a table-ready phrase (exhaustive over cause kinds). */
+function summarizeForecastCause(cause: ForecastChangeCause): string {
+  switch (cause.kind) {
+    case 'ScopeAdded':
+      return `Scope added (${cause.featureIds.length})`;
+    case 'ScopeRemoved':
+      return `Scope removed (${cause.featureIds.length})`;
+    case 'EstimateIncreased':
+    case 'EstimateDecreased':
+      return `Estimate (${shortScenarioItemId(cause.featureId)}): ${cause.before} → ${cause.after} pts`;
+    case 'EstimateSet':
+      return `Estimate set (${shortScenarioItemId(cause.featureId)}): ${cause.after} pts`;
+    case 'EstimateCleared':
+      return `Estimate cleared (${shortScenarioItemId(cause.featureId)})`;
+    case 'OrderChanged':
+      return 'Priority order changed';
+    case 'ParallelChanged':
+      return 'Parallel grouping changed';
+    case 'CapacityChanged':
+      return `Capacity: ${cause.before ?? '—'} → ${cause.after ?? '—'} pts/sprint`;
+    case 'StartChanged':
+      return `Start: Sprint ${cause.before.ordinal ?? '—'} (${cause.before.date ?? '—'}) → Sprint ${
+        cause.after.ordinal ?? '—'
+      } (${cause.after.date ?? '—'})`;
+    case 'CadenceChanged':
+      return `Sprint length: ${cause.before ?? '—'} → ${cause.after ?? '—'} days`;
+    case 'BlockerChanged':
+      return `Blockers (+${cause.added.length} / -${cause.removed.length})`;
+    case 'PolicyChanged':
+      return `Mode: ${formatPolicyLabel(cause.before)} → ${formatPolicyLabel(cause.after)}`;
+    case 'AssignmentChanged':
+      return `Assignment (${shortScenarioItemId(cause.featureId)}): ${
+        cause.before.length > 0 ? cause.before.join(', ') : 'unassigned'
+      } → ${cause.after.length > 0 ? cause.after.join(', ') : 'unassigned'}`;
+    case 'RosterChanged':
+      return `Roster (+${cause.added.length} / -${cause.removed.length})`;
+    case 'PersonWeightChanged':
+      return `Weight (${cause.personName}): ${formatStaffingWeightUnits(cause.before)} → ${formatStaffingWeightUnits(
+        cause.after,
+      )}`;
+    default: {
+      const _exhaustive: never = cause;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * Comparison cell text. When the whole-set completion is unchanged the text
+ * always leads with "Same completion · feature timing changed" (UX-DR14 /
+ * AC 20.2-3) and never claims "No change".
+ */
+function summarizeForecastComparison(comparison: ForecastComparison | null): string {
+  if (!comparison) return 'Comparison unavailable';
+  const causes = comparison.causes.map(summarizeForecastCause);
+  if (comparison.sameCompletion) {
+    return causes.length > 0
+      ? `Same completion · feature timing changed; ${causes.join('; ')}`
+      : 'Same completion · feature timing changed';
+  }
+  if (causes.length === 0) return 'No material change';
+  return causes.join('; ');
+}
+
+/**
+ * Upper bound for one comparison table cell. Keeps every row within the
+ * renderers' table height budget at the default font size, so no wrapped row
+ * is clamped (and its text clipped) by the PPTX paginator.
+ */
+const MAX_SAVED_SCENARIO_COMPARISON_CHARS = 360;
+/**
+ * Upper bound for one scenario label cell. Column 0 is the narrowest column of
+ * the Saved Scenarios table, so labels must be bounded as tightly as
+ * comparisons: an arbitrarily long (or multiline) persisted label would force
+ * the PPTX paginator to clamp — and clip — the row.
+ */
+const MAX_SAVED_SCENARIO_LABEL_CHARS = 160;
+/** Bounded identifying prefix kept once an oversized label has ended. */
+const MAX_SAVED_SCENARIO_CONT_LABEL_CHARS = 80;
+const SAVED_SCENARIO_CONT_SUFFIX = ' (cont.)';
+const COMPARISON_GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
+
+/**
+ * Split a single grapheme cluster that exceeds one whole cell by Unicode code
+ * point, so surrogate pairs are never cut in half. Every piece is `<= limit`
+ * UTF-16 code units and the pieces rejoin to `grapheme` verbatim.
+ */
+function splitOversizedGrapheme(grapheme: string, limit: number): readonly string[] {
+  const pieces: string[] = [];
+  let current = '';
+  for (const codePoint of grapheme) {
+    if (current.length > 0 && current.length + codePoint.length > limit) {
+      pieces.push(current);
+      current = codePoint;
+    } else {
+      current += codePoint;
+    }
+  }
+  if (current.length > 0) pieces.push(current);
+  return Object.freeze(pieces);
+}
+
+/**
+ * Split one over-long segment into chunks of `<= maxChars`, preferring a
+ * trailing `", "` or space boundary and falling back to a grapheme boundary, so
+ * surrogate pairs are never split and every character survives. A single
+ * grapheme larger than a whole cell is cut by code point instead.
+ */
+function splitOversizedTextSegment(segment: string, maxChars: number): readonly string[] {
+  const limit = Math.max(1, maxChars);
+  if (segment.length <= limit) return Object.freeze([segment]);
+  const chunks: string[] = [];
+  let start = 0;
+  let lastSpaceEnd = -1;
+  let lastCommaSpaceEnd = -1;
+  let prevEnd = start;
+  for (const { index, segment: grapheme } of COMPARISON_GRAPHEME_SEGMENTER.segment(segment)) {
+    const end = index + grapheme.length;
+    if (grapheme.length > limit) {
+      if (prevEnd > start) chunks.push(segment.slice(start, prevEnd));
+      chunks.push(...splitOversizedGrapheme(grapheme, limit));
+      start = end;
+      prevEnd = end;
+      lastSpaceEnd = -1;
+      lastCommaSpaceEnd = -1;
+      continue;
+    }
+    while (end - start > limit) {
+      const cut =
+        lastCommaSpaceEnd > start ? lastCommaSpaceEnd : lastSpaceEnd > start ? lastSpaceEnd : prevEnd;
+      chunks.push(segment.slice(start, cut));
+      start = cut;
+      lastSpaceEnd = -1;
+      lastCommaSpaceEnd = -1;
+    }
+    prevEnd = end;
+    if (grapheme === ' ') {
+      if (segment[end - 2] === ',') lastCommaSpaceEnd = end;
+      lastSpaceEnd = end;
+    }
+  }
+  const tail = segment.slice(start);
+  if (tail.length > 0 || segment.length === 0) chunks.push(tail);
+  return Object.freeze(chunks);
+}
+
+/**
+ * Split a comparison summary into bounded table cells (`<= maxChars`, no
+ * embedded newlines). Typical comparisons stay in one cell; explicit line
+ * breaks and over-long causes become continuation rows rather than one tall row
+ * the PPTX paginator would clamp.
+ */
+function splitComparisonSummaryForTable(
+  comparisonSummary: string,
+  maxChars = MAX_SAVED_SCENARIO_COMPARISON_CHARS,
+): readonly string[] {
+  const sanitized = sanitizeDocxXmlText(comparisonSummary);
+  if (sanitized.length <= maxChars && !/[\r\n]/.test(sanitized)) {
+    return Object.freeze([sanitized]);
+  }
+  const chunks: string[] = [];
+  // `\r\n`, a standalone `\r` and `\n` are all explicit row boundaries: none may
+  // survive inside a cell, and each one starts a fresh row.
+  for (const rawLine of sanitized.split(/\r\n|\r|\n/)) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    // Logical cause phrases are `; `-separated and packed while they fit.
+    let current = '';
+    for (const rawClause of line.split('; ')) {
+      const clause = rawClause.trim();
+      if (clause.length === 0) continue;
+      if (clause.length > maxChars) {
+        // Fragments of one oversized cause are emitted directly, so they are
+        // never rejoined with a synthetic `"; "`.
+        if (current.length > 0) chunks.push(current);
+        current = '';
+        chunks.push(...splitOversizedTextSegment(clause, maxChars));
+      } else if (current.length === 0) {
+        current = clause;
+      } else if (current.length + 2 + clause.length <= maxChars) {
+        current = `${current}; ${clause}`;
+      } else {
+        chunks.push(current);
+        current = clause;
+      }
+    }
+    if (current.length > 0) chunks.push(current);
+  }
+  return Object.freeze(chunks.length > 0 ? chunks : ['']);
+}
+
+/** Continuation label cell for a follow-up row of the same scenario. */
+function continuationLabelCell(text: string): string {
+  const trimmed = text.trimEnd();
+  return trimmed.length > 0 ? `${trimmed}${SAVED_SCENARIO_CONT_SUFFIX}` : '(cont.)';
+}
+
+/**
+ * Split a scenario label into bounded table cells (`<= 160` chars including the
+ * ` (cont.)` marker, no embedded newlines). Persisted labels are validated only
+ * as non-empty, so they may be arbitrarily long or multiline; every label
+ * character survives in order while each cell stays inside the height budget.
+ */
+function splitScenarioLabelForTable(
+  label: string,
+): Readonly<{ chunks: readonly string[]; continuationLabel: string }> {
+  const sanitized = sanitizeDocxXmlText(label);
+  const normalized = /[\r\n]/.test(sanitized) ? sanitized.replace(/[\r\n]+/g, ' ').trim() : sanitized;
+  const chunkLimit = MAX_SAVED_SCENARIO_LABEL_CHARS - SAVED_SCENARIO_CONT_SUFFIX.length;
+  const chunks =
+    normalized.length <= chunkLimit ? Object.freeze([normalized]) : splitOversizedTextSegment(normalized, chunkLimit);
+  const continuationLabel =
+    chunks.length === 1
+      ? continuationLabelCell(chunks[0])
+      : `${splitOversizedTextSegment(chunks[0], MAX_SAVED_SCENARIO_CONT_LABEL_CHARS)[0].trimEnd()}…${SAVED_SCENARIO_CONT_SUFFIX}`;
+  return Object.freeze({ chunks, continuationLabel });
+}
+
+/**
+ * Project the settled saved scenarios of this project into frozen summary
+ * rows, in persisted order. A scenario is included only when an evaluation
+ * bound to its exact content key is present, so unsettled, duplicated, foreign
+ * and stale (replaced-same-ID or prior-project) entries are all omitted.
+ */
+function summarizeSavedForecastScenarios(
+  projectId: string,
+  scenarios?: readonly PersistedForecastScenario[],
+  evaluations?: ReadonlyMap<string, SettledScenarioEvaluation>,
+): readonly ForecastSavedScenarioSummary[] {
+  const summaries: ForecastSavedScenarioSummary[] = [];
+  const seenIds = new Set<string>();
+  for (const scenario of scenarios ?? []) {
+    // A duplicated id (corrupt read) contributes once; first occurrence wins.
+    if (seenIds.has(scenario.scenarioId)) continue;
+    seenIds.add(scenario.scenarioId);
+    if (scenario.projectId !== projectId) continue;
+
+    const settled = evaluations?.get(scenario.scenarioId);
+    if (settled === undefined) continue;
+    if (settled.contentKey !== scenarioContentKey(scenario)) continue;
+
+    const { evaluation } = settled;
+    if (
+      evaluation.ok &&
+      (evaluation.baselineResult.projectId !== projectId || evaluation.variantResult.projectId !== projectId)
+    ) {
+      continue;
+    }
+
+    const planningLevel: ForecastNodeLevel = scenario.baseline.planningLevel ?? DEFAULT_FORECAST_NODE_LEVEL;
+
+    if (!evaluation.ok) {
+      const codes = [...new Set(evaluation.issues.map((issue) => issue.code))];
+      summaries.push(
+        Object.freeze({
+          scenarioId: scenario.scenarioId,
+          label: scenario.label,
+          baselineRevision: scenario.baselineRevision,
+          planningLevel,
+          policyVersion: scenario.policyVersion,
+          evaluationOk: false,
+          baselineCompletion: 'Unavailable',
+          variantCompletion: 'Unavailable',
+          comparisonSummary: codes.length > 0 ? `Cannot evaluate: ${codes.join(', ')}` : 'Cannot evaluate',
+          statusSummary: 'Invalid scenario',
+        }),
+      );
+      continue;
+    }
+
+    const { baselineResult, variantResult, comparison, groupCleanups, assignmentCleanups } = evaluation;
+    const statusParts: string[] = [
+      FORECAST_STATE_LABEL[variantResult.state],
+      `${variantResult.coverage.estimatedCount} / ${variantResult.coverage.selectedCount} estimated (${variantResult.totalKnownPoints} pts)`,
+    ];
+    if (groupCleanups.length > 0) statusParts.push(pluralize(groupCleanups.length, 'group cleanup'));
+    if (assignmentCleanups.length > 0) statusParts.push(pluralize(assignmentCleanups.length, 'assignment cleanup'));
+
+    summaries.push(
+      Object.freeze({
+        scenarioId: scenario.scenarioId,
+        label: scenario.label,
+        baselineRevision: scenario.baselineRevision,
+        planningLevel,
+        policyVersion: scenario.policyVersion,
+        evaluationOk: true,
+        baselineCompletion: formatForecastCompletion(baselineResult),
+        variantCompletion: formatForecastCompletion(variantResult),
+        comparisonSummary: summarizeForecastComparison(comparison),
+        statusSummary: statusParts.join(' · '),
+      }),
+    );
+  }
+  return Object.freeze(summaries);
+}
+
 export interface ResolveForecastSummaryScopeInput {
   readonly projectId: string;
   readonly projectRevision: number;
@@ -362,6 +744,10 @@ export interface ResolveForecastSummaryScopeInput {
   readonly result: ForecastResult;
   /** Milestone group label per scope item; defaults to the settled `nodes` ancestor walk. */
   readonly groupTitle?: (id: string) => string | null;
+  /** Persisted saved scenarios of this project, in persisted order. */
+  readonly scenarios?: readonly PersistedForecastScenario[];
+  /** Worker-settled evaluations, each bound to its scenario's content key. */
+  readonly scenarioEvaluations?: ReadonlyMap<string, SettledScenarioEvaluation>;
 }
 
 /**
@@ -433,6 +819,11 @@ export function resolveForecastSummaryScope(input: ResolveForecastSummaryScopeIn
     0,
     result.coverage.selectedCount - result.coverage.estimatedCount,
   );
+  const savedScenarios = summarizeSavedForecastScenarios(
+    input.projectId,
+    input.scenarios,
+    input.scenarioEvaluations,
+  );
 
   return Object.freeze({
     kind: 'ForecastSummary' as const,
@@ -446,6 +837,7 @@ export function resolveForecastSummaryScope(input: ResolveForecastSummaryScopeIn
     blockedItemIds: Object.freeze(blockedItemIds),
     blockedItemTitles: Object.freeze(blockedItemTitles),
     unestimatedCount,
+    ...(savedScenarios.length > 0 ? { savedScenarios } : {}),
   });
 }
 
@@ -462,6 +854,10 @@ export interface ResolveForecastViewExportInput {
   readonly pending: boolean;
   readonly error: string | null;
   readonly groupTitle?: (id: string) => string | null;
+  /** Persisted saved scenarios of this project, projected into the summary. */
+  readonly scenarios?: readonly PersistedForecastScenario[];
+  /** Worker-settled evaluations, each bound to its scenario's content key. */
+  readonly scenarioEvaluations?: ReadonlyMap<string, SettledScenarioEvaluation>;
 }
 
 /**
@@ -501,6 +897,8 @@ export function resolveForecastViewExport(
       plan: effectivePlan,
       result: input.result,
       groupTitle: input.groupTitle,
+      scenarios: input.scenarios,
+      scenarioEvaluations: input.scenarioEvaluations,
     }),
   });
 }
@@ -516,7 +914,6 @@ export function projectForecastSummaryDocument(
   const scope = input.scope;
   const plan = scope.plan;
   const result = scope.result;
-  const arithmetic = result.arithmetic;
   const configuration = plan.configuration;
   const level = plan.planningLevel;
   const levelNoun = FORECAST_LEVEL_NOUN[level];
@@ -559,15 +956,9 @@ export function projectForecastSummaryDocument(
     );
   }
 
-  const completionValue =
-    arithmetic && arithmetic.completionSprint !== null && arithmetic.completionDate !== null
-      ? `Sprint ${arithmetic.completionSprint} (${arithmetic.completionDate})${
-          arithmetic.asOfDate ? ` · as of ${arithmetic.asOfDate}` : ''
-        }`
-      : 'Withheld';
   const completionRows: (readonly string[])[] = [
     ['State', FORECAST_STATE_LABEL[result.state]],
-    ['Completion', completionValue],
+    ['Completion', formatForecastCompletion(result)],
     ['Planning level', level],
     [
       'Scope coverage',
@@ -668,6 +1059,45 @@ export function projectForecastSummaryDocument(
     }),
   ];
 
+  const savedScenarios = scope.savedScenarios ?? [];
+  if (savedScenarios.length > 0) {
+    const scenarioRows: (readonly string[])[] = [];
+    for (const scenario of savedScenarios) {
+      const baselineCell = `Rev ${scenario.baselineRevision} · ${scenario.planningLevel} · ${formatPolicyLabel(
+        scenario.policyVersion,
+      )}`;
+      // Both the label and the comparison are bounded cells, so a long (or
+      // multiline) label and an over-long comparison become paired
+      // continuation rows the PPTX paginator never has to clamp.
+      const { chunks: labelChunks, continuationLabel } = splitScenarioLabelForTable(scenario.label);
+      const comparisonChunks = splitComparisonSummaryForTable(scenario.comparisonSummary);
+      scenarioRows.push(
+        Object.freeze([
+          labelChunks[0],
+          baselineCell,
+          scenario.baselineCompletion,
+          scenario.variantCompletion,
+          comparisonChunks[0],
+          scenario.statusSummary,
+        ]),
+      );
+      const rowCount = Math.max(labelChunks.length, comparisonChunks.length);
+      for (let i = 1; i < rowCount; i += 1) {
+        scenarioRows.push(
+          Object.freeze([
+            i < labelChunks.length ? continuationLabelCell(labelChunks[i]) : continuationLabel,
+            '—',
+            '—',
+            '—',
+            i < comparisonChunks.length ? comparisonChunks[i] : '—',
+            '—',
+          ]),
+        );
+      }
+    }
+    summaryTables.push(frozenTable('Saved Scenarios', SAVED_SCENARIOS_COLUMNS, scenarioRows));
+  }
+
   return Object.freeze({
     projectId: input.projectId,
     projectRevision: input.projectRevision,
@@ -701,8 +1131,6 @@ const THEME_ROLLUP_COLUMNS: readonly string[] = Object.freeze([
   'Risk',
 ]);
 const PROJECT_ROLLUP_COLUMNS: readonly string[] = Object.freeze(['Metric', 'Value']);
-
-const pluralize = (count: number, singular: string): string => `${count} ${singular}${count === 1 ? '' : 's'}`;
 
 /**
  * Resolve the Portfolio Overview scope from the settled snapshot through

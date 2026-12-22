@@ -232,8 +232,10 @@ import { exportGanttPptx } from '../application/export/export-gantt-pptx.use-cas
 import { exportDocumentDocx, exportFeatureOnePagerDocx } from '../application/export/export-document-docx.use-case';
 import { exportSummaryPptx } from '../application/export/export-summary-pptx.use-case';
 import {
+  bindSettledScenarioEvaluation,
   resolveForecastViewExport,
   summarizeDocxExportCounts,
+  type SettledScenarioEvaluation,
 } from '../application/export/project-document';
 import type { DocxExportOptions, DocxProjectionCounts } from '../contracts/document';
 import { formatExportFailure } from '../adapters/ui/export-feedback';
@@ -454,6 +456,15 @@ function PMAppRoot() {
   const [scenarioEvaluations, setScenarioEvaluations] = useState<
     ReadonlyMap<string, import('../domain/forecast/scenario-evaluate').ScenarioEvaluation>
   >(new Map());
+  /**
+   * The same settled evaluations, each bound to the content key of the saved
+   * scenario it answered (FP-f3f484c5). Export projection keys on this binding
+   * so a stale evaluation — from a replaced same-id scenario or a prior
+   * project — can never be projected as the current scenario's answer.
+   */
+  const [settledScenarioEvaluations, setSettledScenarioEvaluations] = useState<
+    ReadonlyMap<string, SettledScenarioEvaluation>
+  >(new Map());
   const [forecastPending, setForecastPending] = useState(false);
   const [forecastError, setForecastError] = useState<string | null>(null);
   /**
@@ -476,8 +487,14 @@ function PMAppRoot() {
    * `settleAndCaptureModel`/`coalescer.flush` yield, a refresh may have landed,
    * so the export must read the current values rather than a render closure.
    */
-  const forecastLiveRef = useRef({ plan: forecastPlan, result: forecastResult, pending: forecastPending, error: forecastError });
-  forecastLiveRef.current = { plan: forecastPlan, result: forecastResult, pending: forecastPending, error: forecastError };
+  const forecastLiveRef = useRef({
+    plan: forecastPlan, result: forecastResult, pending: forecastPending, error: forecastError,
+    scenarios: forecastScenarios, scenarioEvaluations: settledScenarioEvaluations,
+  });
+  forecastLiveRef.current = {
+    plan: forecastPlan, result: forecastResult, pending: forecastPending, error: forecastError,
+    scenarios: forecastScenarios, scenarioEvaluations: settledScenarioEvaluations,
+  };
   const forecastRequestRef = useRef<{ projectId: string; revision: number; policyVersion?: string; token: string } | null>(null);
   const forecastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Per-project chain of in-flight forecast refreshes (serialized, Story 21.10; hardened, Story 21.13 D1). */
@@ -2034,6 +2051,7 @@ function PMAppRoot() {
     || localFilesRef.current.hasPendingMutation() || demoProvisioningRef.current || demoAddingRef.current;
   const reloadAfterDatabaseRestore = async (preferredProjectId: string | null): Promise<void> => {
     localFilesRef.current.reset(); clearNativeWorkspaceSummaryCache(); appliedModelRef.current = currentBodyModelRef.current = null; sessionContextRef.current.clear(); scenarioEvaluationCacheRef.current.clear();
+    setScenarioEvaluations(new Map()); setSettledScenarioEvaluations(new Map());
     if (preferredProjectId) forecastRefreshChainRef.current.evict(preferredProjectId); setCompatibilityError(null); setExportPreview(null); setActiveSurface('none');
     const [registry, restored] = [await queryWorkspaceRegistryForApp(), await queryProjects()]; const orchestrator = orchestratorRef.current;
     if (!orchestrator?.resetRevisionsAfterRestore(restored)) throw new Error('Restored revisions could not be adopted.');
@@ -2488,7 +2506,16 @@ function PMAppRoot() {
         today,
       );
       if (cancelled) return;
+      const settled = new Map<string, SettledScenarioEvaluation>();
+      for (const scenario of forecastScenarios) {
+        // A duplicated id evaluates once; first occurrence wins, as in the cache.
+        if (settled.has(scenario.scenarioId)) continue;
+        const evaluation = result.evaluations.get(scenario.scenarioId);
+        if (evaluation === undefined) continue;
+        settled.set(scenario.scenarioId, bindSettledScenarioEvaluation(scenario, evaluation));
+      }
       setScenarioEvaluations(new Map(result.evaluations));
+      setSettledScenarioEvaluations(settled);
     })();
     return () => {
       cancelled = true;
@@ -3973,6 +4000,8 @@ function PMAppRoot() {
         result: live.result,
         pending: live.pending,
         error: live.error,
+        scenarios: live.scenarios,
+        scenarioEvaluations: live.scenarioEvaluations,
       });
       if (!resolved.ok) {
         setStatusMessage(`Export blocked: ${resolved.cause}`);

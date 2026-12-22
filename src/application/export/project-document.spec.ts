@@ -15,10 +15,15 @@ import { DOCX_MIME } from '../../adapters/export-worker/document-docx.renderer';
 import { exportDocumentDocx } from './export-document-docx.use-case';
 import { createNode, type Node } from '../../domain/tree/node.entity';
 import type { NodeOpenQuestion } from '../../domain/tree/node-question.entity';
-import type { ForecastSummaryScope, OverviewScope, ViewScope } from '../../contracts/view-scope';
+import type {
+  ForecastSavedScenarioSummary,
+  ForecastSummaryScope,
+  OverviewScope,
+  ViewScope,
+} from '../../contracts/view-scope';
 import type { ProjectAnalysisInput } from '../workspace/workspace-overview.projection';
 import { createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
-import type { ForecastResult } from '../../domain/forecast/forecast-result';
+import type { ForecastInputs, ForecastResult } from '../../domain/forecast/forecast-result';
 import type { DocumentProjection } from '../../contracts/document';
 import { projectDocument } from '../document/document.projection';
 import { projectGantt } from '../gantt/gantt.projection';
@@ -27,6 +32,7 @@ import { renderDocx } from '../../adapters/export-worker/document-docx.renderer'
 import { formatExportScopeSentence } from './format-export-scope-sentence';
 import {
   applyDocxOptionsToPreview,
+  bindSettledScenarioEvaluation,
   projectExportDocument,
   projectFeatureOnePager,
   projectForecastSummaryDocument,
@@ -39,7 +45,11 @@ import {
   summarizeDocxExportCounts,
   summarizeDocxExportPreview,
   type DocxExportOptions,
+  type SettledScenarioEvaluation,
 } from './project-document';
+import type { PersistedForecastScenario } from '../../domain/forecast/scenario';
+import type { ScenarioEvaluation } from '../../domain/forecast/scenario-evaluate';
+import type { ForecastComparison } from '../../domain/forecast/compare.policy';
 
 const P = '019ffe20-0000-7000-8000-000000000001';
 const id = (n: number) => `019ffe20-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -611,6 +621,449 @@ describe('resolveForecastSummaryScope', () => {
   });
 });
 
+/* ── Saved scenarios in the Forecast summary scope (FP-f3f484c5) ───────────── */
+
+const SC_PROJECT_A = id(930);
+const SC_PROJECT_B = id(931);
+const SC_THEME = id(932);
+const SC_F1 = id(933);
+const SC_F2 = id(934);
+
+const scNodes: readonly Node[] = [
+  createNode({ id: SC_THEME, projectId: SC_PROJECT_A, position: 0n, title: 'Scenario Theme', nodeType: 'Theme' }),
+  createNode({
+    id: SC_F1,
+    projectId: SC_PROJECT_A,
+    parentId: SC_THEME,
+    position: 0n,
+    title: 'Checkout Flow',
+    nodeType: 'Feature',
+    effortPoints: 10,
+  }),
+  createNode({
+    id: SC_F2,
+    projectId: SC_PROJECT_A,
+    parentId: SC_THEME,
+    position: 1n,
+    title: 'Refunds',
+    nodeType: 'Feature',
+    effortPoints: 10,
+  }),
+];
+
+const scPlan = createForecastPlan({
+  projectId: SC_PROJECT_A,
+  selectedFeatureIds: [SC_F1, SC_F2],
+  blockedFeatureIds: [],
+  planningLevel: 'Feature',
+  configuration: {
+    pointsPerSprint: 10,
+    sprintLengthDays: 14,
+    cadence: 'fixed-contiguous',
+    startSprintOrdinal: 1,
+    startDate: '2026-09-07',
+  },
+  policyVersion: 'shared-capacity-v1',
+  parallelGroups: [],
+});
+
+function scResult(overrides: Partial<ForecastResult> = {}): ForecastResult {
+  return {
+    state: 'ready',
+    projectId: SC_PROJECT_A,
+    projectRevision: 4,
+    policyVersion: 'shared-capacity-v1',
+    materialFingerprint: 'fp',
+    coverage: { selectedCount: 2, estimatedCount: 2, ratio: { numerator: 1, denominator: 1 } },
+    totalKnownPoints: 20,
+    arithmetic: {
+      totalPoints: 20,
+      pointsPerSprint: 10,
+      requiredSprints: { numerator: 2, denominator: 1 },
+      occupiedSprints: 2,
+      completionSprint: 2,
+      completionDate: '2026-09-20',
+      sprintLengthDays: 14,
+      startSprintOrdinal: 1,
+      startDate: '2026-09-07',
+    },
+    assumptions: {
+      policyVersion: 'shared-capacity-v1',
+      cadence: 'fixed-contiguous',
+      groupingPremise: 'sequential-only',
+      rounding: 'ceil-once',
+    },
+    issues: [],
+    allocation: {
+      timelines: [
+        {
+          featureId: SC_F1,
+          estimate: 10,
+          isMilestone: false,
+          startOffset: { numerator: 0, denominator: 1 },
+          finishOffset: { numerator: 1, denominator: 1 },
+          startSprintOrdinal: 1,
+          completionSprintOrdinal: 1,
+          startDate: '2026-09-07',
+          completionDate: '2026-09-20',
+          parallelGroupIndex: null,
+        },
+        {
+          featureId: SC_F2,
+          estimate: 10,
+          isMilestone: false,
+          startOffset: { numerator: 1, denominator: 1 },
+          finishOffset: { numerator: 2, denominator: 1 },
+          startSprintOrdinal: 2,
+          completionSprintOrdinal: 2,
+          startDate: '2026-09-21',
+          completionDate: '2026-10-04',
+          parallelGroupIndex: null,
+        },
+      ],
+      events: [],
+    },
+    ...overrides,
+  };
+}
+
+function scInputs(projectId = SC_PROJECT_A): ForecastInputs {
+  return {
+    projectId,
+    projectRevision: 4,
+    policyVersion: 'shared-capacity-v1',
+    selectedFeatureIds: [SC_F1, SC_F2],
+    estimates: { [SC_F1]: 10, [SC_F2]: 10 },
+    pointsPerSprint: 10,
+    sprintLengthDays: 14,
+    startSprintOrdinal: 1,
+    startDate: '2026-09-07',
+    parallelGroups: [],
+    blockedFeatureIds: [],
+  };
+}
+
+function scScenario(
+  scenarioId: string,
+  overrides: Partial<PersistedForecastScenario> = {},
+): PersistedForecastScenario {
+  return {
+    scenarioId,
+    projectId: SC_PROJECT_A,
+    label: 'Faster team',
+    baselineRevision: 4,
+    baselineFingerprint: 'baseline-fp',
+    policyVersion: 'shared-capacity-v1',
+    createdAtISO: '2026-09-01T00:00:00Z',
+    baseline: {
+      planningLevel: 'Feature',
+      orderedScope: [SC_F1, SC_F2],
+      configuration: {
+        pointsPerSprint: 10,
+        sprintLengthDays: 14,
+        cadence: 'fixed-contiguous',
+        startSprintOrdinal: 1,
+        startDate: '2026-09-07',
+      },
+      parallelGroups: [],
+      blockedFeatureIds: [],
+      factMap: {
+        [SC_F1]: { effortPoints: 10, nodeType: 'Feature', projectId: SC_PROJECT_A, ancestorIds: [SC_THEME] },
+        [SC_F2]: { effortPoints: 10, nodeType: 'Feature', projectId: SC_PROJECT_A, ancestorIds: [SC_THEME] },
+      },
+    },
+    patch: { pointsPerSprint: 20 },
+    ...overrides,
+  };
+}
+
+function scComparison(overrides: Partial<ForecastComparison> = {}): ForecastComparison {
+  return {
+    causes: [],
+    changedDimensions: { date: false, sequence: false, coverage: false, validity: false },
+    sameCompletion: false,
+    ...overrides,
+  };
+}
+
+function scEvaluation(
+  overrides: Partial<Extract<ScenarioEvaluation, { ok: true }>> = {},
+): ScenarioEvaluation {
+  return {
+    ok: true,
+    baselineInputs: scInputs(),
+    variantInputs: scInputs(),
+    baselineResult: scResult(),
+    variantResult: scResult(),
+    comparison: scComparison(),
+    groupCleanups: [],
+    assignmentCleanups: [],
+    ...overrides,
+  };
+}
+
+function scFailedEvaluation(
+  issues: readonly unknown[] = [{ code: 'UNCAPTURED_FEATURE', featureId: SC_F2 }],
+): ScenarioEvaluation {
+  return { ok: false, issues } as ScenarioEvaluation;
+}
+
+function scScope(
+  scenarios: readonly PersistedForecastScenario[],
+  evaluations: ReadonlyMap<string, SettledScenarioEvaluation>,
+  projectId = SC_PROJECT_A,
+) {
+  return resolveForecastSummaryScope({
+    projectId,
+    projectRevision: 4,
+    nodes: scNodes,
+    plan: scPlan,
+    result: scResult(),
+    scenarios,
+    scenarioEvaluations: evaluations,
+  });
+}
+
+const scBound = (scenario: PersistedForecastScenario, evaluation: ScenarioEvaluation) =>
+  [scenario.scenarioId, bindSettledScenarioEvaluation(scenario, evaluation)] as const;
+
+describe('resolveForecastSummaryScope – saved scenarios', () => {
+  it('projects settled same-project scenarios in persisted order as frozen summary rows', () => {
+    const readyScenario = scScenario(id(940), { label: 'Ready capacity override' });
+    const sameCompletionScenario = scScenario(id(941), {
+      label: 'Same completion',
+      baseline: scScenario(id(941)).baseline,
+      patch: { orderedScope: [SC_F2, SC_F1] },
+    });
+    const cleanupScenario = scScenario(id(942), { label: 'Cleanups', policyVersion: 'staffed-capacity-v1' });
+    const withheldScenario = scScenario(id(943), { label: 'Withheld variant', patch: { pointOverrides: { [SC_F2]: 5 } } });
+    const invalidScenario = scScenario(id(944), { label: 'Invalid scenario' });
+
+    const readyEvaluation = scEvaluation({
+      variantResult: scResult({
+        arithmetic: { ...scResult().arithmetic!, completionSprint: 1, completionDate: '2026-09-20' },
+      }),
+      comparison: scComparison({
+        causes: [
+          Object.freeze({ kind: 'CapacityChanged' as const, field: 'capacity' as const, before: 10, after: 20 }),
+        ],
+        changedDimensions: { date: true, sequence: false, coverage: false, validity: false },
+      }),
+    });
+    const sameCompletionEvaluation = scEvaluation({
+      comparison: scComparison({
+        causes: [
+          Object.freeze({
+            kind: 'OrderChanged' as const,
+            field: 'order' as const,
+            before: [SC_F1, SC_F2],
+            after: [SC_F2, SC_F1],
+          }),
+        ],
+        changedDimensions: { date: false, sequence: true, coverage: false, validity: false },
+        sameCompletion: true,
+      }),
+    });
+    const cleanupEvaluation = scEvaluation({
+      groupCleanups: [{ keptFeatureIds: [SC_F1], removedFeatureIds: [SC_F2], dissolved: true }],
+      assignmentCleanups: [{ featureId: SC_F2, removedPersonIds: ['p1'], reason: 'scope-removed' }],
+      variantResult: scResult({ state: 'incomplete', arithmetic: null, allocation: null }),
+    });
+    const withheldEvaluation = scEvaluation({
+      variantResult: scResult({ state: 'incomplete', arithmetic: null, allocation: null }),
+      comparison: scComparison(),
+    });
+    const invalidEvaluation = scFailedEvaluation([{ code: 'UNCAPTURED_FEATURE', featureId: SC_F2 }]);
+
+    const scenarios = [
+      readyScenario,
+      sameCompletionScenario,
+      cleanupScenario,
+      withheldScenario,
+      invalidScenario,
+    ];
+    const evaluations = new Map<string, SettledScenarioEvaluation>([
+      scBound(readyScenario, readyEvaluation),
+      scBound(sameCompletionScenario, sameCompletionEvaluation),
+      scBound(cleanupScenario, cleanupEvaluation),
+      scBound(withheldScenario, withheldEvaluation),
+      scBound(invalidScenario, invalidEvaluation),
+    ]);
+
+    const scope = scScope(scenarios, evaluations);
+    const saved = scope.savedScenarios;
+    expect(saved).toBeDefined();
+    expect(saved).toHaveLength(5);
+    expect(Object.isFrozen(saved)).toBe(true);
+    expect(saved!.every((row) => Object.isFrozen(row))).toBe(true);
+    expect(saved!.map((row) => row.label)).toEqual([
+      'Ready capacity override',
+      'Same completion',
+      'Cleanups',
+      'Withheld variant',
+      'Invalid scenario',
+    ]);
+    expect(saved!.map((row) => row.scenarioId)).toEqual(scenarios.map((s) => s.scenarioId));
+
+    const [ready, sameCompletion, cleanup, withheld, invalid] = saved!;
+
+    expect(ready).toEqual({
+      scenarioId: readyScenario.scenarioId,
+      label: 'Ready capacity override',
+      baselineRevision: 4,
+      planningLevel: 'Feature',
+      policyVersion: 'shared-capacity-v1',
+      evaluationOk: true,
+      baselineCompletion: 'Sprint 2 (2026-09-20)',
+      variantCompletion: 'Sprint 1 (2026-09-20)',
+      comparisonSummary: 'Capacity: 10 → 20 pts/sprint',
+      statusSummary: 'Ready · 2 / 2 estimated (20 pts)',
+    });
+
+    expect(sameCompletion.comparisonSummary).toBe(
+      'Same completion · feature timing changed; Priority order changed',
+    );
+    expect(sameCompletion.baselineCompletion).toBe('Sprint 2 (2026-09-20)');
+
+    expect(cleanup.evaluationOk).toBe(true);
+    expect(cleanup.policyVersion).toBe('staffed-capacity-v1');
+    expect(cleanup.variantCompletion).toBe('Withheld');
+    expect(cleanup.comparisonSummary).toBe('No material change');
+    expect(cleanup.statusSummary).toBe(
+      'Incomplete · 2 / 2 estimated (20 pts) · 1 group cleanup · 1 assignment cleanup',
+    );
+
+    expect(withheld.evaluationOk).toBe(true);
+    expect(withheld.variantCompletion).toBe('Withheld');
+
+    expect(invalid).toEqual({
+      scenarioId: invalidScenario.scenarioId,
+      label: 'Invalid scenario',
+      baselineRevision: 4,
+      planningLevel: 'Feature',
+      policyVersion: 'shared-capacity-v1',
+      evaluationOk: false,
+      baselineCompletion: 'Unavailable',
+      variantCompletion: 'Unavailable',
+      comparisonSummary: 'Cannot evaluate: UNCAPTURED_FEATURE',
+      statusSummary: 'Invalid scenario',
+    });
+  });
+
+  it('omits savedScenarios when unsettled, duplicate, or cross-project scenarios are filtered out', () => {
+    const unsettled = scScenario(id(950), { label: 'Unsettled' });
+    const duplicate = scScenario(id(951), { label: 'First wins' });
+    const duplicateLater = scScenario(id(951), { label: 'Ignored duplicate' });
+    const foreign = scScenario(id(952), { label: 'Other project', projectId: SC_PROJECT_B });
+
+    const evaluations = new Map<string, SettledScenarioEvaluation>([
+      scBound(duplicate, scEvaluation()),
+      scBound(foreign, scEvaluation()),
+    ]);
+
+    const scope = scScope([unsettled, duplicate, duplicateLater, foreign], evaluations, SC_PROJECT_A);
+    expect(scope.savedScenarios?.map((r) => r.label)).toEqual(['First wins']);
+
+    // Nothing settles at all -> the field is omitted entirely.
+    const none = scScope([unsettled, foreign], new Map(), SC_PROJECT_A);
+    expect(none.savedScenarios).toBeUndefined();
+    expect('savedScenarios' in none).toBe(false);
+  });
+
+  it('excludes an evaluation left over from a same-ID scenario replacement until it is rebound', () => {
+    const original = scScenario(id(960), { label: 'Original patch', patch: { pointsPerSprint: 20 } });
+    const staleEvaluation = scEvaluation();
+    const evaluations = new Map<string, SettledScenarioEvaluation>([
+      scBound(original, staleEvaluation),
+    ]);
+
+    // A replaced scenario with the same id but a different patch.
+    const replaced = scScenario(id(960), { label: 'Original patch', patch: { pointsPerSprint: 30 } });
+    const pending = scScope([replaced], evaluations);
+    expect(pending.savedScenarios).toBeUndefined();
+
+    // A different baseline fingerprint also invalidates the binding.
+    const refingerprinted = scScenario(id(960), { label: 'Original patch', baselineFingerprint: 'other-fp' });
+    expect(scScope([refingerprinted], evaluations).savedScenarios).toBeUndefined();
+
+    // A relabel likewise invalidates the binding.
+    const relabelled = scScenario(id(960), { label: 'Edited label' });
+    expect(scScope([relabelled], evaluations).savedScenarios).toBeUndefined();
+
+    // Once reconciliation rebinds the evaluation to the replacement, it settles.
+    const rebound = new Map<string, SettledScenarioEvaluation>([
+      scBound(replaced, scEvaluation({
+        comparison: scComparison({
+          causes: [
+            Object.freeze({ kind: 'CapacityChanged' as const, field: 'capacity' as const, before: 10, after: 30 }),
+          ],
+          changedDimensions: { date: true, sequence: false, coverage: false, validity: false },
+        }),
+      })),
+    ]);
+    const settled = scScope([replaced], rebound);
+    expect(settled.savedScenarios?.map((r) => r.comparisonSummary)).toEqual(['Capacity: 10 → 30 pts/sprint']);
+  });
+
+  it('excludes a stale failed evaluation from a prior project even when the id matches', () => {
+    const projectAScenario = scScenario(id(970), { label: 'Project A scenario' });
+    const failed = scFailedEvaluation([{ code: 'NOT_A_FEATURE', featureId: SC_F2 }]);
+    const evaluations = new Map<string, SettledScenarioEvaluation>([
+      scBound(projectAScenario, failed),
+    ]);
+
+    // Resolving Project B while the failed (project-less) evaluation is still bound to the
+    // Project A scenario content key must exclude it.
+    const scopeB = resolveForecastSummaryScope({
+      projectId: SC_PROJECT_B,
+      projectRevision: 4,
+      nodes: [],
+      plan: createForecastPlan({ projectId: SC_PROJECT_B, planningLevel: 'Feature' }),
+      result: scResult({ projectId: SC_PROJECT_B }),
+      scenarios: [scScenario(id(970), { label: 'Project B scenario', projectId: SC_PROJECT_B })],
+      scenarioEvaluations: evaluations,
+    });
+    expect(scopeB.savedScenarios).toBeUndefined();
+
+    // A project A scenario itself is excluded from Project B's scope.
+    expect(scScope([projectAScenario], evaluations, SC_PROJECT_B).savedScenarios).toBeUndefined();
+  });
+
+  it('never substitutes live node titles into saved-scenario comparison summaries', () => {
+    const scenario = scScenario(id(980), { label: 'Rename-proof' });
+    const evaluation = scEvaluation({
+      comparison: scComparison({
+        causes: [
+          Object.freeze({
+            kind: 'EstimateIncreased' as const,
+            field: 'estimate' as const,
+            featureId: SC_F1,
+            before: 10,
+            after: 20,
+          }),
+          Object.freeze({
+            kind: 'AssignmentChanged' as const,
+            field: 'assignment' as const,
+            featureId: SC_F2,
+            before: [],
+            after: ['Ada Lovelace'],
+          }),
+        ],
+        changedDimensions: { date: true, sequence: false, coverage: true, validity: false },
+      }),
+    });
+
+    const scope = scScope([scenario], new Map([scBound(scenario, evaluation)]));
+    const summary = scope.savedScenarios![0].comparisonSummary;
+    expect(summary).toBe(
+      `Estimate (…${SC_F1.slice(-6)}): 10 → 20 pts; Assignment (…${SC_F2.slice(-6)}): unassigned → Ada Lovelace`,
+    );
+    expect(summary).not.toContain('Checkout Flow');
+    expect(summary).not.toContain('Refunds');
+    expect(summary).toContain(SC_F1.slice(-6));
+  });
+});
+
 describe('resolveForecastViewExport', () => {
   const FP = id(900);
   const F1 = id(903);
@@ -741,6 +1194,104 @@ describe('resolveForecastViewExport', () => {
     expect(resolved.scope.orderedNodeIds).toEqual([F1]);
     expect(resolved.scope.milestones[0].label).toBe('Theme');
     expect(resolved.scope.unestimatedCount).toBe(0);
+  });
+
+  it('forwards scenarios and content-key-matched evaluations into scope.savedScenarios', () => {
+    const scenario = {
+      scenarioId: '019ffe20-0000-7000-8000-000000009999',
+      projectId: FP,
+      label: 'More capacity',
+      baselineRevision: 9,
+      baselineFingerprint: 'baseline-fp',
+      policyVersion: 'shared-capacity-v1',
+      createdAtISO: '2026-09-01T00:00:00Z',
+      baseline: {
+        planningLevel: 'Feature',
+        orderedScope: [F1],
+        configuration: {
+          pointsPerSprint: 10,
+          sprintLengthDays: 14,
+          cadence: 'fixed-contiguous',
+          startSprintOrdinal: 1,
+          startDate: '2026-09-07',
+        },
+        parallelGroups: [],
+        blockedFeatureIds: [],
+        factMap: {
+          [F1]: { effortPoints: 10, nodeType: 'Feature', projectId: FP, ancestorIds: [] },
+        },
+      },
+      patch: { pointsPerSprint: 20 },
+    } as unknown as PersistedForecastScenario;
+
+    const evaluation = {
+      ok: true,
+      baselineInputs: {
+        projectId: FP,
+        projectRevision: 9,
+        policyVersion: 'shared-capacity-v1',
+        selectedFeatureIds: [F1],
+        estimates: { [F1]: 10 },
+        pointsPerSprint: 10,
+        sprintLengthDays: 14,
+        startSprintOrdinal: 1,
+        startDate: '2026-09-07',
+        parallelGroups: [],
+        blockedFeatureIds: [],
+      },
+      variantInputs: {
+        projectId: FP,
+        projectRevision: 9,
+        policyVersion: 'shared-capacity-v1',
+        selectedFeatureIds: [F1],
+        estimates: { [F1]: 10 },
+        pointsPerSprint: 20,
+        sprintLengthDays: 14,
+        startSprintOrdinal: 1,
+        startDate: '2026-09-07',
+        parallelGroups: [],
+        blockedFeatureIds: [],
+      },
+      baselineResult: settledResult,
+      variantResult: settledResult,
+      comparison: {
+        causes: [
+          Object.freeze({
+            kind: 'CapacityChanged' as const,
+            field: 'capacity' as const,
+            before: 10,
+            after: 20,
+          }),
+        ],
+        changedDimensions: { date: false, sequence: false, coverage: false, validity: false },
+        sameCompletion: false,
+      },
+      groupCleanups: [],
+      assignmentCleanups: [],
+    } as unknown as ScenarioEvaluation;
+
+    const settled = new Map<string, SettledScenarioEvaluation>([
+      [scenario.scenarioId, bindSettledScenarioEvaluation(scenario, evaluation)],
+    ]);
+
+    const resolved = resolveForecastViewExport({
+      ...base,
+      scenarios: [scenario],
+      scenarioEvaluations: settled,
+    });
+    if (!resolved.ok) throw new Error(resolved.cause);
+    expect(resolved.scope.savedScenarios?.map((row) => row.label)).toEqual(['More capacity']);
+    expect(resolved.scope.savedScenarios?.[0].comparisonSummary).toBe('Capacity: 10 → 20 pts/sprint');
+
+    // A stale binding (content key no longer matches the scenario) is excluded.
+    const staleScenario = { ...scenario, patch: { pointsPerSprint: 40 } };
+    const stale = resolveForecastViewExport({
+      ...base,
+      scenarios: [staleScenario],
+      scenarioEvaluations: settled,
+    });
+    if (!stale.ok) throw new Error(stale.cause);
+    expect(stale.scope.savedScenarios).toBeUndefined();
   });
 });
 
@@ -959,6 +1510,331 @@ describe('projectForecastSummaryDocument / projectExportDocument', () => {
       openQuestionItemCount: 0,
       openQuestionCount: 0,
     });
+  });
+
+  /* ── Saved Scenarios table (FP-f3f484c5) ──────────────────────────────── */
+
+  const SAVED_COLUMNS = [
+    'Scenario',
+    'Baseline',
+    'Baseline Completion',
+    'Variant Completion',
+    'Comparison',
+    'Status',
+  ];
+
+  function savedScenarioScope(
+    rows: readonly ForecastSavedScenarioSummary[],
+  ): ForecastSummaryScope {
+    return Object.freeze({ ...scope, savedScenarios: Object.freeze([...rows]) });
+  }
+
+  function savedRow(
+    overrides: Partial<ForecastSavedScenarioSummary> = {},
+  ): ForecastSavedScenarioSummary {
+    return Object.freeze({
+      scenarioId: id(995),
+      label: 'Faster team',
+      baselineRevision: 5,
+      planningLevel: 'Feature',
+      policyVersion: 'shared-capacity-v1',
+      evaluationOk: true,
+      baselineCompletion: 'Sprint 11 (2026-09-20)',
+      variantCompletion: 'Sprint 10 (2026-09-20)',
+      comparisonSummary: 'Capacity: 10 → 20 pts/sprint',
+      statusSummary: 'Ready · 2 / 2 estimated (20 pts)',
+      ...overrides,
+    });
+  }
+
+  it('appends a frozen Saved Scenarios table with the pre-settled cell values', () => {
+    const rows = [
+      savedRow({ label: 'Faster\u0001 team' }),
+      savedRow({
+        scenarioId: id(996),
+        label: 'Weight tweak',
+        policyVersion: 'staffed-capacity-v1',
+        comparisonSummary: `Weight (Ada\u0001 Lovelace): 1.00 → 0.50`,
+        statusSummary: 'Incomplete · 2 / 2 estimated (20 pts)',
+      }),
+    ];
+    const projection = projectForecastSummaryDocument({
+      ...input,
+      scope: savedScenarioScope(rows),
+    });
+    const tables = projection.summaryTables ?? [];
+    expect(tables.map((t) => t.title)).toEqual([
+      'Forecast Completion & Assumptions',
+      'Delivery Milestones',
+      'Ranked Schedule',
+      'Saved Scenarios',
+    ]);
+
+    const savedTable = tables[3];
+    expect(Object.isFrozen(savedTable)).toBe(true);
+    expect(savedTable.columns).toEqual(SAVED_COLUMNS);
+    expect(savedTable.rows).toHaveLength(2);
+    // XML control characters never survive into a table cell.
+    expect(savedTable.rows[0]).toEqual([
+      'Faster team',
+      'Rev 5 · Feature · Shared',
+      'Sprint 11 (2026-09-20)',
+      'Sprint 10 (2026-09-20)',
+      'Capacity: 10 → 20 pts/sprint',
+      'Ready · 2 / 2 estimated (20 pts)',
+    ]);
+    expect(savedTable.rows[1]).toEqual([
+      'Weight tweak',
+      'Rev 5 · Feature · Staffed',
+      'Sprint 11 (2026-09-20)',
+      'Sprint 10 (2026-09-20)',
+      'Weight (Ada Lovelace): 1.00 → 0.50',
+      'Incomplete · 2 / 2 estimated (20 pts)',
+    ]);
+  });
+
+  it('splits an oversized comparison into bounded continuation rows without losing text', () => {
+    const causes = Array.from(
+      { length: 30 },
+      (_, i) => `Estimate (…feature${String(i).padStart(2, '0')}): 10 → 20 pts`,
+    );
+    const comparisonSummary = causes.join('; ');
+    expect(comparisonSummary.length).toBeGreaterThan(360);
+
+    const projection = projectForecastSummaryDocument({
+      ...input,
+      scope: savedScenarioScope([savedRow({ label: 'Long comparison', comparisonSummary })]),
+    });
+    const savedTable = (projection.summaryTables ?? [])[3];
+    expect(savedTable.rows.length).toBeGreaterThan(1);
+    // Every emitted comparison cell is bounded and free of embedded newlines.
+    for (const row of savedTable.rows) {
+      expect(row[4].length).toBeLessThanOrEqual(360);
+      expect(row[4]).not.toMatch(/[\r\n]/);
+    }
+    // Primary row carries the label; continuation rows are marked and dashes elsewhere.
+    expect(savedTable.rows[0][0]).toBe('Long comparison');
+    for (const row of savedTable.rows.slice(1)) {
+      expect(row[0]).toBe('Long comparison (cont.)');
+      expect(row[1]).toBe('—');
+      expect(row[2]).toBe('—');
+      expect(row[3]).toBe('—');
+      expect(row[5]).toBe('—');
+    }
+    // All settled cause text survives, exactly once and in persisted order.
+    const rejoined = savedTable.rows.map((row) => row[4]).join('\n');
+    let cursor = 0;
+    for (const cause of causes) {
+      const at = rejoined.indexOf(cause, cursor);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(rejoined.indexOf(cause, at + 1)).toBe(-1);
+      cursor = at + cause.length;
+    }
+  });
+
+  it('splits a single oversized cause and strips embedded newlines', () => {
+    const longCause = `Assignment (…abcdef): ${Array.from({ length: 40 }, (_, i) => `Person ${i}`).join(', ')} → unassigned`;
+    expect(longCause.length).toBeGreaterThan(360);
+
+    const projection = projectForecastSummaryDocument({
+      ...input,
+      scope: savedScenarioScope([
+        savedRow({ label: 'One huge cause', comparisonSummary: `Capacity: 10 → 20 pts/sprint\n${longCause}` }),
+      ]),
+    });
+    const savedTable = (projection.summaryTables ?? [])[3];
+    expect(savedTable.rows.length).toBeGreaterThan(1);
+    for (const row of savedTable.rows) {
+      expect(row[4].length).toBeLessThanOrEqual(360);
+      expect(row[4]).not.toMatch(/[\r\n]/);
+    }
+    const rejoined = savedTable.rows.map((row) => row[4]).join(' ');
+    expect(rejoined).toContain('Capacity: 10 → 20 pts/sprint');
+    expect(rejoined).toContain('Assignment (…abcdef):');
+    expect(rejoined).toContain('Person 39');
+    expect(rejoined).toContain('unassigned');
+  });
+
+  it('omits the Saved Scenarios table when no settled scenarios exist', () => {
+    const tables = projectForecastSummaryDocument(input).summaryTables ?? [];
+    expect(tables.map((t) => t.title)).toEqual([
+      'Forecast Completion & Assumptions',
+      'Delivery Milestones',
+      'Ranked Schedule',
+    ]);
+    const empty = projectForecastSummaryDocument({
+      ...input,
+      scope: savedScenarioScope([]),
+    }).summaryTables ?? [];
+    expect(empty.map((t) => t.title)).toEqual([
+      'Forecast Completion & Assumptions',
+      'Delivery Milestones',
+      'Ranked Schedule',
+    ]);
+  });
+
+  it('projects identical frozen Saved Scenarios tables across repeated calls and keeps counts at zero', () => {
+    const saved = savedScenarioScope([
+      savedRow({
+        comparisonSummary: Array.from({ length: 25 }, (_, i) => `Estimate (…item${i}): 10 → 20 pts`).join('; '),
+      }),
+    ]);
+    const a = projectForecastSummaryDocument({ ...input, scope: saved });
+    const b = projectExportDocument({ ...input, scope: saved });
+    expect(a).toEqual(b);
+    expect(a.summaryTables?.[3].rows).toEqual(b.summaryTables?.[3].rows);
+    expect(summarizeDocxExportCounts({ scope: saved, nodes: forecastNodes })).toEqual({
+      sectionCount: 0,
+      sectionBriefCount: 0,
+      criterionBriefCount: 0,
+      briefItemCount: 0,
+      itemsWithCriteriaCount: 0,
+      acceptanceCriteriaCount: 0,
+      openQuestionItemCount: 0,
+      openQuestionCount: 0,
+    });
+  });
+
+  /** Rows of the Saved Scenarios table plus the hard cell bounds of criterion 4. */
+  function savedScenarioRows(label: string, comparisonSummary: string): readonly (readonly string[])[] {
+    const projection = projectForecastSummaryDocument({
+      ...input,
+      scope: savedScenarioScope([savedRow({ label, comparisonSummary })]),
+    });
+    const savedTable = (projection.summaryTables ?? [])[3];
+    expect(savedTable.title).toBe('Saved Scenarios');
+    for (const row of savedTable.rows) {
+      expect(row[0].length).toBeLessThanOrEqual(160);
+      expect(row[0]).not.toMatch(/[\r\n]/);
+      expect(row[4].length).toBeLessThanOrEqual(360);
+      expect(row[4]).not.toMatch(/[\r\n]/);
+    }
+    return savedTable.rows;
+  }
+
+  const UNPAIRED_SURROGATES = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+  it.each([
+    [
+      'standalone CR',
+      'Assignment (…abcdef): Ada\rLovelace → unassigned',
+      ['Assignment (…abcdef): Ada', 'Lovelace → unassigned'],
+    ],
+    [
+      'CRLF',
+      'Capacity: 10 → 20 pts/sprint\r\nPriority order changed',
+      ['Capacity: 10 → 20 pts/sprint', 'Priority order changed'],
+    ],
+    [
+      'LF',
+      'Capacity: 10 → 20 pts/sprint\nPriority order changed',
+      ['Capacity: 10 → 20 pts/sprint', 'Priority order changed'],
+    ],
+  ])(
+    'keeps an explicit %s line break as its own row instead of packing it with "; "',
+    (_name, comparisonSummary, expected) => {
+      const rows = savedScenarioRows('Faster team', comparisonSummary);
+      expect(rows.map((row) => row[4])).toEqual(expected);
+      expect(rows).toHaveLength(2);
+      // Short multiline comparisons still get labelled continuation association.
+      expect(rows[1][0]).toBe('Faster team (cont.)');
+      expect(rows[1][1]).toBe('—');
+      expect(rows[1][5]).toBe('—');
+    },
+  );
+
+  it('bounds an oversized Unicode grapheme cluster and reconstructs the comparison exactly', () => {
+    const inputs = ['a' + '\u0301'.repeat(360), '😀' + '\u0301'.repeat(360)];
+    for (const text of inputs) {
+      expect(text.length).toBeGreaterThan(360);
+      const rows = savedScenarioRows('Combining marks', text);
+      expect(rows.length).toBeGreaterThan(1);
+      for (const row of rows) {
+        expect(row[4].length).toBeLessThanOrEqual(360);
+        // Surrogate pairs are never cut in half.
+        expect(row[4].replace(UNPAIRED_SURROGATES, '')).toBe(row[4]);
+      }
+      // Every code unit survives, in order.
+      expect(rows.map((row) => row[4]).join('')).toBe(text);
+    }
+  });
+
+  it('bounds a multiline scenario label across continuation rows without dropping words', () => {
+    const words = Array.from({ length: 100 }, (_, i) => `word${String(i).padStart(2, '0')}`);
+    const rows = savedScenarioRows(words.join('\n'), 'Capacity: 10 → 20 pts/sprint');
+    expect(rows.length).toBeGreaterThan(1);
+    for (const row of rows.slice(1)) expect(row[0].endsWith(' (cont.)')).toBe(true);
+    // Every label word survives, in order (cell boundaries may trim a space).
+    const labelText = rows.map((row) => row[0].replace(/ \(cont\.\)$/, '')).join(' ');
+    let cursor = 0;
+    for (const word of words) {
+      const at = labelText.indexOf(word, cursor);
+      expect(at).toBeGreaterThanOrEqual(0);
+      cursor = at + word.length;
+    }
+    // The single-row comparison is not repeated onto label continuation rows.
+    expect(rows[0][4]).toBe('Capacity: 10 → 20 pts/sprint');
+    for (const row of rows.slice(1)) expect(row[4]).toBe('—');
+  });
+
+  it('bounds an oversized spaceless scenario label without losing characters', () => {
+    const label = `LongSpacelessLabel${'x'.repeat(2500 - 'LongSpacelessLabel'.length)}`;
+    const rows = savedScenarioRows(label, 'Capacity: 10 → 20 pts/sprint');
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.map((row) => row[0].replace(/ \(cont\.\)$/, '')).join('')).toBe(label);
+  });
+
+  it('keeps a bounded identifying label on comparison-only continuation rows', () => {
+    const label = `ScenarioLabelPrefix${'y'.repeat(240)}`;
+    const causes = Array.from(
+      { length: 40 },
+      (_, i) => `Estimate (…f${String(i).padStart(2, '0')}): 10 → 20 pts`,
+    );
+    const comparisonSummary = causes.join('; ');
+    const rows = savedScenarioRows(label, comparisonSummary);
+    // The label needs two rows while the comparison needs many more, so the
+    // trailing rows are comparison-only continuations.
+    const ellipsisRows = rows.filter((row) => row[0].endsWith('… (cont.)'));
+    expect(ellipsisRows.length).toBeGreaterThan(0);
+    for (const row of ellipsisRows) {
+      expect(row[0]).toBe(`${label.slice(0, 80)}… (cont.)`);
+      expect(row[0].length).toBeLessThanOrEqual(160);
+      expect(row[1]).toBe('—');
+      expect(row[5]).toBe('—');
+    }
+    // Label text itself is fully present across its own rows.
+    const shownLabel = rows
+      .filter((row) => !row[0].endsWith('… (cont.)'))
+      .map((row) => row[0].replace(/ \(cont\.\)$/, ''))
+      .join('');
+    expect(shownLabel).toBe(label);
+    // Every settled cause survives, once, in persisted order.
+    const rejoined = rows.map((row) => row[4]).join(' ');
+    let cursor = 0;
+    for (const cause of causes) {
+      const at = rejoined.indexOf(cause, cursor);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(rejoined.indexOf(cause, at + 1)).toBe(-1);
+      cursor = at + cause.length;
+    }
+  });
+
+  it('bounds an oversized combining-mark scenario label', () => {
+    const label = `L${'\u0301'.repeat(400)}`;
+    const rows = savedScenarioRows(label, 'Capacity: 10 → 20 pts/sprint');
+    expect(rows.length).toBeGreaterThan(1);
+    for (const row of rows) {
+      expect(row[0].replace(UNPAIRED_SURROGATES, '')).toBe(row[0]);
+    }
+    expect(rows.map((row) => row[0].replace(/ \(cont\.\)$/, '')).join('')).toBe(label);
+  });
+
+  it('keeps the exact label and (cont.) marker for a normal single-line label', () => {
+    const causes = Array.from({ length: 30 }, (_, i) => `Estimate (…item${i}): 10 → 20 pts`);
+    const rows = savedScenarioRows('Faster team', causes.join('; '));
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows[0][0]).toBe('Faster team');
+    for (const row of rows.slice(1)) expect(row[0]).toBe('Faster team (cont.)');
   });
 });
 

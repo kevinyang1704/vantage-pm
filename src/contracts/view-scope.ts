@@ -13,7 +13,11 @@
 
 import type { GanttWindowScope } from './gantt';
 import type { WorkspaceProjectRow } from './workspace-overview';
-import type { ForecastNodeLevel, ForecastPlan } from '../domain/forecast/forecast-plan.entity';
+import type {
+  ForecastNodeLevel,
+  ForecastPlan,
+  ForecastPolicyVersion,
+} from '../domain/forecast/forecast-plan.entity';
 import type { ForecastResult } from '../domain/forecast/forecast-result';
 import type { DeliveryMilestone } from '../application/forecast/delivery-board-projection';
 
@@ -66,6 +70,25 @@ export interface GanttVisibleScope {
  * from it. Pure derived projection — every figure is carried through from the
  * forecast domain functions verbatim, never recomputed here.
  */
+/**
+ * One saved scenario projected into the Forecast summary: its captured
+ * provenance plus the verbatim strings of its settled `ScenarioEvaluation`
+ * (completion per side, comparison cause summary, coverage/cleanup status).
+ * Pure projection — no forecast arithmetic runs here.
+ */
+export interface ForecastSavedScenarioSummary {
+  readonly scenarioId: string;
+  readonly label: string;
+  readonly baselineRevision: number;
+  readonly planningLevel: ForecastNodeLevel;
+  readonly policyVersion: ForecastPolicyVersion;
+  readonly evaluationOk: boolean;
+  readonly baselineCompletion: string;
+  readonly variantCompletion: string;
+  readonly comparisonSummary: string;
+  readonly statusSummary: string;
+}
+
 export interface ForecastSummaryScope {
   readonly kind: 'ForecastSummary';
   readonly projectId: string;
@@ -78,6 +101,11 @@ export interface ForecastSummaryScope {
   readonly blockedItemIds: readonly string[];
   readonly blockedItemTitles: readonly string[];
   readonly unestimatedCount: number;
+  /**
+   * Settled saved-scenario summaries in persisted order. Omitted entirely when
+   * no scenario settles, so existing scope fixtures stay backward-compatible.
+   */
+  readonly savedScenarios?: readonly ForecastSavedScenarioSummary[];
 }
 
 export type ViewScope = OutlineVisibleScope | VisualFocusScope | GanttVisibleScope | ForecastSummaryScope | OverviewScope;

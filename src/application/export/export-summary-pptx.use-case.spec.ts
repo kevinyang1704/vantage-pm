@@ -9,8 +9,22 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import JSZip from 'jszip';
 import type { ForecastSummaryScope, OverviewScope } from '../../contracts/view-scope';
 import { createForecastPlan } from '../../domain/forecast/forecast-plan.entity';
-import type { ForecastResult } from '../../domain/forecast/forecast-result';
-import { resolveForecastSummaryScope, resolveOverviewExportScope } from './project-document';
+import type { ForecastInputs, ForecastResult } from '../../domain/forecast/forecast-result';
+import type { PersistedForecastScenario } from '../../domain/forecast/scenario';
+import type { ScenarioEvaluation } from '../../domain/forecast/scenario-evaluate';
+import {
+  bindSettledScenarioEvaluation,
+  projectForecastSummaryDocument,
+  resolveForecastSummaryScope,
+  resolveOverviewExportScope,
+  type SettledScenarioEvaluation,
+} from './project-document';
+import {
+  buildSummaryPptxSlidePlans,
+  CONTENT_BOTTOM_MAX_IN,
+  estimateTableRowHeightIn,
+  TABLE_MAX_H_IN,
+} from '../../adapters/export-worker/summary-pptx.renderer';
 import { projectWorkspaceProjectRow } from '../workspace/workspace-overview.projection';
 import type { ProjectAnalysisInput } from '../workspace/workspace-overview.projection';
 import { classifyTimelineSpan } from '../workspace/workspace-overview-timeline';
@@ -358,6 +372,355 @@ describe('exportSummaryPptx ForecastSummary parity', () => {
     if (!first.ok || !second.ok) throw new Error('expected both Forecast exports to succeed');
 
     expect(await allSlideXml(second.value.bytes)).toEqual(await allSlideXml(first.value.bytes));
+  });
+
+  /* ── Saved Scenarios table in the Forecast PPTX (FP-f3f484c5) ──────────── */
+
+  function fScenario(scenarioId: string, label: string, patch: Record<string, unknown>) {
+    return {
+      scenarioId,
+      projectId: FP,
+      label,
+      baselineRevision: PROJECT_REVISION,
+      baselineFingerprint: 'baseline-fp',
+      policyVersion: 'shared-capacity-v1',
+      createdAtISO: '2026-09-01T00:00:00Z',
+      baseline: {
+        planningLevel: 'Feature',
+        orderedScope: [F1, F2],
+        configuration: {
+          pointsPerSprint: 10,
+          sprintLengthDays: 14,
+          cadence: 'fixed-contiguous',
+          startSprintOrdinal: 10,
+          startDate: '2026-09-07',
+        },
+        parallelGroups: [],
+        blockedFeatureIds: [],
+        factMap: {
+          [F1]: { effortPoints: 10, nodeType: 'Feature', projectId: FP, ancestorIds: [THEME_F] },
+          [F2]: { effortPoints: 10, nodeType: 'Feature', projectId: FP, ancestorIds: [THEME_F] },
+        },
+      },
+      patch,
+    } as unknown as PersistedForecastScenario;
+  }
+
+  function fInputs(): ForecastInputs {
+    return {
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      policyVersion: 'shared-capacity-v1',
+      selectedFeatureIds: [F1, F2],
+      estimates: { [F1]: 10, [F2]: 10 },
+      pointsPerSprint: 10,
+      sprintLengthDays: 14,
+      startSprintOrdinal: 10,
+      startDate: '2026-09-07',
+      parallelGroups: [],
+      blockedFeatureIds: [],
+    };
+  }
+
+  function fEvaluation(
+    causes: readonly unknown[],
+    overrides: Partial<Extract<ScenarioEvaluation, { ok: true }>> = {},
+  ): ScenarioEvaluation {
+    return {
+      ok: true,
+      baselineInputs: fInputs(),
+      variantInputs: fInputs(),
+      baselineResult: conditionalResult,
+      variantResult: conditionalResult,
+      comparison: {
+        causes,
+        changedDimensions: { date: false, sequence: false, coverage: true, validity: false },
+        sameCompletion: false,
+      },
+      groupCleanups: [],
+      assignmentCleanups: [],
+      ...overrides,
+    } as unknown as ScenarioEvaluation;
+  }
+
+  function fScope(
+    entries: readonly (readonly [PersistedForecastScenario, ScenarioEvaluation])[],
+  ): ForecastSummaryScope {
+    const scenarios = entries.map(([scenario]) => scenario);
+    const evaluations = new Map<string, SettledScenarioEvaluation>(
+      entries.map(([scenario, evaluation]) => [
+        scenario.scenarioId,
+        bindSettledScenarioEvaluation(scenario, evaluation),
+      ]),
+    );
+    return resolveForecastSummaryScope({
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      nodes: forecastNodes,
+      plan: forecastPlan,
+      result: conditionalResult,
+      scenarios,
+      scenarioEvaluations: evaluations,
+    });
+  }
+
+  const MANY_ESTIMATE_CAUSES = Array.from({ length: 20 }, (_, i) => ({
+    kind: 'EstimateIncreased' as const,
+    field: 'estimate' as const,
+    featureId: `019ffe40-0000-7000-8000-0000000002${String(i).padStart(2, '0')}`,
+    before: 10,
+    after: 20,
+  }));
+
+  const OVERSIZED_ASSIGNMENT_CAUSE = {
+    kind: 'AssignmentChanged' as const,
+    field: 'assignment' as const,
+    featureId: '019ffe40-0000-7000-8000-000000000299',
+    before: [],
+    after: Array.from(
+      { length: 32 },
+      (_, i) => `Staff Member With A Long Name ${String(i).padStart(2, '0')}`,
+    ),
+  };
+
+  it('renders the Saved Scenarios table with pre-settled rows and sanitized XML', async () => {
+    const capacityScenario = fScenario(
+      '019ffe40-0000-7000-8000-000000008001',
+      'Faster\u0001 team',
+      { pointsPerSprint: 20 },
+    );
+    const orderScenario = fScenario(
+      '019ffe40-0000-7000-8000-000000008002',
+      'Order change',
+      { orderedScope: [F2, F1] },
+    );
+    const scope = fScope([
+      [
+        capacityScenario,
+        fEvaluation([
+          { kind: 'CapacityChanged', field: 'capacity', before: 10, after: 20 },
+        ]),
+      ],
+      [
+        orderScenario,
+        fEvaluation(
+          [{ kind: 'OrderChanged', field: 'order', before: [F1, F2], after: [F2, F1] }],
+          {
+            comparison: {
+              causes: [{ kind: 'OrderChanged', field: 'order', before: [F1, F2], after: [F2, F1] }],
+              changedDimensions: { date: false, sequence: true, coverage: false, validity: false },
+              sameCompletion: true,
+            } as never,
+          },
+        ),
+      ],
+    ]);
+
+    const first = await exportSummaryPptx(input(conditionalResult, { scope }));
+    const second = await exportSummaryPptx(input(conditionalResult, { scope }));
+    if (!first.ok || !second.ok) throw new Error('expected both Forecast exports to succeed');
+
+    expect((await validatePptx(first.value.bytes)).valid).toBe(true);
+    const slides = await allSlideXml(first.value.bytes);
+    const text = slides.map(slideText).join('\n');
+
+    expect(text).toContain('Saved Scenarios');
+    expect(text).toContain('Scenario');
+    expect(text).toContain('Baseline Completion');
+    expect(text).toContain('Variant Completion');
+    expect(text).toContain('Faster team');
+    expect(text).toContain('Rev 3 · Feature · Shared');
+    expect(text).toContain('Capacity: 10 → 20 pts/sprint');
+    expect(text).toContain('Same completion · feature timing changed; Priority order changed');
+    expect(text).not.toContain('\u0001');
+
+    // Byte-identical slide XML across repeated runs with the same generatedAt.
+    expect(await allSlideXml(second.value.bytes)).toEqual(slides);
+  });
+
+  it('paginates more than 12 saved scenarios across Saved Scenarios (cont.) slides', async () => {
+    const entries: (readonly [PersistedForecastScenario, ScenarioEvaluation])[] = [];
+    for (let i = 0; i < 14; i += 1) {
+      const scenario = fScenario(
+        `019ffe40-0000-7000-8000-0000000079${String(i).padStart(2, '0')}`,
+        `Scenario ${String(i).padStart(2, '0')}`,
+        { pointsPerSprint: 10 + i },
+      );
+      entries.push([
+        scenario,
+        fEvaluation([{ kind: 'CapacityChanged', field: 'capacity', before: 10, after: 10 + i }]),
+      ]);
+    }
+    const scope = fScope(entries);
+    expect(scope.savedScenarios).toHaveLength(14);
+
+    const result = await exportSummaryPptx(input(conditionalResult, { scope }));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+
+    const slides = await allSlideXml(result.value.bytes);
+    const texts = slides.map(slideText);
+    const savedSlides = texts.filter((text) => text.includes('Saved Scenarios'));
+    expect(savedSlides.length).toBeGreaterThan(1);
+    expect(texts.some((text) => text.includes('Saved Scenarios (cont.)'))).toBe(true);
+    // Column headers repeat on every continuation page.
+    for (const text of savedSlides) {
+      expect(text).toContain('Scenario');
+      expect(text).toContain('Comparison');
+    }
+    const all = texts.join('\n');
+    for (const scenario of scope.savedScenarios ?? []) {
+      expect(all).toContain(scenario.label);
+    }
+  });
+
+  it('keeps a single scenario with an oversized comparison inside TABLE_MAX_H_IN without clamping', async () => {
+    const scenario = fScenario(
+      '019ffe40-0000-7000-8000-000000006001',
+      'Oversized comparison',
+      { pointsPerSprint: 20 },
+    );
+    const causes = [...MANY_ESTIMATE_CAUSES, OVERSIZED_ASSIGNMENT_CAUSE];
+    const scope = fScope([[scenario, fEvaluation(causes)]]);
+    const summary = scope.savedScenarios![0].comparisonSummary;
+    expect(summary.length).toBeGreaterThan(1500);
+
+    const projection = projectForecastSummaryDocument({
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      projectName: 'Forecast Project',
+      nodes: forecastNodes,
+      phases: [],
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+      scope,
+    });
+
+    const plans = buildSummaryPptxSlidePlans(projection);
+    const savedPlans = plans.filter((plan) => plan.subtitle.startsWith('Saved Scenarios'));
+    expect(savedPlans.length).toBeGreaterThan(1);
+    expect(savedPlans.some((plan) => plan.subtitle === 'Saved Scenarios (cont.)')).toBe(true);
+
+    for (const plan of savedPlans) {
+      expect(plan.contentBottomIn).toBeLessThanOrEqual(CONTENT_BOTTOM_MAX_IN);
+      const body = plan.body;
+      if (body.kind !== 'table') throw new Error('expected a table slide plan');
+      const { columns, rows } = body.table;
+      // Assert the unclamped height against the widths the renderer actually
+      // selected for this table, not a per-page recomputation.
+      const colWidthsIn = body.colWidthsIn;
+      expect(colWidthsIn).toHaveLength(columns.length);
+      const headerH = estimateTableRowHeightIn(columns, colWidthsIn, body.tableFontSizePt, true);
+      const bodyH = rows.reduce(
+        (sum, row) => sum + estimateTableRowHeightIn(row, colWidthsIn, body.tableFontSizePt, false),
+        0,
+      );
+      expect(headerH + bodyH).toBeLessThanOrEqual(TABLE_MAX_H_IN);
+      // Repeated column headers and continuation row association.
+      expect(columns).toEqual([
+        'Scenario',
+        'Baseline',
+        'Baseline Completion',
+        'Variant Completion',
+        'Comparison',
+        'Status',
+      ]);
+    }
+
+    const result = await exportSummaryPptx(input(conditionalResult, { scope }));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+    const text = (await allSlideXml(result.value.bytes)).map(slideText).join('\n');
+    expect(text).toContain('Saved Scenarios');
+    expect(text).toContain('Oversized comparison (cont.)');
+    for (const cause of MANY_ESTIMATE_CAUSES) {
+      expect(text).toContain(`Estimate (…${cause.featureId.slice(-6)}): 10 → 20 pts`);
+    }
+    expect(text).toContain(`Assignment (…${OVERSIZED_ASSIGNMENT_CAUSE.featureId.slice(-6)}):`);
+    expect(text).toContain('Staff Member With A Long Name 31');
+  });
+
+  it('keeps multiline and oversized scenario labels inside TABLE_MAX_H_IN without clamping', async () => {
+    const longLabel = Array.from(
+      { length: 100 },
+      (_, i) => `LabelWord${String(i).padStart(2, '0')}`,
+    ).join('\n');
+    const spacelessLabel = `OversizedLabel${'z'.repeat(2500 - 'OversizedLabel'.length)}`;
+    const entries: (readonly [PersistedForecastScenario, ScenarioEvaluation])[] = [
+      [
+        fScenario('019ffe40-0000-7000-8000-000000006101', longLabel, { pointsPerSprint: 20 }),
+        fEvaluation([{ kind: 'CapacityChanged', field: 'capacity', before: 10, after: 20 }]),
+      ],
+      [
+        fScenario('019ffe40-0000-7000-8000-000000006102', spacelessLabel, { pointsPerSprint: 30 }),
+        // The oversized comparison makes column 0 the narrowest column, the
+        // worst case for the bounded label cells.
+        fEvaluation([...MANY_ESTIMATE_CAUSES, OVERSIZED_ASSIGNMENT_CAUSE]),
+      ],
+    ];
+    const scope = fScope(entries);
+    expect(scope.savedScenarios).toHaveLength(2);
+
+    const projection = projectForecastSummaryDocument({
+      projectId: FP,
+      projectRevision: PROJECT_REVISION,
+      projectName: 'Forecast Project',
+      nodes: forecastNodes,
+      phases: [],
+      generatedAt: GENERATED_AT,
+      locale: 'en-US',
+      scope,
+    });
+
+    const plans = buildSummaryPptxSlidePlans(projection);
+    const savedPlans = plans.filter((plan) => plan.subtitle.startsWith('Saved Scenarios'));
+    expect(savedPlans.length).toBeGreaterThan(1);
+
+    for (const plan of savedPlans) {
+      expect(plan.contentBottomIn).toBeLessThanOrEqual(CONTENT_BOTTOM_MAX_IN);
+      const body = plan.body;
+      if (body.kind !== 'table') throw new Error('expected a table slide plan');
+      const { columns, rows } = body.table;
+      for (const row of rows) {
+        for (const cell of row) expect(cell).not.toMatch(/[\r\n]/);
+        expect(row[0].length).toBeLessThanOrEqual(160);
+        expect(row[4].length).toBeLessThanOrEqual(360);
+      }
+      // The renderer's own column widths decide the row heights, so the
+      // unclamped estimate must fit the page budget.
+      const colWidthsIn = body.colWidthsIn;
+      expect(colWidthsIn).toHaveLength(columns.length);
+      const headerH = estimateTableRowHeightIn(columns, colWidthsIn, body.tableFontSizePt, true);
+      const bodyH = rows.reduce(
+        (sum, row) => sum + estimateTableRowHeightIn(row, colWidthsIn, body.tableFontSizePt, false),
+        0,
+      );
+      expect(headerH + bodyH).toBeLessThanOrEqual(TABLE_MAX_H_IN);
+    }
+
+    const result = await exportSummaryPptx(input(conditionalResult, { scope }));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    expect((await validatePptx(result.value.bytes)).valid).toBe(true);
+    const text = (await allSlideXml(result.value.bytes)).map(slideText).join('\n');
+    expect(text).toContain('Saved Scenarios');
+    // Every label word and character survives the bounded projection.
+    for (let i = 0; i < 100; i += 1) {
+      expect(text).toContain(`LabelWord${String(i).padStart(2, '0')}`);
+    }
+    expect(text).toContain('OversizedLabelzzz');
+    expect(text).toContain('Capacity: 10 → 20 pts/sprint');
+    for (const cause of MANY_ESTIMATE_CAUSES) {
+      expect(text).toContain(`Estimate (…${cause.featureId.slice(-6)}): 10 → 20 pts`);
+    }
+    expect(text).toContain(`Assignment (…${OVERSIZED_ASSIGNMENT_CAUSE.featureId.slice(-6)}):`);
+    expect(text).toContain('Staff Member With A Long Name 31');
+  });
+
+  it('omits the Saved Scenarios table when no scenarios are settled', async () => {
+    const result = await exportSummaryPptx(input(conditionalResult));
+    if (!result.ok) throw new Error(`expected success, received: ${result.error}`);
+    const text = (await allSlideXml(result.value.bytes)).map(slideText).join('\n');
+    expect(text).not.toContain('Saved Scenarios');
   });
 });
 
