@@ -80,6 +80,7 @@ import type {
   ProductCommandRejected,
 } from '../../contracts/repository-commands';
 import type { ChangeSet, NodeChange, NodeSnapshot } from '../../contracts/change-set';
+import { createNodeSnapshot, isValidScheduleSourceMode } from '../../contracts/change-set';
 import {
   parsePosition,
   formatPosition,
@@ -91,6 +92,7 @@ import {
   canParentNodeType,
   validateTypedNeighborhood,
 } from '../../domain/tree/node-hierarchy.policy';
+import { isValidNodeType } from '../../domain/tree/node-type.policy';
 import type { NodeType } from '../../domain/tree/node.entity';
 import { coerceDeliveryStatus } from '../../domain/tree/node.entity';
 import {
@@ -136,6 +138,26 @@ function rows(db: Database, sql: string, bind?: readonly SqlValue[]): Row[] {
 
 function integer(value: SqlValue | undefined): number {
   return Number(value ?? 0);
+}
+
+/**
+ * Deep-freezes a stored `ChangeSet` whose changes carry `SubtreeDuplicated`
+ * snapshots. Receipt replays rehydrate `result_json` with `JSON.parse`, which
+ * yields mutable objects, but a replayed `SubtreeDuplicated` must present the
+ * same frozen snapshots as the original commit. Every stored property key is
+ * preserved verbatim (no `null`/`undefined` normalization), and non-duplication
+ * changes pass through unchanged.
+ */
+function freezeSubtreeDuplicatedChangeSet(changeSet: ChangeSet): ChangeSet {
+  if (!changeSet.changes.some((change) => change.type === 'SubtreeDuplicated')) return changeSet;
+  const changes: NodeChange[] = changeSet.changes.map((change) => {
+    if (change.type !== 'SubtreeDuplicated') return change;
+    return Object.freeze({
+      ...change,
+      nodes: Object.freeze(change.nodes.map((node) => Object.freeze({ ...node }))),
+    });
+  });
+  return Object.freeze({ ...changeSet, changes: Object.freeze(changes) });
 }
 
 /**
@@ -955,6 +977,9 @@ export class ProductCommandHandler {
 
     return Object.freeze({
       ...storedResult,
+      ...(storedResult.changeSet === undefined
+        ? {}
+        : { changeSet: freezeSubtreeDuplicatedChangeSet(storedResult.changeSet) }),
       disposition: 'StoredResultReturned',
     });
   }
@@ -1946,19 +1971,29 @@ export class ProductCommandHandler {
       });
     }
 
+    // Full planning attributes travel with the duplicate. The final `n.id ASC`
+    // tie-breaker makes the order a strict total order for descendants that
+    // share `(depth, position)` under different parents, so SQLite-WASM and
+    // `rusqlite` walk the subtree identically.
     const sourceRows = rows(
       this.db,
-      `WITH RECURSIVE subtree(id, parent_id, title, body_text, position, depth) AS (
-        SELECT id, parent_id, title, body_text, position, 0
+      `WITH RECURSIVE subtree(id, depth) AS (
+        SELECT id, 0
         FROM nodes
         WHERE id = ? AND project_id = ?
         UNION ALL
-        SELECT n.id, n.parent_id, n.title, n.body_text, n.position, s.depth + 1
+        SELECT n.id, s.depth + 1
         FROM nodes n
         JOIN subtree s ON n.parent_id = s.id
         WHERE n.project_id = ?
       )
-      SELECT * FROM subtree ORDER BY depth ASC, position ASC`,
+      SELECT
+        n.id, n.parent_id, n.title, n.body_text, n.position, s.depth,
+        n.node_type, n.start_date, n.end_date, n.duration_days,
+        n.schedule_source_mode, n.effort_points, n.strategic_weight, n.phase_id
+      FROM nodes n
+      JOIN subtree s ON n.id = s.id
+      ORDER BY s.depth ASC, n.position ASC, n.id ASC`,
       [command.sourceNodeId, command.projectId, command.projectId],
     );
 
@@ -1986,28 +2021,70 @@ export class ProductCommandHandler {
           ? rootParentId
           : (command.idMap[String(row.parent_id)] ?? String(row.parent_id));
         const position = isRoot ? command.newPosition : String(row.position);
+        const text = (value: SqlValue | undefined): string | null =>
+          value !== null && value !== undefined ? String(value) : null;
+        const number = (value: SqlValue | undefined): number | null =>
+          value !== null && value !== undefined ? Number(value) : null;
+        const bodyText = text(row.body_text);
+        const rawNodeType = text(row.node_type);
+        const startDate = text(row.start_date);
+        const endDate = text(row.end_date);
+        const durationDays = number(row.duration_days);
+        const rawScheduleSourceMode = text(row.schedule_source_mode);
+        const effortPoints = number(row.effort_points);
+        const strategicWeight = number(row.strategic_weight);
+        const phaseId = text(row.phase_id);
 
+        // Persisted planning vocabulary is copied verbatim, including legacy
+        // strings a historical database still holds. Execution progress
+        // (`completed`, `effort_points_done`, `delivery_status`) stays at the
+        // schema defaults for a fresh copy.
         this.db.exec({
-          sql: `INSERT INTO nodes(id, project_id, parent_id, title, body_text, position)
-                VALUES(?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO nodes(
+                  id, project_id, parent_id, title, body_text, position,
+                  node_type, start_date, end_date, duration_days,
+                  schedule_source_mode, effort_points, strategic_weight, phase_id
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           bind: [
             targetId,
             command.projectId,
             parentId,
             String(row.title ?? ''),
-            row.body_text !== null && row.body_text !== undefined ? String(row.body_text) : null,
+            bodyText,
             position,
+            rawNodeType,
+            startDate,
+            endDate,
+            durationDays,
+            rawScheduleSourceMode,
+            effortPoints,
+            strategicWeight,
+            phaseId,
           ],
         });
 
-        duplicatedSnapshots.push({
-          nodeId: targetId,
-          parentId,
-          title: String(row.title ?? ''),
-          bodyText: row.body_text !== null && row.body_text !== undefined ? String(row.body_text) : null,
-          position,
-          depth: Number(row.depth),
-        });
+        // The wire snapshot only carries canonical enum values: a legacy
+        // `nodeType` / `scheduleSourceMode` string stays in SQLite but is
+        // omitted, matching the native `skip_serializing_if` shape and keeping
+        // the change set valid under confirmed-history validation.
+        duplicatedSnapshots.push(
+          createNodeSnapshot({
+            nodeId: targetId,
+            parentId,
+            title: String(row.title ?? ''),
+            bodyText,
+            position,
+            depth: Number(row.depth),
+            nodeType: isValidNodeType(rawNodeType) ? rawNodeType : null,
+            startDate,
+            endDate,
+            durationDays,
+            scheduleSourceMode: isValidScheduleSourceMode(rawScheduleSourceMode) ? rawScheduleSourceMode : null,
+            effortPoints,
+            strategicWeight,
+            phaseId,
+          }),
+        );
       }
 
       this.db.exec({
@@ -2021,12 +2098,12 @@ export class ProductCommandHandler {
         baseRevision: command.baseRevision,
         targetRevision: command.expectedRevision,
         changes: Object.freeze([
-          {
+          Object.freeze({
             type: 'SubtreeDuplicated' as const,
             sourceRootId: command.sourceNodeId,
             newRootId: command.newRootId,
             nodes: Object.freeze(duplicatedSnapshots),
-          },
+          }),
         ]),
       });
 

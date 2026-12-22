@@ -1,0 +1,476 @@
+{
+  "protocolVersion": "1.0.0",
+  "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+  "phaseId": "019ffe00-0000-7000-8000-0000000000a2",
+  "visionNodeId": "019ffe00-0000-7000-8000-0000000000b0",
+  "sourceSubtreeRootId": "019ffe00-0000-7000-8000-0000000000b1",
+  "standaloneNodeId": "019ffe00-0000-7000-8000-0000000000b5",
+  "legacySubtreeRootId": "019ffe00-0000-7000-8000-0000000000b6",
+  "legacyChildNodeId": "019ffe00-0000-7000-8000-0000000000b7",
+  "seedSql": "INSERT INTO projects(id,name,revision) VALUES('019ffe00-0000-7000-8000-0000000000a1','Parity project',1);\nINSERT INTO phases(id,project_id,name,position) VALUES('019ffe00-0000-7000-8000-0000000000a2','019ffe00-0000-7000-8000-0000000000a1','Parity phase',1000);\nINSERT INTO nodes(id,project_id,parent_id,title,body_text,position,node_type,start_date,end_date,duration_days,schedule_source_mode,completed,effort_points,effort_points_done,strategic_weight,phase_id,delivery_status) VALUES\n('019ffe00-0000-7000-8000-0000000000b0','019ffe00-0000-7000-8000-0000000000a1',NULL,'Vision',NULL,1000,'Vision',NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL),\n('019ffe00-0000-7000-8000-0000000000b1','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b0','Multi-level root','Root body',1000,'Theme','2026-01-05','2026-01-15',10,'start_end',1,10,3,40,'019ffe00-0000-7000-8000-0000000000a2','in_progress'),\n('019ffe00-0000-7000-8000-0000000000b2','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b1','Branch A',NULL,1000,'Component',NULL,NULL,0,'start_duration',0,8,NULL,NULL,'019ffe00-0000-7000-8000-0000000000a2',NULL),\n('019ffe00-0000-7000-8000-0000000000b9','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b2','Branch A child',NULL,1000,'AcceptanceCriterion',NULL,'2026-01-20',4,'end_duration',0,2,NULL,NULL,'019ffe00-0000-7000-8000-0000000000a2',NULL),\n('019ffe00-0000-7000-8000-0000000000b3','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b1','Branch B','Branch B body',2000,'Component','2026-02-01',NULL,3,'start_duration',0,5,NULL,NULL,NULL,NULL),\n('019ffe00-0000-7000-8000-0000000000b4','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b3','Branch B child',NULL,1000,'Feature',NULL,NULL,NULL,NULL,0,0,NULL,0,NULL,NULL),\n('019ffe00-0000-7000-8000-0000000000b5','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b0','Standalone feature','Standalone body',2000,'Feature','2026-03-01','2026-03-11',10,'start_end',1,13,5,25,'019ffe00-0000-7000-8000-0000000000a2','delivered'),\n('019ffe00-0000-7000-8000-0000000000b6','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b0','Legacy root','Legacy body',3000,'Theme','2026-10-01','2026-10-08',7,'manual',1,13,0,0,'019ffe00-0000-7000-8000-0000000000a2','in-progress'),\n('019ffe00-0000-7000-8000-0000000000b7','019ffe00-0000-7000-8000-0000000000a1','019ffe00-0000-7000-8000-0000000000b6','Legacy child',NULL,1000,'LegacyVocabulary',NULL,NULL,0,NULL,0,0,NULL,NULL,NULL,NULL);\n",
+  "subtreeDuplicateCommand": {
+    "type": "DuplicateSubtree",
+    "protocolVersion": "1.0.0",
+    "commandId": "019ffe00-0000-7000-8000-0000000000d1",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 1,
+    "expectedRevision": 2,
+    "sourceNodeId": "019ffe00-0000-7000-8000-0000000000b1",
+    "newRootId": "019ffe00-0000-7000-8000-0000000000c1",
+    "idMap": {
+      "019ffe00-0000-7000-8000-0000000000b1": "019ffe00-0000-7000-8000-0000000000c1",
+      "019ffe00-0000-7000-8000-0000000000b2": "019ffe00-0000-7000-8000-0000000000c2",
+      "019ffe00-0000-7000-8000-0000000000b3": "019ffe00-0000-7000-8000-0000000000c3",
+      "019ffe00-0000-7000-8000-0000000000b9": "019ffe00-0000-7000-8000-0000000000c9",
+      "019ffe00-0000-7000-8000-0000000000b4": "019ffe00-0000-7000-8000-0000000000c4"
+    },
+    "newPosition": "4000"
+  },
+  "expectedSubtreeChangeSet": {
+    "protocolVersion": "1.0.0",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 1,
+    "targetRevision": 2,
+    "changes": [
+      {
+        "type": "SubtreeDuplicated",
+        "sourceRootId": "019ffe00-0000-7000-8000-0000000000b1",
+        "newRootId": "019ffe00-0000-7000-8000-0000000000c1",
+        "nodes": [
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c1",
+            "parentId": "019ffe00-0000-7000-8000-0000000000b0",
+            "title": "Multi-level root",
+            "bodyText": "Root body",
+            "position": "4000",
+            "depth": 0,
+            "nodeType": "Theme",
+            "startDate": "2026-01-05",
+            "endDate": "2026-01-15",
+            "durationDays": 10,
+            "scheduleSourceMode": "start_end",
+            "effortPoints": 10,
+            "strategicWeight": 40,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c2",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c1",
+            "title": "Branch A",
+            "bodyText": null,
+            "position": "1000",
+            "depth": 1,
+            "nodeType": "Component",
+            "durationDays": 0,
+            "scheduleSourceMode": "start_duration",
+            "effortPoints": 8,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c3",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c1",
+            "title": "Branch B",
+            "bodyText": "Branch B body",
+            "position": "2000",
+            "depth": 1,
+            "nodeType": "Component",
+            "startDate": "2026-02-01",
+            "durationDays": 3,
+            "scheduleSourceMode": "start_duration",
+            "effortPoints": 5
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c4",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c3",
+            "title": "Branch B child",
+            "bodyText": null,
+            "position": "1000",
+            "depth": 2,
+            "nodeType": "Feature",
+            "effortPoints": 0,
+            "strategicWeight": 0
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c9",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c2",
+            "title": "Branch A child",
+            "bodyText": null,
+            "position": "1000",
+            "depth": 2,
+            "nodeType": "AcceptanceCriterion",
+            "endDate": "2026-01-20",
+            "durationDays": 4,
+            "scheduleSourceMode": "end_duration",
+            "effortPoints": 2,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          }
+        ]
+      }
+    ]
+  },
+  "expectedSubtreeRows": [
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c1",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000b0",
+      "title": "Multi-level root",
+      "bodyText": "Root body",
+      "position": 4000,
+      "nodeType": "Theme",
+      "startDate": "2026-01-05",
+      "endDate": "2026-01-15",
+      "durationDays": 10,
+      "scheduleSourceMode": "start_end",
+      "completed": 0,
+      "effortPoints": 10,
+      "effortPointsDone": null,
+      "strategicWeight": 40,
+      "phaseId": "019ffe00-0000-7000-8000-0000000000a2",
+      "deliveryStatus": null
+    },
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c2",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000c1",
+      "title": "Branch A",
+      "bodyText": null,
+      "position": 1000,
+      "nodeType": "Component",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": 0,
+      "scheduleSourceMode": "start_duration",
+      "completed": 0,
+      "effortPoints": 8,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": "019ffe00-0000-7000-8000-0000000000a2",
+      "deliveryStatus": null
+    },
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c3",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000c1",
+      "title": "Branch B",
+      "bodyText": "Branch B body",
+      "position": 2000,
+      "nodeType": "Component",
+      "startDate": "2026-02-01",
+      "endDate": null,
+      "durationDays": 3,
+      "scheduleSourceMode": "start_duration",
+      "completed": 0,
+      "effortPoints": 5,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": null
+    },
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c4",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000c3",
+      "title": "Branch B child",
+      "bodyText": null,
+      "position": 1000,
+      "nodeType": "Feature",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": null,
+      "scheduleSourceMode": null,
+      "completed": 0,
+      "effortPoints": 0,
+      "effortPointsDone": null,
+      "strategicWeight": 0,
+      "phaseId": null,
+      "deliveryStatus": null
+    },
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c9",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000c2",
+      "title": "Branch A child",
+      "bodyText": null,
+      "position": 1000,
+      "nodeType": "AcceptanceCriterion",
+      "startDate": null,
+      "endDate": "2026-01-20",
+      "durationDays": 4,
+      "scheduleSourceMode": "end_duration",
+      "completed": 0,
+      "effortPoints": 2,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": "019ffe00-0000-7000-8000-0000000000a2",
+      "deliveryStatus": null
+    }
+  ],
+  "undoDeleteCommand": {
+    "type": "DeleteSubtree",
+    "protocolVersion": "1.0.0",
+    "commandId": "019ffe00-0000-7000-8000-0000000000d2",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 2,
+    "expectedRevision": 3,
+    "nodeId": "019ffe00-0000-7000-8000-0000000000c1"
+  },
+  "redoDuplicateCommand": {
+    "type": "DuplicateSubtree",
+    "protocolVersion": "1.0.0",
+    "commandId": "019ffe00-0000-7000-8000-0000000000d3",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 3,
+    "expectedRevision": 4,
+    "sourceNodeId": "019ffe00-0000-7000-8000-0000000000b1",
+    "newRootId": "019ffe00-0000-7000-8000-0000000000c1",
+    "idMap": {
+      "019ffe00-0000-7000-8000-0000000000b1": "019ffe00-0000-7000-8000-0000000000c1",
+      "019ffe00-0000-7000-8000-0000000000b2": "019ffe00-0000-7000-8000-0000000000c2",
+      "019ffe00-0000-7000-8000-0000000000b3": "019ffe00-0000-7000-8000-0000000000c3",
+      "019ffe00-0000-7000-8000-0000000000b9": "019ffe00-0000-7000-8000-0000000000c9",
+      "019ffe00-0000-7000-8000-0000000000b4": "019ffe00-0000-7000-8000-0000000000c4"
+    },
+    "newPosition": "4000"
+  },
+  "expectedRedoChangeSet": {
+    "protocolVersion": "1.0.0",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 3,
+    "targetRevision": 4,
+    "changes": [
+      {
+        "type": "SubtreeDuplicated",
+        "sourceRootId": "019ffe00-0000-7000-8000-0000000000b1",
+        "newRootId": "019ffe00-0000-7000-8000-0000000000c1",
+        "nodes": [
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c1",
+            "parentId": "019ffe00-0000-7000-8000-0000000000b0",
+            "title": "Multi-level root",
+            "bodyText": "Root body",
+            "position": "4000",
+            "depth": 0,
+            "nodeType": "Theme",
+            "startDate": "2026-01-05",
+            "endDate": "2026-01-15",
+            "durationDays": 10,
+            "scheduleSourceMode": "start_end",
+            "effortPoints": 10,
+            "strategicWeight": 40,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c2",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c1",
+            "title": "Branch A",
+            "bodyText": null,
+            "position": "1000",
+            "depth": 1,
+            "nodeType": "Component",
+            "durationDays": 0,
+            "scheduleSourceMode": "start_duration",
+            "effortPoints": 8,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c3",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c1",
+            "title": "Branch B",
+            "bodyText": "Branch B body",
+            "position": "2000",
+            "depth": 1,
+            "nodeType": "Component",
+            "startDate": "2026-02-01",
+            "durationDays": 3,
+            "scheduleSourceMode": "start_duration",
+            "effortPoints": 5
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c4",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c3",
+            "title": "Branch B child",
+            "bodyText": null,
+            "position": "1000",
+            "depth": 2,
+            "nodeType": "Feature",
+            "effortPoints": 0,
+            "strategicWeight": 0
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c9",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c2",
+            "title": "Branch A child",
+            "bodyText": null,
+            "position": "1000",
+            "depth": 2,
+            "nodeType": "AcceptanceCriterion",
+            "endDate": "2026-01-20",
+            "durationDays": 4,
+            "scheduleSourceMode": "end_duration",
+            "effortPoints": 2,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          }
+        ]
+      }
+    ]
+  },
+  "singleNodeDuplicateCommand": {
+    "type": "DuplicateSubtree",
+    "protocolVersion": "1.0.0",
+    "commandId": "019ffe00-0000-7000-8000-0000000000d4",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 4,
+    "expectedRevision": 5,
+    "sourceNodeId": "019ffe00-0000-7000-8000-0000000000b5",
+    "newRootId": "019ffe00-0000-7000-8000-0000000000c5",
+    "idMap": {},
+    "newPosition": "5000"
+  },
+  "expectedSingleNodeChangeSet": {
+    "protocolVersion": "1.0.0",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 4,
+    "targetRevision": 5,
+    "changes": [
+      {
+        "type": "SubtreeDuplicated",
+        "sourceRootId": "019ffe00-0000-7000-8000-0000000000b5",
+        "newRootId": "019ffe00-0000-7000-8000-0000000000c5",
+        "nodes": [
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c5",
+            "parentId": "019ffe00-0000-7000-8000-0000000000b0",
+            "title": "Standalone feature",
+            "bodyText": "Standalone body",
+            "position": "5000",
+            "depth": 0,
+            "nodeType": "Feature",
+            "startDate": "2026-03-01",
+            "endDate": "2026-03-11",
+            "durationDays": 10,
+            "scheduleSourceMode": "start_end",
+            "effortPoints": 13,
+            "strategicWeight": 25,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          }
+        ]
+      }
+    ]
+  },
+  "expectedSingleNodeRows": [
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c5",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000b0",
+      "title": "Standalone feature",
+      "bodyText": "Standalone body",
+      "position": 5000,
+      "nodeType": "Feature",
+      "startDate": "2026-03-01",
+      "endDate": "2026-03-11",
+      "durationDays": 10,
+      "scheduleSourceMode": "start_end",
+      "completed": 0,
+      "effortPoints": 13,
+      "effortPointsDone": null,
+      "strategicWeight": 25,
+      "phaseId": "019ffe00-0000-7000-8000-0000000000a2",
+      "deliveryStatus": null
+    }
+  ],
+  "legacySubtreeDuplicateCommand": {
+    "type": "DuplicateSubtree",
+    "protocolVersion": "1.0.0",
+    "commandId": "019ffe00-0000-7000-8000-0000000000d5",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 5,
+    "expectedRevision": 6,
+    "sourceNodeId": "019ffe00-0000-7000-8000-0000000000b6",
+    "newRootId": "019ffe00-0000-7000-8000-0000000000c6",
+    "idMap": {
+      "019ffe00-0000-7000-8000-0000000000b6": "019ffe00-0000-7000-8000-0000000000c6",
+      "019ffe00-0000-7000-8000-0000000000b7": "019ffe00-0000-7000-8000-0000000000c7"
+    },
+    "newPosition": "6000"
+  },
+  "expectedLegacySubtreeChangeSet": {
+    "protocolVersion": "1.0.0",
+    "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+    "baseRevision": 5,
+    "targetRevision": 6,
+    "changes": [
+      {
+        "type": "SubtreeDuplicated",
+        "sourceRootId": "019ffe00-0000-7000-8000-0000000000b6",
+        "newRootId": "019ffe00-0000-7000-8000-0000000000c6",
+        "nodes": [
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c6",
+            "parentId": "019ffe00-0000-7000-8000-0000000000b0",
+            "title": "Legacy root",
+            "bodyText": "Legacy body",
+            "position": "6000",
+            "depth": 0,
+            "nodeType": "Theme",
+            "startDate": "2026-10-01",
+            "endDate": "2026-10-08",
+            "durationDays": 7,
+            "effortPoints": 13,
+            "strategicWeight": 0,
+            "phaseId": "019ffe00-0000-7000-8000-0000000000a2"
+          },
+          {
+            "nodeId": "019ffe00-0000-7000-8000-0000000000c7",
+            "parentId": "019ffe00-0000-7000-8000-0000000000c6",
+            "title": "Legacy child",
+            "bodyText": null,
+            "position": "1000",
+            "depth": 1,
+            "durationDays": 0,
+            "effortPoints": 0
+          }
+        ]
+      }
+    ]
+  },
+  "expectedLegacySubtreeRows": [
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c6",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000b0",
+      "title": "Legacy root",
+      "bodyText": "Legacy body",
+      "position": 6000,
+      "nodeType": "Theme",
+      "startDate": "2026-10-01",
+      "endDate": "2026-10-08",
+      "durationDays": 7,
+      "scheduleSourceMode": "manual",
+      "completed": 0,
+      "effortPoints": 13,
+      "effortPointsDone": null,
+      "strategicWeight": 0,
+      "phaseId": "019ffe00-0000-7000-8000-0000000000a2",
+      "deliveryStatus": null
+    },
+    {
+      "id": "019ffe00-0000-7000-8000-0000000000c7",
+      "projectId": "019ffe00-0000-7000-8000-0000000000a1",
+      "parentId": "019ffe00-0000-7000-8000-0000000000c6",
+      "title": "Legacy child",
+      "bodyText": null,
+      "position": 1000,
+      "nodeType": "LegacyVocabulary",
+      "startDate": null,
+      "endDate": null,
+      "durationDays": 0,
+      "scheduleSourceMode": null,
+      "completed": 0,
+      "effortPoints": 0,
+      "effortPointsDone": null,
+      "strategicWeight": null,
+      "phaseId": null,
+      "deliveryStatus": null
+    }
+  ]
+}

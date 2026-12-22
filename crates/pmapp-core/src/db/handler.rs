@@ -1475,8 +1475,114 @@ fn apply_delete_subtree(tx: &mut Transaction, cmd: DeleteSubtreeCommand) -> Resu
     ))
 }
 
+/// One raw row of a duplicated subtree: the six structural columns plus every
+/// planning attribute the duplicate copies verbatim.
+struct SubtreePlanningRow {
+    node_id: String,
+    parent_id: Option<String>,
+    title: String,
+    body_text: Option<String>,
+    position: String,
+    depth: i64,
+    node_type: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    duration_days: Option<i64>,
+    schedule_source_mode: Option<String>,
+    effort_points: Option<i64>,
+    strategic_weight: Option<i64>,
+    phase_id: Option<String>,
+}
+
+/// Canonical wire vocabulary for `node_type`. A historical persisted label is
+/// kept in SQLite but never emitted on a `NodeSnapshot`, matching the closed
+/// `NodeType` union the browser validates confirmed history against.
+fn canonical_wire_node_type(value: Option<&str>) -> Option<String> {
+    match value {
+        Some(NODE_TYPE_VISION) => Some(NODE_TYPE_VISION.to_string()),
+        Some(NODE_TYPE_THEME) => Some(NODE_TYPE_THEME.to_string()),
+        Some(NODE_TYPE_COMPONENT) => Some(NODE_TYPE_COMPONENT.to_string()),
+        Some(NODE_TYPE_FEATURE) => Some(NODE_TYPE_FEATURE.to_string()),
+        Some(NODE_TYPE_ACCEPTANCE_CRITERION) => Some(NODE_TYPE_ACCEPTANCE_CRITERION.to_string()),
+        _ => None,
+    }
+}
+
+/// Canonical wire vocabulary for `schedule_source_mode` (see
+/// `canonical_wire_node_type`).
+fn canonical_wire_schedule_source_mode(value: Option<&str>) -> Option<String> {
+    match value {
+        Some(SCHEDULE_SOURCE_START_END) => Some(SCHEDULE_SOURCE_START_END.to_string()),
+        Some(SCHEDULE_SOURCE_START_DURATION) => Some(SCHEDULE_SOURCE_START_DURATION.to_string()),
+        Some(SCHEDULE_SOURCE_END_DURATION) => Some(SCHEDULE_SOURCE_END_DURATION.to_string()),
+        Some(SCHEDULE_SOURCE_NONE) => Some(SCHEDULE_SOURCE_NONE.to_string()),
+        _ => None,
+    }
+}
+
+/// Reads a subtree with all planning attributes, ordered by
+/// `(depth ASC, position ASC, id ASC)`. The final `id` tie-breaker makes the
+/// order strict for descendants that share `(depth, position)` under different
+/// parents, so `rusqlite` and SQLite-WASM walk the subtree identically.
+fn subtree_planning_rows(
+    tx: &mut Transaction,
+    project_id: &str,
+    root_node_id: &str,
+) -> Result<Option<Vec<SubtreePlanningRow>>, ProductCommandResult> {
+    let mut stmt = tx
+        .prepare(
+            "WITH RECURSIVE subtree(id, depth) AS (
+                SELECT id, 0
+                FROM nodes
+                WHERE id = ?1 AND project_id = ?2
+                UNION ALL
+                SELECT n.id, s.depth + 1
+                FROM nodes n
+                JOIN subtree s ON n.parent_id = s.id
+                WHERE n.project_id = ?2
+            )
+            SELECT
+                n.id, n.parent_id, n.title, n.body_text, n.position, s.depth,
+                n.node_type, n.start_date, n.end_date, n.duration_days,
+                n.schedule_source_mode, n.effort_points, n.strategic_weight, n.phase_id
+            FROM nodes n
+            JOIN subtree s ON n.id = s.id
+            ORDER BY s.depth ASC, n.position ASC, n.id ASC",
+        )
+        .map_err(|_| internal_error_rejection())?;
+    let rows = stmt
+        .query_map(rusqlite::params![root_node_id, project_id], |r| {
+            Ok(SubtreePlanningRow {
+                node_id: r.get(0)?,
+                parent_id: r.get(1)?,
+                title: r.get(2)?,
+                body_text: r.get(3)?,
+                position: r.get::<_, i64>(4)?.to_string(),
+                depth: r.get(5)?,
+                node_type: r.get(6)?,
+                start_date: r.get(7)?,
+                end_date: r.get(8)?,
+                duration_days: r.get(9)?,
+                schedule_source_mode: r.get(10)?,
+                effort_points: r.get(11)?,
+                strategic_weight: r.get(12)?,
+                phase_id: r.get(13)?,
+            })
+        })
+        .map_err(|_| internal_error_rejection())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|_| internal_error_rejection())?);
+    }
+    if out.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(out))
+    }
+}
+
 fn apply_duplicate_subtree(tx: &mut Transaction, cmd: DuplicateSubtreeCommand) -> Result<ProductCommandResult, ProductCommandResult> {
-    let Some(source) = subtree_rows(tx, &cmd.project_id, &cmd.source_node_id)? else {
+    let Some(source) = subtree_planning_rows(tx, &cmd.project_id, &cmd.source_node_id)? else {
         return Err(node_not_found(&cmd.command_id, &cmd.project_id, Some(&cmd.source_node_id)));
     };
     let mut duplicated = Vec::new();
@@ -1494,9 +1600,32 @@ fn apply_duplicate_subtree(tx: &mut Transaction, cmd: DuplicateSubtreeCommand) -
             row.parent_id.as_ref().and_then(|p| cmd.id_map.get(p).cloned()).or_else(|| row.parent_id.clone())
         };
         let position = if is_root { cmd.new_position.clone() } else { row.position.clone() };
+        // Persisted planning columns are copied verbatim, including legacy
+        // vocabulary strings. Execution progress (`completed`,
+        // `effort_points_done`, `delivery_status`) stays at the schema defaults
+        // for a fresh copy.
         tx.execute(
-            "INSERT INTO nodes(id, project_id, parent_id, title, body_text, position) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![target_id, cmd.project_id, parent_id, row.title, row.body_text, position.parse::<i64>().unwrap_or(0)],
+            "INSERT INTO nodes(
+                id, project_id, parent_id, title, body_text, position,
+                node_type, start_date, end_date, duration_days,
+                schedule_source_mode, effort_points, strategic_weight, phase_id
+            ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            rusqlite::params![
+                target_id,
+                cmd.project_id,
+                parent_id,
+                row.title,
+                row.body_text,
+                position.parse::<i64>().unwrap_or(0),
+                row.node_type,
+                row.start_date,
+                row.end_date,
+                row.duration_days,
+                row.schedule_source_mode,
+                row.effort_points,
+                row.strategic_weight,
+                row.phase_id,
+            ],
         )
         .map_err(|error| storage_rejection(&cmd.command_id,error))?;
         duplicated.push(NodeSnapshot {
@@ -1506,15 +1635,15 @@ fn apply_duplicate_subtree(tx: &mut Transaction, cmd: DuplicateSubtreeCommand) -
             body_text: row.body_text.clone(),
             position,
             depth: row.depth,
-            node_type: None,
-            start_date: None,
-            end_date: None,
-            duration_days: None,
-            schedule_source_mode: None,
+            node_type: canonical_wire_node_type(row.node_type.as_deref()),
+            start_date: row.start_date.clone(),
+            end_date: row.end_date.clone(),
+            duration_days: row.duration_days,
+            schedule_source_mode: canonical_wire_schedule_source_mode(row.schedule_source_mode.as_deref()),
             completed: None,
-            effort_points: None,
-            strategic_weight: None,
-            phase_id: None,
+            effort_points: row.effort_points,
+            strategic_weight: row.strategic_weight,
+            phase_id: row.phase_id.clone(),
             delivery_status: None,
         });
     }
@@ -7808,5 +7937,206 @@ mod tests {
         assert!(matches!(unknown, ProductCommandResult::ProductCommandRejected(r)
             if r.code == "FORECAST_ASSIGNMENT_INVALID" && r.person_id == Some(unknown_person.to_string())
         ));
+    }
+    // ── Duplicate-subtree planning-attribute parity (FP-2d022c35) ────────
+
+    const DUPLICATE_SUBTREE_PARITY_FIXTURE: &str =
+        include_str!("../../../../src/adapters/persistence/fixtures/duplicate-subtree-parity.json");
+
+    /// Reads the 17 persisted columns of the given ids, ordered by id, in the
+    /// camelCase shape the shared fixture records.
+    fn parity_node_rows(conn: &Connection, ids: &[&str]) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        for id in ids {
+            let row = conn
+                .query_row(
+                    "SELECT id, project_id, parent_id, title, body_text, position, node_type,
+                            start_date, end_date, duration_days, schedule_source_mode, completed,
+                            effort_points, effort_points_done, strategic_weight, phase_id,
+                            delivery_status
+                     FROM nodes WHERE id = ?1",
+                    [id],
+                    |r| {
+                        Ok(serde_json::json!({
+                            "id": r.get::<_, String>(0)?,
+                            "projectId": r.get::<_, String>(1)?,
+                            "parentId": r.get::<_, Option<String>>(2)?,
+                            "title": r.get::<_, String>(3)?,
+                            "bodyText": r.get::<_, Option<String>>(4)?,
+                            "position": r.get::<_, i64>(5)?,
+                            "nodeType": r.get::<_, Option<String>>(6)?,
+                            "startDate": r.get::<_, Option<String>>(7)?,
+                            "endDate": r.get::<_, Option<String>>(8)?,
+                            "durationDays": r.get::<_, Option<i64>>(9)?,
+                            "scheduleSourceMode": r.get::<_, Option<String>>(10)?,
+                            "completed": r.get::<_, i64>(11)?,
+                            "effortPoints": r.get::<_, Option<i64>>(12)?,
+                            "effortPointsDone": r.get::<_, Option<i64>>(13)?,
+                            "strategicWeight": r.get::<_, Option<i64>>(14)?,
+                            "phaseId": r.get::<_, Option<String>>(15)?,
+                            "deliveryStatus": r.get::<_, Option<String>>(16)?,
+                        }))
+                    },
+                )
+                .optional()
+                .unwrap();
+            if let Some(row) = row {
+                out.push(row);
+            }
+        }
+        out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        out
+    }
+
+    fn parity_expected_rows(fixture: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
+        let mut rows = fixture[key].as_array().unwrap().clone();
+        rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        rows
+    }
+
+    fn parity_command(fixture: &serde_json::Value, key: &str) -> ProductCommand {
+        serde_json::from_value(fixture[key].clone()).unwrap()
+    }
+
+    fn parity_applied_change_set(result: ProductCommandResult, label: &str) -> serde_json::Value {
+        let ProductCommandResult::ProductCommandApplied(applied) = result else {
+            panic!("{label}: expected an applied result");
+        };
+        serde_json::to_value(applied.change_set.expect("change set")).unwrap()
+    }
+
+    #[test]
+    fn duplicate_subtree_matches_shared_parity_fixture_rows_and_changeset() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(DUPLICATE_SUBTREE_PARITY_FIXTURE).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize_schema(&conn).unwrap();
+        conn.execute_batch(fixture["seedSql"].as_str().unwrap()).unwrap();
+
+        // 1 -> 2: multi-level, multi-branch subtree duplication.
+        let subtree = parity_applied_change_set(
+            apply(&mut conn, parity_command(&fixture, "subtreeDuplicateCommand")).unwrap(),
+            "subtree",
+        );
+        assert_eq!(subtree, fixture["expectedSubtreeChangeSet"]);
+        let subtree_ids: Vec<String> = fixture["expectedSubtreeRows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect();
+        let subtree_id_refs: Vec<&str> = subtree_ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            parity_node_rows(&conn, &subtree_id_refs),
+            parity_expected_rows(&fixture, "expectedSubtreeRows")
+        );
+
+        // 2 -> 3: undo the duplication.
+        let undo = parity_applied_change_set(
+            apply(&mut conn, parity_command(&fixture, "undoDeleteCommand")).unwrap(),
+            "undo",
+        );
+        assert_eq!(undo["changes"][0]["type"], "SubtreeDeleted");
+        assert!(parity_node_rows(&conn, &subtree_id_refs).is_empty());
+
+        // 3 -> 4: redo re-creates identical rows and snapshots.
+        let redo = parity_applied_change_set(
+            apply(&mut conn, parity_command(&fixture, "redoDuplicateCommand")).unwrap(),
+            "redo",
+        );
+        assert_eq!(redo, fixture["expectedRedoChangeSet"]);
+        assert_eq!(
+            parity_node_rows(&conn, &subtree_id_refs),
+            parity_expected_rows(&fixture, "expectedSubtreeRows")
+        );
+
+        // 4 -> 5: standalone single-node duplication.
+        let single = parity_applied_change_set(
+            apply(&mut conn, parity_command(&fixture, "singleNodeDuplicateCommand")).unwrap(),
+            "single",
+        );
+        assert_eq!(single, fixture["expectedSingleNodeChangeSet"]);
+        let single_ids: Vec<String> = fixture["expectedSingleNodeRows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect();
+        let single_id_refs: Vec<&str> = single_ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            parity_node_rows(&conn, &single_id_refs),
+            parity_expected_rows(&fixture, "expectedSingleNodeRows")
+        );
+
+        // 5 -> 6: legacy values persist verbatim while the wire snapshot omits
+        // the non-canonical enum fields.
+        let legacy = parity_applied_change_set(
+            apply(&mut conn, parity_command(&fixture, "legacySubtreeDuplicateCommand")).unwrap(),
+            "legacy",
+        );
+        assert_eq!(legacy, fixture["expectedLegacySubtreeChangeSet"]);
+        let legacy_ids: Vec<String> = fixture["expectedLegacySubtreeRows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect();
+        let legacy_id_refs: Vec<&str> = legacy_ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            parity_node_rows(&conn, &legacy_id_refs),
+            parity_expected_rows(&fixture, "expectedLegacySubtreeRows")
+        );
+        // Non-canonical legacy strings survive in SQLite verbatim while being
+        // absent from the wire `NodeSnapshot`s of the same change set.
+        let legacy_root_mode: Option<String> = conn
+            .query_row(
+                "SELECT schedule_source_mode FROM nodes WHERE id = ?1",
+                [fixture["expectedLegacySubtreeChangeSet"]["changes"][0]["nodes"][0]["nodeId"]
+                    .as_str()
+                    .unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy_root_mode.as_deref(), Some("manual"));
+        let legacy_child_type: Option<String> = conn
+            .query_row(
+                "SELECT node_type FROM nodes WHERE id = ?1",
+                [fixture["expectedLegacySubtreeChangeSet"]["changes"][0]["nodes"][1]["nodeId"]
+                    .as_str()
+                    .unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy_child_type.as_deref(), Some("LegacyVocabulary"));
+        assert!(legacy["changes"][0]["nodes"][0].get("scheduleSourceMode").is_none());
+        assert!(legacy["changes"][0]["nodes"][1].get("nodeType").is_none());
+    }
+
+    #[test]
+    fn duplicate_subtree_rejects_missing_source_without_mutation() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(DUPLICATE_SUBTREE_PARITY_FIXTURE).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize_schema(&conn).unwrap();
+        conn.execute_batch(fixture["seedSql"].as_str().unwrap()).unwrap();
+
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0)).unwrap()
+        };
+        let revision = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT revision FROM projects WHERE id = ?1", [fixture["projectId"].as_str().unwrap()], |r| r.get(0)).unwrap()
+        };
+        let nodes_before = count(&conn);
+        let revision_before = revision(&conn);
+
+        let mut missing = fixture["subtreeDuplicateCommand"].clone();
+        missing["sourceNodeId"] = serde_json::json!("019ffe00-0000-7000-8000-0000000000ff");
+        let command: ProductCommand = serde_json::from_value(missing).unwrap();
+        let ProductCommandResult::ProductCommandRejected(rejection) = apply(&mut conn, command).unwrap() else {
+            panic!("expected a typed rejection");
+        };
+        assert_eq!(rejection.code, "NODE_NOT_FOUND");
+        assert_eq!(count(&conn), nodes_before);
+        assert_eq!(revision(&conn), revision_before);
     }
 }

@@ -446,3 +446,62 @@ export function createChangeSet(params: {
     changes: Object.freeze([...params.changes]),
   });
 }
+
+/** The closed canonical vocabulary of `schedule_source_mode` wire values. */
+export function isValidScheduleSourceMode(value: unknown): value is ScheduleSourceMode {
+  return value === 'start_end' || value === 'start_duration' || value === 'end_duration' || value === 'none';
+}
+
+/**
+ * Builds a frozen `NodeSnapshot` whose wire JSON matches the native
+ * `NodeSnapshot` (`#[serde(skip_serializing_if = "Option::is_none")]`) key for
+ * key: optional attributes are omitted when they are `null` or `undefined`,
+ * while meaningful falsy values (`0`, `false`) are retained.
+ */
+export function createNodeSnapshot(params: {
+  nodeId: string;
+  parentId: string | null;
+  title: string;
+  bodyText: string | null;
+  position: string;
+  depth: number;
+  nodeType?: NodeType | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  durationDays?: number | null;
+  scheduleSourceMode?: ScheduleSourceMode | null;
+  completed?: boolean;
+  effortPoints?: number | null;
+  effortPointsDone?: number | null;
+  strategicWeight?: number | null;
+  phaseId?: string | null;
+  deliveryStatus?: DeliveryStatus;
+}): NodeSnapshot {
+  return Object.freeze({
+    nodeId: params.nodeId,
+    parentId: params.parentId,
+    title: params.title,
+    bodyText: params.bodyText,
+    position: params.position,
+    depth: params.depth,
+    ...(params.nodeType !== undefined && params.nodeType !== null ? { nodeType: params.nodeType } : {}),
+    ...(params.startDate !== undefined && params.startDate !== null ? { startDate: params.startDate } : {}),
+    ...(params.endDate !== undefined && params.endDate !== null ? { endDate: params.endDate } : {}),
+    ...(params.durationDays !== undefined && params.durationDays !== null ? { durationDays: params.durationDays } : {}),
+    ...(params.scheduleSourceMode !== undefined && params.scheduleSourceMode !== null
+      ? { scheduleSourceMode: params.scheduleSourceMode }
+      : {}),
+    ...(params.completed !== undefined && params.completed !== null ? { completed: params.completed } : {}),
+    ...(params.effortPoints !== undefined && params.effortPoints !== null ? { effortPoints: params.effortPoints } : {}),
+    ...(params.effortPointsDone !== undefined && params.effortPointsDone !== null
+      ? { effortPointsDone: params.effortPointsDone }
+      : {}),
+    ...(params.strategicWeight !== undefined && params.strategicWeight !== null
+      ? { strategicWeight: params.strategicWeight }
+      : {}),
+    ...(params.phaseId !== undefined && params.phaseId !== null ? { phaseId: params.phaseId } : {}),
+    ...(params.deliveryStatus !== undefined && params.deliveryStatus !== null
+      ? { deliveryStatus: params.deliveryStatus }
+      : {}),
+  });
+}
