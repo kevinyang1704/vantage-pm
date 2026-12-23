@@ -36,7 +36,7 @@ import { executeGuardedViewSwitch, executeOutlineJump, type FocusTreeRef, type Q
 import type { ForecastPlanningRow } from '../adapters/ui/forecast/forecast-workspace';
 import { ForecastSurface } from '../adapters/ui/forecast/forecast-surface';
 import { sortByTreeOrder } from '../adapters/ui/forecast/forecast-placement';
-import { createForecastPlan, type ForecastPlan } from '../domain/forecast/forecast-plan.entity';
+import type { ForecastPlan, ForecastSprintPlan } from '../domain/forecast/forecast-plan.entity';
 import { createForecastRefreshChain } from '../application/forecast-refresh-chain';
 import {
   captureScenarioDraftContext,
@@ -77,7 +77,11 @@ import {
   createSetForecastAssignmentCommand,
   type ForecastParallelGroup,
 } from '../domain/forecast';
-import { diffForecastSequence } from '../application/forecast/forecast-sequence-diff';
+import {
+  applyForecastSequence,
+  applyWhatIfPatch,
+  type ForecastSequenceOverride,
+} from '../application/forecast/apply-what-if';
 import {
   listThemesInOrdinalOrder,
   resolveFocusedThemeId,
@@ -2420,7 +2424,11 @@ function PMAppRoot() {
     await dispatchAndTrack(cmd);
   };
 
-  const handleToggleForecastMembership = async (featureId: string, included: boolean): Promise<boolean> => {
+  const handleToggleForecastMembership = async (
+    featureId: string,
+    included: boolean,
+    sprintPlanOverride?: ForecastSprintPlan,
+  ): Promise<boolean> => {
     if (!selectedProjectId || !outlineModel) return false;
     const base = getProjectRevision(selectedProjectId);
     const membership = (baseRevision: number) => createSetForecastMembershipWireCommand(
@@ -2435,7 +2443,7 @@ function PMAppRoot() {
     // Taking an item out of the plan also takes it out of its sprint, in the
     // same step: otherwise adding it back later would drop it straight into
     // its old sprint without the capacity and dependency checks.
-    const sprintPlan = forecastPlan?.sprintPlan;
+    const sprintPlan = sprintPlanOverride ?? forecastLiveRef.current.plan?.sprintPlan;
     if (!included && sprintPlan?.placements.some((placement) => placement.itemId === featureId)) {
       const cleared = createSetForecastSprintPlanWireCommand(
         createSetForecastSprintPlanCommand({
@@ -2707,47 +2715,45 @@ function PMAppRoot() {
 
   // Persistence seam for the forecast workspace's combined move. Story 27.2:
   // the gesture's result is reduced to single MoveForecastFeature commands, and
-  // the whole gesture is one undo entry (beginGroup/endGroup).
-  const handleSetForecastSequence = async (featureIds: readonly string[], parallelGroups: readonly ForecastParallelGroup[]) => {
-    if (!selectedProjectId || !outlineModel) return;
-    const priorIds = forecastPlan?.selectedFeatureIds ?? [];
-    const priorGroups = forecastPlan?.parallelGroups ?? [];
-    setForecastPlan((prev) =>
-      prev
-        ? createForecastPlan({
-            projectId: prev.projectId,
-            selectedFeatureIds: featureIds,
-            parallelGroups,
-            blockedFeatureIds: prev.blockedFeatureIds,
-            configuration: prev.configuration,
-            policyVersion: prev.policyVersion,
-            planningLevel: prev.planningLevel,
-            roster: prev.roster,
-            assignments: prev.assignments,
-          })
-        : prev,
+  // the whole gesture is one undo entry (beginGroup/endGroup). Applying is
+  // delegated to `applyForecastSequence` so the optimistic plan keeps its
+  // sprint plan and assignment state (and reflects state the caller tracked
+  // through earlier membership commands) and so a refused batch reconciles the
+  // optimistic plan back to the persisted order instead of leaving a rejected
+  // move visible.
+  const handleSetForecastSequence = async (
+    featureIds: readonly string[],
+    parallelGroups: readonly ForecastParallelGroup[],
+    override?: ForecastSequenceOverride,
+  ): Promise<boolean> => {
+    if (!selectedProjectId || !outlineModel) return false;
+    const projectId = selectedProjectId;
+    return applyForecastSequence(
+      { projectId, featureIds, parallelGroups, ...(override ? { override } : {}) },
+      {
+        getCurrentPlan: () => forecastLiveRef.current.plan,
+        updateOptimisticPlan: (updater) => setForecastPlan(updater),
+        dispatchMoves: async (intents) => {
+          // Story 27.2: the whole gesture is one transaction (a refused later
+          // move leaves no earlier move applied) and one grouped undo entry.
+          const base = getProjectRevision(projectId);
+          const cmds = intents.map((intent, index) => createMoveForecastFeatureWireCommand(
+            createMoveForecastFeatureCommand({
+              commandId: createUuidV7(),
+              projectId,
+              baseRevision: base + index,
+              featureId: intent.featureId,
+              afterId: intent.afterId,
+              beforeId: intent.beforeId,
+              intendedIndex: intent.intendedIndex,
+              groupChange: intent.groupChange,
+            }),
+          ));
+          const outcome = await dispatchBatchAndTrack(cmds);
+          return outcome?.kind === 'applied';
+        },
+      },
     );
-    const intents = diffForecastSequence(priorIds, priorGroups, featureIds, parallelGroups);
-    // A pure reorder/group edit always diffs; if the scope itself changed the
-    // diff is empty and there is nothing to persist (the caller changed scope
-    // separately via membership commands).
-    if (intents.length === 0) return;
-    // Story 27.2: the whole gesture is one transaction (a refused later move
-    // leaves no earlier move applied) and one grouped undo entry.
-    const base = getProjectRevision(selectedProjectId);
-    const cmds = intents.map((intent, index) => createMoveForecastFeatureWireCommand(
-      createMoveForecastFeatureCommand({
-        commandId: createUuidV7(),
-        projectId: selectedProjectId,
-        baseRevision: base + index,
-        featureId: intent.featureId,
-        afterId: intent.afterId,
-        beforeId: intent.beforeId,
-        intendedIndex: intent.intendedIndex,
-        groupChange: intent.groupChange,
-      }),
-    ));
-    await dispatchBatchAndTrack(cmds);
   };
 
   // ── Jump-the-line what-if (Story 26.7, FC-FR7/8) ──────────────────────
@@ -2756,11 +2762,15 @@ function PMAppRoot() {
   const handleSetForecastAssignments = async (
     featureId: string,
     personIds: readonly string[],
+    priorPersonIdsOverride?: readonly string[],
   ): Promise<boolean | string> => {
     if (!selectedProjectId || !outlineModel) return false;
     // Story 27.2: express the change as single-person SetForecastAssignment
-    // commands (assign/unassign), one undo entry for the whole commit.
-    const priorPersonIds = forecastPlan?.assignments?.[featureId] ?? [];
+    // commands (assign/unassign), one undo entry for the whole commit. The
+    // live plan is read (a sequential what-if caller may have just changed the
+    // scope) and the caller may hand in the prior assignment it already knows.
+    const livePlan = forecastLiveRef.current.plan;
+    const priorPersonIds = priorPersonIdsOverride ?? livePlan?.assignments?.[featureId] ?? [];
     const priorSet = new Set(priorPersonIds);
     const nextSet = new Set(personIds);
     const toAssign = personIds.filter((id) => !priorSet.has(id));
@@ -2798,7 +2808,7 @@ function PMAppRoot() {
     // conflicting items; say so in words instead of a generic failure.
     const rejected = outcome.rejected;
     const title = (id: string) => domainNodes.find((n) => n.id === id)?.title || 'Untitled';
-    const person = forecastPlan?.roster?.find((p) => p.id === rejected.personId)?.name ?? 'This person';
+    const person = livePlan?.roster?.find((p) => p.id === rejected.personId)?.name ?? 'This person';
     if (rejected.code === 'FORECAST_ASSIGNMENT_CONFLICT' && rejected.conflictingFeatureIds) {
       const items = [...new Set([featureId, ...rejected.conflictingFeatureIds])].map(title);
       return `${person} would be assigned to both ${items.slice(0, -1).join(', ')} and ${items[items.length - 1]} in one parallel bucket. Change the assignments or keep the items sequential.`;
@@ -2854,46 +2864,33 @@ function PMAppRoot() {
       patch: import('../domain/forecast/scenario').ForecastScenarioPatch;
       addedFact?: { id: string; fact: unknown; title?: string };
     }) => {
-      const { patch, addedFact } = params;
-      const scope = patch.orderedScope;
-      if (addedFact) {
-        const points = (addedFact.fact as { effortPoints: number }).effortPoints;
-        const level = forecastPlan?.planningLevel ?? 'Feature';
-        void (async () => {
-          await handleCreateNode({
-            nodeId: addedFact.id,
-            parentId: null,
-            position: BigInt(Date.now()) * 1024n,
-            title: addedFact.title ?? 'Urgent item',
-          });
-          await handleSetNodeType({ nodeId: addedFact.id, nodeType: level });
-          await handleSetNodeEffort({ nodeId: addedFact.id, effortPoints: points });
-          await handleToggleForecastMembership(addedFact.id, true);
-          for (const [nodeId, personIds] of Object.entries(patch.assignmentOverrides ?? {})) {
-            await handleSetForecastAssignments(nodeId, personIds);
-          }
-          // Apply the exact evaluated scope (which may exclude items the
-          // hold-the-date strategy deferred), not a rebuilt order.
-          const nextScope = scope ?? [addedFact.id, ...(forecastPlan?.selectedFeatureIds ?? [])];
-          await handleSetForecastSequence(
-            nextScope,
-            patch.parallelGroups ?? forecastPlan?.parallelGroups ?? [],
-          );
-        })();
-      } else if (scope) {
-        void (async () => {
-          for (const [nodeId, points] of Object.entries(patch.pointOverrides ?? {})) {
-            await handleSetNodeEffort({ nodeId, effortPoints: points });
-          }
-          for (const [nodeId, personIds] of Object.entries(patch.assignmentOverrides ?? {})) {
-            await handleSetForecastAssignments(nodeId, personIds);
-          }
-          await handleSetForecastSequence(scope, patch.parallelGroups ?? forecastPlan?.parallelGroups ?? []);
-        })();
-      }
+      // Applying a patch is a chain of separate commands (create + type +
+      // effort + membership, point overrides, deferral exclusions, assignment
+      // overrides, then the sequence). `applyWhatIfPatch` tracks the
+      // post-mutation scope/assignments/sprint plan itself, excludes the items
+      // a hold-the-date strategy deferred, and stops when a membership command
+      // is refused. The baseline captured when the what-if opened bounds what
+      // may be excluded, so items added to the live forecast since then stay.
+      const context = whatIfContextRef.current;
+      void applyWhatIfPatch(
+        {
+          ...params,
+          baselineScope:
+            context?.projectId === selectedProjectId ? context.baseline.orderedScope : undefined,
+        },
+        {
+          getCurrentPlan: () => forecastLiveRef.current.plan,
+          createNode: handleCreateNode,
+          setNodeType: handleSetNodeType,
+          setNodeEffort: handleSetNodeEffort,
+          setForecastMembership: handleToggleForecastMembership,
+          setForecastAssignments: handleSetForecastAssignments,
+          setForecastSequence: handleSetForecastSequence,
+        },
+      );
     },
     [
-      forecastPlan,
+      selectedProjectId,
       handleCreateNode,
       handleSetNodeType,
       handleSetNodeEffort,
