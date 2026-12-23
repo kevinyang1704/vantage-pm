@@ -202,8 +202,10 @@ import type { WorkspaceRegistry } from '../contracts/workspace';
 import { WorkspaceNameDialog } from '../adapters/ui/workspace/workspace-name-dialog';
 import { formatWorkspaceDeleteRefusal } from '../domain/workspace/workspace.policy';
 import {
+  commitProjectSwitchViewAndFocus,
   decideProjectSwitch,
   loadAndCommitProjectSwitch,
+  openThemeFromOverview,
   resolveOutgoingSessionFocus,
 } from '../application/workspace/decide-project-switch';
 import { resolveZoomRootForFocusTarget } from '../application/outline/outline-focus';
@@ -315,6 +317,11 @@ const QUEUE_SETTLE_POLLS = 100;
 type ProjectSwitchOptions = Readonly<{
   targetView?: 'outline' | 'visual' | 'gantt' | 'forecast';
   focusNodeId?: string;
+  /**
+   * The theme the switch must focus, outranking whatever the target project
+   * has saved in either view-state lane (Workspace Overview theme click).
+   */
+  focusedThemeId?: string;
 }>;
 
 /** BF-a6189eaf: a brief save still running when an export's wait budget ran out. */
@@ -1594,7 +1601,9 @@ function PMAppRoot() {
       // A navigation request (open this Feature in Outline, switch to this
       // view) is never a no-op: even for the project already open it has to
       // retarget the view and hand focus to the requested node.
-      const isNavigationRequest = Boolean(options?.focusNodeId ?? options?.targetView);
+      const isNavigationRequest = Boolean(
+        options?.focusNodeId ?? options?.targetView ?? options?.focusedThemeId,
+      );
       if (
         !isNavigationRequest &&
         targetProjectId === currentProjectId &&
@@ -1693,25 +1702,44 @@ function PMAppRoot() {
             requestedFocusNodeId,
           );
 
-          coalescer.setSnapshot(data.outlineViewState);
-          coalescer.setSnapshot(data.visualViewState);
-          coalescer.setSnapshot(data.ganttViewState);
-          if (effectiveZoomRootId !== savedZoomRootId) {
-            coalescer.submitPatch(targetProjectId, 'outline', { zoomRootId: effectiveZoomRootId });
-          }
-
           // Handed to the post-switch focus effect below. Cleared on every other
           // switch so a stale target can never steal focus later.
           pendingOutlineFocusRef.current = requestedFocusNodeId
             ? { projectId: targetProjectId, nodeId: requestedFocusNodeId }
             : null;
 
-          setViewMode('project');
-          if (options?.targetView) setActiveViewId(options.targetView);
-          setSelectedProjectId(targetProjectId);
+          // View-state seeding, view mode, selection, zoom root and focus move
+          // together in this one synchronous commit, so the first frame of the
+          // target project is already the requested one (BF-8882fe18).
+          commitProjectSwitchViewAndFocus(
+            {
+              targetProjectId,
+              targetView: options?.targetView,
+              focusedThemeId: options?.focusedThemeId,
+              outlineViewState: data.outlineViewState,
+              visualViewState: data.visualViewState,
+              ganttViewState: data.ganttViewState,
+              savedZoomRootId,
+              effectiveZoomRootId,
+            },
+            {
+              setSnapshot: (snapshot) => coalescer.setSnapshot(snapshot),
+              submitOutlineZoomRoot: (projectId, zoomRootId) => {
+                coalescer.submitPatch(projectId, 'outline', { zoomRootId });
+              },
+              submitVisualFocusedTheme: (projectId, focusedThemeId) => {
+                coalescer.submitPatch(projectId, 'visual', { focusedThemeId });
+              },
+              setViewMode: (mode) => setViewMode(mode),
+              setActiveViewId: (viewId) => setActiveViewId(viewId),
+              setSelectedProjectId: (projectId) => setSelectedProjectId(projectId),
+              setZoomRootId: (zoomRootId) => setZoomRootId(zoomRootId),
+              setFocusedThemeId: (themeId) => setFocusedThemeId(themeId),
+              setVisualFocusedThemeId: (themeId) => setVisualFocusedThemeId(themeId),
+              setFocusedNodeId: (nodeId) => setFocusedNodeId(nodeId),
+            },
+          );
           applyOutlineModel(data.model);
-          setZoomRootId(effectiveZoomRootId);
-          setFocusedThemeId(data.outlineViewState.fields.focusedThemeId);
           searchIndexRef.current.rebuildFromNodes(data.model.nodes);
           setAffectedReasons(data.affectedReasons);
           if (analysisClient && data.analysisSnapshot) {
@@ -5208,20 +5236,27 @@ function PMAppRoot() {
             }
           },
           onOpenTheme: (projectId, themeId) => {
-            setFocusedThemeId(themeId);
-            setVisualFocusedThemeId(themeId);
-            setFocusedNodeId(themeId);
-            void (async () => {
-              setStatusMessage(null);
-              const outcome = await switchProject(projectId);
-              if (outcome.kind === 'Switched' || outcome.kind === 'NoOp') {
-                handleViewStateChange('visual', { focusedThemeId: themeId });
-                setActiveViewId('visual');
-                setViewMode('project');
-              } else if (outcome.kind === 'Blocked') {
-                setStatusMessage(outcome.cause);
-              }
-            })();
+            // One guarded route: the switch commits the target view, focus and
+            // the `projectId`-keyed visual view-state patch itself, so a
+            // blocked or failing switch leaves this workspace untouched
+            // (BF-8882fe18).
+            void openThemeFromOverview(projectId, themeId, {
+              switchProject,
+              submitVisualFocusedTheme: (targetProjectId, targetThemeId) => {
+                coalescerRef.current?.submitPatch(targetProjectId, 'visual', {
+                  focusedThemeId: targetThemeId,
+                });
+              },
+              setFocusedThemeId: (targetThemeId) => setFocusedThemeId(targetThemeId),
+              setVisualFocusedThemeId: (targetThemeId) => setVisualFocusedThemeId(targetThemeId),
+              setFocusedNodeId: (nodeId) => setFocusedNodeId(nodeId),
+              setActiveViewId: (viewId) => setActiveViewId(viewId),
+              setViewMode: (mode) => setViewMode(mode),
+              setStatusMessage: (message) => setStatusMessage(message),
+              onError: (err) => {
+                console.error('[workspace] open theme failed:', err);
+              },
+            });
           },
           onOpenFeature: (projectId, featureId) => {
             void (async () => {
