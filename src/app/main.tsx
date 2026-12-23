@@ -127,7 +127,6 @@ import {
   createSetNodeBodyTextWireCommand,
   createMoveNodeWireCommand,
   createDeleteSubtreeWireCommand,
-  createDuplicateSubtreeWireCommand,
   createSetNodeTypeWireCommand,
   createSetNodeCustomFieldWireCommand,
   createPromoteFieldToTemplateWireCommand,
@@ -154,9 +153,10 @@ import {
   type ProductCommandRejected,
 } from '../contracts/repository-commands';
 import { outlineToDomainNodes, type OutlineReadModel } from '../application/outline/outline-read-model';
+import { buildDuplicateSubtreeWireCommand } from '../application/outline/duplicate-subtree';
 import { projectPendingSaves, settleBeforeCapture } from '../application/export/export-save-settlement';
 import type { DeliveryStatus, Node, NodeType, ScheduleSourceMode } from '../domain/tree/node.entity';
-import { positionBetween, positionForAppend } from '../domain/tree/sibling-position.policy';
+import { positionForAppend } from '../domain/tree/sibling-position.policy';
 import { createMovePhaseCommand } from '../domain/phase/phase.commands';
 import { ViewStateCoalescer } from '../application/view-state/view-state-coalescer';
 import type { InteractionStatePort } from '../application/view-state/interaction-state.port';
@@ -2208,22 +2208,14 @@ function PMAppRoot() {
 
   const handleDuplicateSubtree = async (nodeId: string) => {
     if (!selectedProjectId || !outlineModel) return;
-    const sourceNode = outlineModel.nodes.find((n) => n.id === nodeId);
-    const siblings = outlineModel.nodes.filter((n) => n.parentId === (sourceNode?.parentId ?? null));
-    const sorted = [...siblings].sort((a, b) => (a.position < b.position ? -1 : 1));
-    const idx = sorted.findIndex((n) => n.id === nodeId);
-    const nextSibling = idx !== -1 && idx < sorted.length - 1 ? sorted[idx + 1] : null;
-    const posRes = positionBetween(sourceNode?.position ?? null, nextSibling?.position ?? null);
-    const newPosition = posRes.kind === 'Position' ? posRes.position : positionForAppend(sourceNode?.position ?? null);
-
-    const cmd = createDuplicateSubtreeWireCommand({
-      commandId: createUuidV7(),
+    // `buildDuplicateSubtreeWireCommand` mints a fresh id for the duplicated
+    // root and every descendant in `outlineModel.nodes`; an empty idMap made
+    // the persistence layer re-insert descendants under their existing keys.
+    const cmd = buildDuplicateSubtreeWireCommand({
       projectId: selectedProjectId,
       baseRevision: getProjectRevision(selectedProjectId),
       sourceNodeId: nodeId,
-      newRootId: createUuidV7(),
-      idMap: {},
-      newPosition,
+      nodes: outlineModel.nodes,
     });
     await dispatchAndTrack(cmd);
   };
