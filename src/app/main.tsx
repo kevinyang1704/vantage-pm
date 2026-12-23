@@ -134,7 +134,6 @@ import {
   createSetNodeTypeWireCommand,
   createSetNodeCustomFieldWireCommand,
   createPromoteFieldToTemplateWireCommand,
-  createSetNodeScheduleWireCommand,
   createToggleNodeCompletedWireCommand,
   createSetNodeEffortWireCommand,
   createSetNodePointsDoneWireCommand,
@@ -148,9 +147,7 @@ import {
   createCreateUnlockEdgeWireCommand,
   createDeleteUnlockEdgeWireCommand,
   createDismissFindingWireCommand,
-  createRecordAffectedReasonsWireCommand,
   createAcknowledgeAffectedReasonWireCommand,
-  createClearNodeAffectedReasonsWireCommand,
   type ProductCommand,
   type ProductCommandResult,
   type ProductCommandApplied,
@@ -158,6 +155,7 @@ import {
 } from '../contracts/repository-commands';
 import { outlineToDomainNodes, type OutlineReadModel } from '../application/outline/outline-read-model';
 import { buildDuplicateSubtreeWireCommand } from '../application/outline/duplicate-subtree';
+import { setNodeSchedule, type SetNodeScheduleParams } from '../application/outline/set-node-schedule';
 import { projectPendingSaves, settleBeforeCapture } from '../application/export/export-save-settlement';
 import type { DeliveryStatus, Node, NodeType, ScheduleSourceMode } from '../domain/tree/node.entity';
 import { positionForAppend } from '../domain/tree/sibling-position.policy';
@@ -182,7 +180,6 @@ import type {
   StrategicImbalanceFinding,
   AffectedReason,
 } from '../contracts/analysis-protocol';
-import { calculateDownstreamAffectedWork } from '../domain/analysis/affected-reachability.policy';
 import { projectCoherenceReview } from '../application/review/coherence-review.projection';
 import { CoherenceReviewPanel } from '../adapters/ui/review/coherence-review-panel';
 import { AffectedWorkPanel } from '../adapters/ui/review/affected-work-panel';
@@ -2276,69 +2273,14 @@ function PMAppRoot() {
   };
 
   /** Returns whether the schedule command itself applied, so callers can stop waiting. */
-  const handleSetNodeSchedule = async (params: {
-    nodeId: string;
-    startDate: string | null;
-    endDate: string | null;
-    durationDays: number | null;
-    sourceMode: ScheduleSourceMode;
-  }): Promise<boolean> => {
+  const handleSetNodeSchedule = async (params: SetNodeScheduleParams): Promise<boolean> => {
     if (!selectedProjectId || !outlineModel) return false;
-
-    const existingNode = outlineModel.nodes.find((n) => n.id === params.nodeId);
-    const priorStartDate = existingNode?.startDate ?? null;
-
-    const cmd = createSetNodeScheduleWireCommand({
-      type: 'SetNodeSchedule',
-      commandId: createUuidV7(),
+    return setNodeSchedule(params, {
       projectId: selectedProjectId,
-      baseRevision: getProjectRevision(selectedProjectId),
-      nodeId: params.nodeId,
-      startDate: params.startDate,
-      endDate: params.endDate,
-      durationDays: params.durationDays,
-      sourceMode: params.sourceMode,
+      outlineModel,
+      getProjectRevision,
+      dispatch: dispatchAndTrack,
     });
-    const outcome = await dispatchAndTrack(cmd);
-
-    // Story 4.8: If start date shifted, calculate and record downstream affected work
-    if (params.startDate && priorStartDate && params.startDate !== priorStartDate) {
-      // The real shift, in days (the downstream work is flagged by it, never moved).
-      const deltaDays = Math.round(
-        (Date.parse(`${params.startDate}T00:00:00Z`) - Date.parse(`${priorStartDate}T00:00:00Z`)) / 86_400_000,
-      );
-      const domainNodes = toDomainNodes(outlineModel);
-      const domainEdges = outlineModel.unlockEdges ?? [];
-      const reasons = calculateDownstreamAffectedWork({
-        nodes: domainNodes,
-        edges: domainEdges,
-        causalNodeId: params.nodeId,
-        priorStartDate,
-        newStartDate: params.startDate,
-        deltaDays,
-        createdAt: new Date().toISOString(),
-      });
-
-      if (reasons.length > 0) {
-        const affCmd = createRecordAffectedReasonsWireCommand({
-          commandId: createUuidV7(),
-          projectId: selectedProjectId,
-          baseRevision: getProjectRevision(selectedProjectId),
-          reasons,
-        });
-        await dispatchAndTrack(affCmd);
-      }
-    }
-
-    // Clear open affected reasons for this node since its schedule was just directly authored
-    const clearCmd = createClearNodeAffectedReasonsWireCommand({
-      commandId: createUuidV7(),
-      projectId: selectedProjectId,
-      baseRevision: getProjectRevision(selectedProjectId),
-      nodeId: params.nodeId,
-    });
-    await dispatchAndTrack(clearCmd);
-    return outcome?.type === 'CommandDispatched' && outcome.result.type === 'ProductCommandApplied';
   };
 
   const handleToggleNodeCompleted = async (params: { nodeId: string; completed: boolean }) => {
