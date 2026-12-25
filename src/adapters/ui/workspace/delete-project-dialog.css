@@ -100,8 +100,6 @@
 }
 
 .pm-delete-dialog-confirm:disabled {
-  color: var(--pm-text-muted);
-  border-color: var(--pm-border);
   opacity: 1;
   cursor: not-allowed;
   background: var(--pm-elevated);

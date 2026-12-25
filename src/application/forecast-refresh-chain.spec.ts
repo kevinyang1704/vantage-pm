@@ -132,9 +132,11 @@ describe('createForecastRefreshChain (Story 21.13 D1)', () => {
     await chain.schedule('p1', async () => {
       throw new Error('boom');
     }).catch(() => undefined);
+    let recovered = false;
     await chain.schedule('p1', async () => {
-      // must execute — the chain recovered
+      recovered = true;
     });
+    expect(recovered).toBe(true);
   });
 
   it('evict drops the retained promise so a later schedule starts fresh', async () => {

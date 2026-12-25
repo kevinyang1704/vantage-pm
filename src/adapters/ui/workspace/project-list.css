@@ -98,7 +98,6 @@
   font-weight: var(--pm-font-card-title-weight);
   color: var(--pm-text-primary);
   background-color: var(--pm-focus-bg);
-  border: none;
   border: 1px solid var(--pm-focus);
   padding: 0;
   padding-left: var(--pm-space-3);
@@ -252,8 +251,6 @@
 }
 
 .pm-project-delete-confirm:disabled {
-  color: var(--pm-text-muted);
-  border-color: var(--pm-border);
   opacity: 1;
   cursor: not-allowed;
   background: var(--pm-elevated);

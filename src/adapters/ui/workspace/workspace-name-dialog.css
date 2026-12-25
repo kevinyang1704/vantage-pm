@@ -130,9 +130,6 @@
 }
 
 .pm-ws-dialog-confirm:disabled {
-  background-color: var(--pm-elevated);
-  color: var(--pm-text-muted);
-  border-color: var(--pm-border);
   opacity: 1;
   cursor: not-allowed;
   background: var(--pm-elevated);

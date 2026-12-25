@@ -49,7 +49,28 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
       );
       return;
     } else if (msg.type === 'ScenarioEvaluationRequest') {
-      engine.evaluateScenario(msg).then((res) => self.postMessage(res));
+      // Also async: the engine reports a failed evaluation itself, but a
+      // rejection outside it (e.g. the forecast code failing to load) must
+      // still reach the client instead of leaving it to wait for a timeout.
+      engine.evaluateScenario(msg).then(
+        (res) => self.postMessage(res),
+        (err: unknown) => {
+          self.postMessage({
+            type: 'ScenarioEvaluationResult',
+            projectId: msg.projectId,
+            scenarioId: msg.scenarioId,
+            requestToken: msg.requestToken,
+            scenarioFingerprint: msg.scenarioFingerprint,
+            baselineRevision: msg.baselineRevision,
+            policyVersion: msg.policyVersion,
+            evaluation: null,
+            error: {
+              code: 'SCENARIO_EVALUATION_FAILED',
+              message: err instanceof Error ? err.message : 'Scenario evaluation failed.',
+            },
+          });
+        },
+      );
       return;
     }
 
