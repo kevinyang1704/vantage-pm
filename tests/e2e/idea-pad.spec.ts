@@ -44,6 +44,28 @@ async function drag(page: Page, from: { x: number; y: number }, to: { x: number;
 const IDEAS = '- Pay from one link\n- Show who has paid\n- What if one never pays?\n- Ship when every share is paid';
 
 test.describe('Idea Pad', () => {
+  test('dragging one card while another is being typed keeps what was typed', async ({ page }) => {
+    await openPad(page);
+    await paste(page, 'Alpha\nBravo');
+    await card(page, 'Alpha').locator('.pm-idea-card__text').dblclick();
+    await page.getByLabel('Card text').fill('Alpha, reworded');
+    const bravo = await box(card(page, 'Bravo'));
+    const from = { x: bravo.x + bravo.width / 2, y: bravo.y + bravo.height - 12 };
+    await drag(page, from, { x: from.x + 40, y: from.y + 120 });
+
+    await expect(card(page, 'Alpha, reworded')).toBeVisible();
+    expect((await box(card(page, 'Bravo'))).y).toBeGreaterThan(bravo.y + 60);
+
+    // A card that is still being written survives the same drag.
+    const canvas = await box(page.locator('.pm-idea-canvas'));
+    await page.mouse.dblclick(canvas.x + 120, canvas.y + canvas.height - 200);
+    await page.getByLabel('Card text').fill('Charlie');
+    const moved = await box(card(page, 'Bravo'));
+    const grab = { x: moved.x + moved.width / 2, y: moved.y + moved.height - 12 };
+    await drag(page, grab, { x: grab.x + 60, y: grab.y - 40 });
+    await expect(card(page, 'Charlie')).toBeVisible();
+  });
+
   test('captures ideas, keeps them across views and reloads, and out of the outline', async ({ page }) => {
     await openPad(page);
     await page.getByLabel('New idea').fill('Remember the last card');

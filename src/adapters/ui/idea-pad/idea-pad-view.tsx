@@ -479,6 +479,10 @@ function IdeaPadCanvas(props: IdeaPadViewProps & { readonly initial: IdeaPadDocu
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     const target = e.target as Element;
     if (pointer.current || target.closest('[data-chrome]') || isTextField(target) || e.button > 1) return;
+    // The blur that saves an open edit comes after this event, so save it first:
+    // a drag started from the pad without it would put the old text back.
+    onEditDone('save');
+    const { pad } = history.current;
     const client = { x: e.clientX, y: e.clientY };
     const world = worldPoint(client);
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
@@ -567,7 +571,6 @@ function IdeaPadCanvas(props: IdeaPadViewProps & { readonly initial: IdeaPadDocu
       state.moved = true;
       // Captured only once a drag starts, so plain clicks still reach the buttons on a card.
       e.currentTarget.setPointerCapture(e.pointerId);
-      if (editing) onEditDone('save');
     }
     const { gesture } = state;
     if (gesture.kind === 'pan') {
