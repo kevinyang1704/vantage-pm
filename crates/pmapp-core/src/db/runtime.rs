@@ -430,6 +430,16 @@ enum ActorCommand {
         row: ViewStateRow,
         reply: oneshot::Sender<Result<(), RepositoryError>>,
     },
+    QueryIdeaPad {
+        project_id: String,
+        reply: oneshot::Sender<Result<super::idea_pad::IdeaPadRecord, RepositoryError>>,
+    },
+    SaveIdeaPad {
+        project_id: String,
+        base_revision: i64,
+        document_json: String,
+        reply: oneshot::Sender<Result<super::idea_pad::IdeaPadSaveResult, RepositoryError>>,
+    },
     BatchImportPortable {
         snapshot: PortableImportSnapshot,
         local_file_state_json: Option<String>,
@@ -758,6 +768,31 @@ impl RepositoryRuntime {
         rx.await.map_err(|_| RepositoryError::Internal)?
     }
 
+    /// Reads the project's Idea Pad; an unsaved pad is revision 0.
+    pub async fn query_idea_pad(&self, project_id: String) -> Result<super::idea_pad::IdeaPadRecord, RepositoryError> {
+        let (reply, rx) = oneshot::channel();
+        self.sender
+            .send(ActorCommand::QueryIdeaPad { project_id, reply })
+            .await
+            .map_err(|_| RepositoryError::Internal)?;
+        rx.await.map_err(|_| RepositoryError::Internal)?
+    }
+
+    /// Saves the Idea Pad over `base_revision`; never touches domain revisions.
+    pub async fn save_idea_pad(
+        &self,
+        project_id: String,
+        base_revision: i64,
+        document_json: String,
+    ) -> Result<super::idea_pad::IdeaPadSaveResult, RepositoryError> {
+        let (reply, rx) = oneshot::channel();
+        self.sender
+            .send(ActorCommand::SaveIdeaPad { project_id, base_revision, document_json, reply })
+            .await
+            .map_err(|_| RepositoryError::Internal)?;
+        rx.await.map_err(|_| RepositoryError::Internal)?
+    }
+
     /// Lists workspaces with project counts, plus the active workspace id.
     pub async fn query_workspace_registry(&self) -> Result<WorkspaceRegistry, RepositoryError> {
         let (reply, rx) = oneshot::channel();
@@ -1028,6 +1063,22 @@ async fn run_actor(
                 };
                 let _ = reply.send(result);
             }
+            ActorCommand::QueryIdeaPad { project_id, reply } => {
+                let result = match &conn {
+                    Some(c) => super::idea_pad::query(c, &project_id),
+                    None => Err(RepositoryError::StorageNotReady),
+                };
+                let _ = reply.send(result);
+            }
+            ActorCommand::SaveIdeaPad { project_id, base_revision, document_json, reply } => {
+                let result = if paused { Err(RepositoryError::ShuttingDown) } else {
+                    match &mut conn {
+                        Some(c) => super::idea_pad::save(c, &project_id, base_revision, &document_json),
+                        None => Err(RepositoryError::StorageNotReady),
+                    }
+                };
+                let _ = reply.send(result);
+            }
             ActorCommand::BatchImportPortable { snapshot, local_file_state_json, reply } => {
                 let result = if paused { Err(RepositoryError::ShuttingDown) } else {
                     match &mut conn {
@@ -1170,7 +1221,7 @@ pub(crate) fn open_connection(
 /// collaboration, and recovery table. Each statement is prepared, never
 /// executed, so a candidate that kept every column but lost a primary or unique
 /// key the runtime writes target is refused before inspection or restore.
-const REQUIRED_SCHEMA_PROBES: [&str; 32] = [
+const REQUIRED_SCHEMA_PROBES: [&str; 33] = [
     "INSERT INTO workspaces(id, name, position) VALUES(?1, ?2, ?3) ON CONFLICT(id) DO NOTHING",
     "INSERT INTO app_settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO NOTHING",
     "INSERT INTO projects(id, name, revision, workspace_id) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
@@ -1193,6 +1244,7 @@ const REQUIRED_SCHEMA_PROBES: [&str; 32] = [
     "INSERT INTO local_file_state(project_id, state_json) VALUES(?1, ?2) ON CONFLICT(project_id) DO NOTHING",
     "INSERT INTO local_file_recovery(project_id, snapshot_json, state_json, applied_revision) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id) DO NOTHING",
     "INSERT INTO local_file_receipt(project_id, operation_id, payload_hash, revision) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, operation_id) DO NOTHING",
+    "INSERT INTO idea_pads(project_id, revision, document_json) VALUES(?1, ?2, ?3) ON CONFLICT(project_id) DO NOTHING",
     "INSERT INTO collaboration_outbox(project_id, command_id, command_json, commit_attempt_id, queued_at_iso, group_id, group_index) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(project_id, command_id) DO NOTHING",
     "INSERT INTO collaboration_cursor(project_id, cursor, stream_epoch, recovery_required, recovery_reason) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(project_id) DO NOTHING",
     "INSERT INTO collaboration_outbox_quarantine(project_id, command_id, raw_json, quarantined_at_iso) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(project_id, command_id) DO NOTHING",

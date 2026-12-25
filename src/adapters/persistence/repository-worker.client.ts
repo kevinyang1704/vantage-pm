@@ -1,3 +1,4 @@
+import type { IdeaPadRecord, IdeaPadSaveResult } from '../../contracts/idea-pad';
 import { readNativeCollaborationOutbox, discardNativeCollaborationOutboxEntry, applyNativeCommandWithOutbox, applyNativeRebaseAtomic } from './tauri-repository.client';
 /**
  * Dedicated Repository Worker Client Adapter.
@@ -550,6 +551,42 @@ export class RepositoryWorkerClient {
     return mod.updateViewState(projectId, viewId, baseRevision, patch);
   }
 
+  async queryIdeaPad(projectId: string): Promise<IdeaPadRecord> {
+    if (this.#worker) {
+      const res = await this.#sendRequest<Extract<WorkerResponse, { type: 'IdeaPadResult' }>>({
+        type: 'QueryIdeaPad',
+        protocolVersion: PROTOCOL_VERSION,
+        requestId: createUuidV7(),
+        projectId,
+      });
+      return res.record;
+    }
+
+    // Fallback path
+    const mod = await browserModule();
+    await mod.initWorkerDatabase();
+    return mod.queryIdeaPad(projectId);
+  }
+
+  async saveIdeaPad(projectId: string, baseRevision: number, documentJson: string): Promise<IdeaPadSaveResult> {
+    if (this.#worker) {
+      const res = await this.#sendRequest<Extract<WorkerResponse, { type: 'SaveIdeaPadResult' }>>({
+        type: 'SaveIdeaPad',
+        protocolVersion: PROTOCOL_VERSION,
+        requestId: createUuidV7(),
+        projectId,
+        baseRevision,
+        documentJson,
+      });
+      return res.outcome;
+    }
+
+    // Fallback path
+    const mod = await browserModule();
+    await mod.initWorkerDatabase();
+    return mod.saveIdeaPad(projectId, baseRevision, documentJson);
+  }
+
   async getStorageStatus(): Promise<{ isOpfs: boolean }> {
     if (this.#worker) {
       const requestId = createUuidV7();
@@ -703,6 +740,8 @@ import {
   queryNativeAnalysisSnapshot,
   queryNativeViewState,
   updateNativeViewState,
+  queryNativeIdeaPad,
+  saveNativeIdeaPad,
   getNativeStorageStatus,
   queryNativePortableSnapshot,
   batchImportNativePortable,
@@ -918,6 +957,21 @@ export async function updateViewState(
     return updateNativeViewState(projectId, viewId, baseRevision, patch);
   }
   return repositoryWorkerClient.updateViewState(projectId, viewId, baseRevision, patch);
+}
+
+/** The project's Idea Pad: scratch ideas kept beside the plan, never in it. */
+export async function queryIdeaPad(projectId: string): Promise<IdeaPadRecord> {
+  if (isNativeBridge()) {
+    return queryNativeIdeaPad(projectId);
+  }
+  return repositoryWorkerClient.queryIdeaPad(projectId);
+}
+
+export async function saveIdeaPad(projectId: string, baseRevision: number, documentJson: string): Promise<IdeaPadSaveResult> {
+  if (isNativeBridge()) {
+    return saveNativeIdeaPad(projectId, baseRevision, documentJson);
+  }
+  return repositoryWorkerClient.saveIdeaPad(projectId, baseRevision, documentJson);
 }
 
 export async function getStorageStatus(): Promise<{ isOpfs: boolean }> {

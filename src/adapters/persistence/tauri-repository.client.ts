@@ -8,6 +8,7 @@
  * Only active when `__TAURI_NATIVE_BRIDGE__` is true (vite mode `tauri`).
  */
 
+import type { IdeaPadRecord, IdeaPadSaveResult } from '../../contracts/idea-pad';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
@@ -349,6 +350,14 @@ export async function updateNativeViewState(
     fields: nextFields,
   });
   return { kind: 'Applied', snapshot };
+}
+
+export async function queryNativeIdeaPad(projectId: string): Promise<IdeaPadRecord> {
+  return invokeNative<IdeaPadRecord>('repository_query_idea_pad', { projectId });
+}
+
+export async function saveNativeIdeaPad(projectId: string, baseRevision: number, documentJson: string): Promise<IdeaPadSaveResult> {
+  return invokeNative<IdeaPadSaveResult>('repository_save_idea_pad', { projectId, baseRevision, documentJson });
 }
 
 export async function getNativeStorageStatus(): Promise<{ isOpfs: boolean }> {

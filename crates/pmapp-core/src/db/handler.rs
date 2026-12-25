@@ -442,6 +442,7 @@ pub fn initialize_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(super::collaboration::JOURNAL_DDL)?;
     super::recovery_journal::initialize(conn)?;
     conn.execute_batch(super::local_file::DDL)?;
+    conn.execute_batch(super::idea_pad::DDL)?;
     Ok(())
 }
 

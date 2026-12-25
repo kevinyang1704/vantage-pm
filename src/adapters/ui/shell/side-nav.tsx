@@ -22,7 +22,7 @@ import { BrandLockup } from '../brand/brand-lockup';
 import { ThemeSwitch } from './theme-switch';
 import './side-nav.css';
 
-export type SideNavViewId = 'outline' | 'visual' | 'gantt' | 'forecast';
+export type SideNavViewId = 'outline' | 'visual' | 'gantt' | 'forecast' | 'ideas';
 
 export interface SideNavProject {
   readonly id: string;
@@ -128,6 +128,13 @@ const ICONS: Record<string, React.ReactElement> = {
       <path d="M3 15.5h14M5 12.5h10M7 9.5h6M9 6.5h2" />
     </svg>
   ),
+  ideas: (
+    <svg {...ICON_PROPS} aria-hidden="true" strokeLinejoin="round">
+      <rect x="2.5" y="3" width="8" height="6" rx="1" />
+      <rect x="9.5" y="11.5" width="8" height="6" rx="1" />
+      <path d="M6.5 9v5.5h3" strokeLinecap="round" />
+    </svg>
+  ),
   workspace: (
     <svg {...ICON_PROPS} aria-hidden="true" strokeLinejoin="round">
       <path d="M2.5 6.2V15a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V7.5a1.5 1.5 0 0 0-1.5-1.5h-6L8 3.5H4a1.5 1.5 0 0 0-1.5 1.5v1.2Z" />
@@ -177,6 +184,7 @@ const VIEW_ENTRIES: readonly { id: SideNavViewId; label: string; shortcut: strin
   { id: 'visual', label: 'Visual Tree', shortcut: '⌥2', icon: 'visual' },
   { id: 'gantt', label: 'Gantt', shortcut: '⌥3', icon: 'gantt' },
   { id: 'forecast', label: 'Forecast', shortcut: '⌥4', icon: 'forecast' },
+  { id: 'ideas', label: 'Idea Pad', shortcut: '⌥5', icon: 'ideas' },
 ];
 
 function initials(name: string): string {

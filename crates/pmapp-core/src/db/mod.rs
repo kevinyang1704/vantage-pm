@@ -16,3 +16,5 @@ pub mod recovery_journal;
 pub mod recovery_install;
 
 pub mod local_file;
+
+pub mod idea_pad;

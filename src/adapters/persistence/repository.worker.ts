@@ -1,3 +1,5 @@
+import { initializeIdeaPadSchema, queryIdeaPadDb, saveIdeaPadDb } from './idea-pad-store';
+import type { IdeaPadRecord, IdeaPadSaveResult } from '../../contracts/idea-pad';
 import { parseLocalFileState, validateLocalSnapshot } from '../../application/portable-file/local-merge';
 import { initializeLocalFileSchema, readLocalFileStateDb, writeLocalFileStateDb, applyLocalFileMergeDb, readLocalFileRecoveryDb, restoreLocalFileMergeDb, type LocalFileMergeInput, type LocalFileRecovery } from './local-file-store';
 /**
@@ -175,6 +177,15 @@ export type WorkerRequest =
       baseRevision: number;
       patch: ViewStatePatch;
     }>
+  | Readonly<{ type: 'QueryIdeaPad'; protocolVersion: typeof PROTOCOL_VERSION; requestId: string; projectId: string }>
+  | Readonly<{
+      type: 'SaveIdeaPad';
+      protocolVersion: typeof PROTOCOL_VERSION;
+      requestId: string;
+      projectId: string;
+      baseRevision: number;
+      documentJson: string;
+    }>
   | Readonly<{
       type: 'GetStorageStatus';
       protocolVersion: typeof PROTOCOL_VERSION;
@@ -332,6 +343,8 @@ export type WorkerResponse =
       requestId: string;
       outcome: { kind: 'Applied'; snapshot: ViewStateSnapshot } | { kind: 'StaleBase'; snapshot: ViewStateSnapshot };
     }>
+  | Readonly<{ type: 'IdeaPadResult'; protocolVersion: typeof PROTOCOL_VERSION; requestId: string; record: IdeaPadRecord }>
+  | Readonly<{ type: 'SaveIdeaPadResult'; protocolVersion: typeof PROTOCOL_VERSION; requestId: string; outcome: IdeaPadSaveResult }>
   | Readonly<{
       type: 'StorageStatusResult';
       protocolVersion: typeof PROTOCOL_VERSION;
@@ -554,6 +567,7 @@ export function prepareProductDatabase(target: Database): ProductCommandHandler 
     migrateActorSchema(target);
     initializeCollaborationSchema(target);
     initializeLocalFileSchema(target);
+    initializeIdeaPadSchema(target);
     // Epic 17: `initializeSchema()` above already ran `migrateWorkspaceSchema`
     // (workspaces table + projects.workspace_id); calling it again here was
     // redundant (Story 25.2 AC 25.2-5). The one-time backfill still needs the
@@ -1315,6 +1329,16 @@ export function updateViewState(
   });
 
   return { kind: 'Applied', snapshot: updatedSnapshot };
+}
+
+export function queryIdeaPad(projectId: string): IdeaPadRecord {
+  if (!db) throw new Error('STORAGE_NOT_READY');
+  return queryIdeaPadDb(db, projectId);
+}
+
+export function saveIdeaPad(projectId: string, baseRevision: number, documentJson: string): IdeaPadSaveResult {
+  if (!db) throw new Error('STORAGE_NOT_READY');
+  return saveIdeaPadDb(db, projectId, baseRevision, documentJson);
 }
 
 export function resetWorkerDatabase(): void {
@@ -2173,6 +2197,19 @@ if (typeof self !== 'undefined' && typeof (self as any).postMessage === 'functio
           requestId: data.requestId,
           snapshot,
         });
+        return;
+      }
+
+      if (data.type === 'QueryIdeaPad') {
+        await initWorkerDatabase();
+        workerScope.postMessage({ type: 'IdeaPadResult', protocolVersion: PROTOCOL_VERSION, requestId: data.requestId, record: queryIdeaPad(data.projectId) });
+        return;
+      }
+
+      if (data.type === 'SaveIdeaPad') {
+        await initWorkerDatabase();
+        const outcome = saveIdeaPad(data.projectId, data.baseRevision, data.documentJson);
+        workerScope.postMessage({ type: 'SaveIdeaPadResult', protocolVersion: PROTOCOL_VERSION, requestId: data.requestId, outcome });
         return;
       }
 

@@ -13,7 +13,7 @@
 import { createActionDeclaration, type ActionAvailability, type ActionDeclaration } from './action';
 import type { ActionContext } from './action-context';
 
-export type NavigationViewId = 'outline' | 'visual' | 'gantt';
+export type NavigationViewId = 'outline' | 'visual' | 'gantt' | 'ideas';
 
 export type NavigationInspectorTab = 'brief' | 'questions' | 'acceptance' | 'unlocks';
 
@@ -130,6 +130,7 @@ export function createNavigationActions(deps: NavigationActionDeps): readonly Ac
     viewAction('view.open-outline', 'Switch to Outline View', ['outline', 'outliner', 'list', 'view'], '1', 'outline', deps),
     viewAction('view.open-visual', 'Switch to Visual Tree View', ['visual', 'visual tree', 'map', 'diagram', 'view'], '2', 'visual', deps),
     viewAction('view.open-gantt', 'Switch to Gantt View', ['gantt', 'timeline', 'schedule', 'roadmap', 'view'], '3', 'gantt', deps),
+    viewAction('view.open-ideas', 'Switch to Idea Pad', ['idea', 'ideas', 'brainstorm', 'canvas', 'sketch', 'notes', 'view'], '5', 'ideas', deps),
     createActionDeclaration({
       id: 'theme.toggle',
       label: 'Toggle Light/Dark Theme',
@@ -195,6 +196,7 @@ export const NAVIGATION_ACTION_IDS: readonly string[] = Object.freeze([
   'view.open-outline',
   'view.open-visual',
   'view.open-gantt',
+  'view.open-ideas',
   'theme.toggle',
   'project.create',
   'project.share',

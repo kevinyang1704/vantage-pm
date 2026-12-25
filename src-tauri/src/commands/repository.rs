@@ -158,6 +158,26 @@ pub async fn repository_upsert_view_state(
     runtime(&state).upsert_view_state(project_id, view_id, row).await
 }
 
+/// `repository_query_idea_pad` — the project's Idea Pad document.
+#[tauri::command]
+pub async fn repository_query_idea_pad(
+    state: State<'_, RepositoryRuntime>,
+    project_id: String,
+) -> Result<crate::db::idea_pad::IdeaPadRecord, RepositoryError> {
+    runtime(&state).query_idea_pad(project_id).await
+}
+
+/// `repository_save_idea_pad` — saves the Idea Pad over the revision last read.
+#[tauri::command]
+pub async fn repository_save_idea_pad(
+    state: State<'_, RepositoryRuntime>,
+    project_id: String,
+    base_revision: i64,
+    document_json: String,
+) -> Result<crate::db::idea_pad::IdeaPadSaveResult, RepositoryError> {
+    runtime(&state).save_idea_pad(project_id, base_revision, document_json).await
+}
+
 /// `repository_startup_state` — adjudicates the read-only recovery state
 /// after open (E9-FR11, E9-UX2). Body-free; causes are plain language.
 #[tauri::command]

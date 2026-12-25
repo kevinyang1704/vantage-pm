@@ -61,6 +61,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<RecoveryDecision, Reposit
         tx.execute_batch(crate::db::collaboration::JOURNAL_DDL).map_err(|_| RepositoryError::IntegrityFailed)?;
         crate::db::recovery_journal::initialize(&tx).map_err(|_| RepositoryError::IntegrityFailed)?;
         tx.execute_batch(crate::db::local_file::DDL).map_err(|_| RepositoryError::IntegrityFailed)?;
+        tx.execute_batch(crate::db::idea_pad::DDL).map_err(|_| RepositoryError::IntegrityFailed)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).map_err(|_| RepositoryError::IntegrityFailed)?;
         tx.commit().map_err(|_| RepositoryError::IntegrityFailed)?;
         return Ok(RecoveryDecision::MigratedNoop);
@@ -293,14 +294,15 @@ mod tests {
     }
 
     #[test]
-    fn public_v21_database_opens_without_migrating() {
+    fn public_v21_database_gains_the_idea_pad_table_at_v22() {
         // The public build's v21 (local-file tables plus Delivery Board) is the
-        // same shape as PMApp's v21, so it opens as-is.
+        // same shape as PMApp's v21, so only the Idea Pad step (v22) runs.
         let mut conn = setup_conn();
         conn.execute_batch(crate::db::local_file::DDL).unwrap();
         conn.pragma_update(None, "user_version", 21).unwrap();
-        assert_eq!(CURRENT_SCHEMA_VERSION, 21);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 22);
         assert_eq!(run_migrations(&mut conn).unwrap(), RecoveryDecision::MigratedNoop);
+        assert!(has_table(&conn, "idea_pads"));
         assert_eq!(adjudicate_startup(&conn).unwrap(), StartupState::Ready);
     }
 }

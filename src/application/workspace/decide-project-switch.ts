@@ -146,7 +146,7 @@ export const OPEN_THEME_FAILED_MESSAGE =
   'The theme could not be opened. Your projects are safe; try again.';
 
 /** The views a project switch may land on. */
-export type ProjectSwitchTargetView = 'outline' | 'visual' | 'gantt' | 'forecast';
+export type ProjectSwitchTargetView = 'outline' | 'visual' | 'gantt' | 'forecast' | 'ideas';
 
 /** The slice of a view-state snapshot a committed switch needs to read. */
 export type ProjectSwitchViewStateLike = Readonly<{

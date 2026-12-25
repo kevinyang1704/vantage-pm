@@ -19,6 +19,10 @@ import './main.css';
 import { AppShell } from '../adapters/ui/app-shell';
 import { AppFrame } from '../adapters/ui/shell/app-frame';
 import { SideNav } from '../adapters/ui/shell/side-nav';
+import { IdeaPadView, type IdeaPadHandle, type IdeaPadViewProps } from '../adapters/ui/idea-pad/idea-pad-view';
+import { IdeaPadStore } from '../application/idea-pad/idea-pad-store';
+import { buildFeatureCommands } from '../application/idea-pad/feature-commands';
+import type { ProjectSwitchTargetView } from '../application/workspace/decide-project-switch';
 import type { SideNavViewId } from '../adapters/ui/shell/side-nav';
 import { MobileHeader, NavDrawer } from '../adapters/ui/shell/mobile-chrome';
 import { useShellMode, useViewportHeightVariable } from '../adapters/ui/shell/responsive';
@@ -102,6 +106,8 @@ import {
   queryProjects,
   queryViewState,
   updateViewState,
+  queryIdeaPad,
+  saveIdeaPad,
   queryDismissals,
   queryAffectedReasons,
   queryAnalysisSnapshot,
@@ -308,6 +314,23 @@ const toDomainNodes = outlineToDomainNodes;
  */
 const QUEUE_SETTLE_POLLS = 100;
 
+type ProjectViewId = ProjectSwitchTargetView;
+
+const VIEW_TITLES: Readonly<Record<ProjectViewId, string>> = Object.freeze({
+  outline: 'Outline',
+  visual: 'Visual Tree',
+  gantt: 'Gantt',
+  forecast: 'Forecast',
+  ideas: 'Idea Pad',
+});
+
+/** Forecast and the Idea Pad have no view-state lane of their own; they use the Outline's. */
+function viewStateLane(view: ProjectViewId): ViewId {
+  return view === 'forecast' || view === 'ideas' ? 'outline' : view;
+}
+
+const ideaPadStore = new IdeaPadStore({ query: queryIdeaPad, save: saveIdeaPad });
+
 /**
  * Where a guarded project switch should land (FP-06230a88). `focusNodeId`
  * names the node the Outline must scroll to and focus once the switch commits;
@@ -315,7 +338,7 @@ const QUEUE_SETTLE_POLLS = 100;
  * existing caller keeps its "open whatever project state was saved" behaviour.
  */
 type ProjectSwitchOptions = Readonly<{
-  targetView?: 'outline' | 'visual' | 'gantt' | 'forecast';
+  targetView?: ProjectViewId;
   focusNodeId?: string;
   /**
    * The theme the switch must focus, outranking whatever the target project
@@ -401,6 +424,10 @@ function PMAppRoot() {
   const [bootTime] = useState(() => Math.max(1, Math.round(performance.now() - startTime)));
   const [projects, setProjects] = useState<readonly { id: string; name: string; revision: number }[]>([]);
   const [compatibilityError, setCompatibilityError] = useState<string | null>(null);
+  /** Set while the Idea Pad is on screen. */
+  const ideaPadRef = useRef<IdeaPadHandle>(null);
+  /** Bumped when a restore replaces the database, so an open pad reads the restored one. */
+  const [ideaPadEpoch, setIdeaPadEpoch] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [outlineModel, setOutlineModel] = useState<OutlineReadModel | null>(null);
   const currentBodyModelRef = useRef(outlineModel);
@@ -450,7 +477,7 @@ function PMAppRoot() {
     setOutlineModel(model);
   }, []);
   const [viewMode, setViewMode] = useState<'workspace' | 'project'>('workspace');
-  const [activeViewId, setActiveViewId] = useState<'outline' | 'visual' | 'gantt' | 'forecast'>('outline');
+  const [activeViewId, setActiveViewId] = useState<ProjectViewId>('outline');
   // Epic 18: the current forecast plan + result, fed by the analysis worker.
   const [forecastPlan, setForecastPlan] = useState<ForecastPlan | null>(null);
   const [forecastResult, setForecastResult] = useState<ForecastResult | null>(null);
@@ -1764,7 +1791,7 @@ function PMAppRoot() {
   );
 
   /** The view to open once an in-progress entry from the workspace overview finishes. */
-  const pendingEntryViewRef = useRef<'outline' | 'visual' | 'gantt' | 'forecast' | null>(null);
+  const pendingEntryViewRef = useRef<ProjectViewId | null>(null);
 
   /**
    * The node a just-committed switch must focus once the Outline has rendered
@@ -2077,8 +2104,9 @@ function PMAppRoot() {
   // Desktop `.pmapp` restore: inspect -> confirm -> gated swap -> reload (gate held until reload succeeds).
   const hasPendingRestoreWrites = (): boolean => isSwitchingRef.current || workspaceMutationsInFlight.current > 0
     || pendingBodySavesRef.current.size > 0 || !(orchestratorRef.current?.areAllQueuesSettled() ?? false)
-    || localFilesRef.current.hasPendingMutation() || demoProvisioningRef.current || demoAddingRef.current;
+    || ideaPadStore.hasPending() || localFilesRef.current.hasPendingMutation() || demoProvisioningRef.current || demoAddingRef.current;
   const reloadAfterDatabaseRestore = async (preferredProjectId: string | null): Promise<void> => {
+    ideaPadStore.discardAll(); setIdeaPadEpoch((n) => n + 1);
     localFilesRef.current.reset(); clearNativeWorkspaceSummaryCache(); appliedModelRef.current = currentBodyModelRef.current = null; sessionContextRef.current.clear(); scenarioEvaluationCacheRef.current.clear();
     setScenarioEvaluations(new Map()); setSettledScenarioEvaluations(new Map());
     if (preferredProjectId) forecastRefreshChainRef.current.evict(preferredProjectId); setCompatibilityError(null); setExportPreview(null); setActiveSurface('none');
@@ -2233,6 +2261,35 @@ function PMAppRoot() {
       nodeId,
     });
     await dispatchAndTrack(cmd);
+  };
+
+  // ── Idea Pad: the only two ways the pad touches the plan ──────────
+  const handleAddIdeaFeature: IdeaPadViewProps['onAddFeature'] = async ({ draft, parentId }) => {
+    if (!selectedProjectId || !outlineModel || restoreMutationGateRef.current) return null;
+    const projectId = selectedProjectId;
+    const settled = await settleProjectCommandQueue(projectId);
+    const model = currentBodyModelRef.current;
+    if (!settled.ok || model?.projectId !== projectId) return null;
+    const { featureId, commands } = buildFeatureCommands({
+      projectId,
+      baseRevision: model.projectRevision,
+      nodes: toDomainNodes(model),
+      parentId,
+      draft,
+      createId: () => createUuidV7(),
+      nowISO: new Date().toISOString(),
+    });
+    const outcome = await dispatchBatchAndTrack(commands);
+    // An unconfirmed batch may still have landed, so the reloaded plan decides.
+    if (outcome?.kind === 'failed') {
+      return (await queryProjectNodes(projectId)).nodes.some((n) => n.id === featureId) ? featureId : null;
+    }
+    return outcome?.kind === 'applied' ? featureId : null;
+  };
+  const handleRemoveIdeaFeature: IdeaPadViewProps['onRemoveFeature'] = async (nodeId) => {
+    if (!selectedProjectId) return false;
+    await handleDeleteSubtree(nodeId);
+    return !(await queryProjectNodes(selectedProjectId)).nodes.some((n) => n.id === nodeId);
   };
 
   const handleDuplicateSubtree = async (nodeId: string) => {
@@ -3187,7 +3244,7 @@ function PMAppRoot() {
     return Object.freeze({ ok: false, cause: latest.queueBlockingCause(projectId) });
   }, []);
 
-  const handleSwitchView = useCallback(async (targetView: 'outline' | 'visual' | 'gantt' | 'forecast') => {
+  const handleSwitchView = useCallback(async (targetView: ProjectViewId) => {
     // Entering the project from the workspace overview is still finishing:
     // it opens this view when it completes, not the one first chosen.
     if (pendingEntryViewRef.current !== null) pendingEntryViewRef.current = targetView;
@@ -3241,7 +3298,7 @@ function PMAppRoot() {
   // (UX-DR1), so it falls back to the outline lane's presentation.
   useEffect(() => {
     if (!selectedProjectId || !coalescerRef.current) return;
-    const lane: ViewId = activeViewId === 'forecast' ? 'outline' : activeViewId;
+    const lane: ViewId = viewStateLane(activeViewId);
     const snap = coalescerRef.current.getSnapshot(selectedProjectId, lane);
     if (snap) setNavCollapsed(snap.fields.navCollapsed);
   }, [selectedProjectId, activeViewId]);
@@ -3250,7 +3307,7 @@ function PMAppRoot() {
     const next = !navCollapsed;
     setNavCollapsed(next);
     if (selectedProjectId) {
-      const lane: ViewId = activeViewId === 'forecast' ? 'outline' : activeViewId;
+      const lane: ViewId = viewStateLane(activeViewId);
       handleViewStateChange(lane, { navCollapsed: next });
     }
   }, [navCollapsed, selectedProjectId, activeViewId]);
@@ -3371,8 +3428,12 @@ function PMAppRoot() {
           return;
         }
         e.preventDefault();
+        // On the Idea Pad, undo steps through the pad and never the plan behind it.
+        const pad = ideaPadRef.current;
         if (e.shiftKey) {
-          void handleRedo();
+          if (pad) pad.redo(); else void handleRedo();
+        } else if (pad) {
+          pad.undo();
         } else {
           void handleUndo();
         }
@@ -3388,7 +3449,7 @@ function PMAppRoot() {
           return;
         }
         e.preventDefault();
-        void handleRedo();
+        if (ideaPadRef.current) ideaPadRef.current.redo(); else void handleRedo();
       } else if (e.altKey && e.key === '1') {
         e.preventDefault();
         handleSwitchView('outline');
@@ -3401,6 +3462,9 @@ function PMAppRoot() {
       } else if (e.altKey && e.key === '4') {
         e.preventDefault();
         handleSwitchView('forecast');
+      } else if (e.altKey && e.key === '5') {
+        e.preventDefault();
+        handleSwitchView('ideas');
       }
     };
 
@@ -3874,7 +3938,7 @@ function PMAppRoot() {
       // Acknowledged preferences flush — never through dispatchCommand.
       // The Forecast destination is a planning surface, not a view-state lane
       // (UX-DR1); exports flush the outline lane's presentation instead.
-      await coalescer.flush(projectId, activeViewId === 'forecast' ? 'outline' : activeViewId);
+      await coalescer.flush(projectId, viewStateLane(activeViewId));
     }
 
     // View state is read before the final capture, so nothing awaits between
@@ -4425,11 +4489,11 @@ function PMAppRoot() {
         paletteVisibility: 'listed',
         focusPolicy: 'ReturnToInvoker',
         isAvailable: () =>
-          selectedProjectId && undoEngineRef.current?.canUndo(selectedProjectId)
+          ideaPadRef.current || (selectedProjectId && undoEngineRef.current?.canUndo(selectedProjectId))
             ? { kind: 'Available' as const }
             : { kind: 'Unavailable' as const, reason: 'Nothing to undo.' },
         run: () => {
-          void handleUndo();
+          if (ideaPadRef.current) ideaPadRef.current.undo(); else void handleUndo();
         },
       },
       {
@@ -4442,11 +4506,11 @@ function PMAppRoot() {
         paletteVisibility: 'listed',
         focusPolicy: 'ReturnToInvoker',
         isAvailable: () =>
-          selectedProjectId && undoEngineRef.current?.canRedo(selectedProjectId)
+          ideaPadRef.current || (selectedProjectId && undoEngineRef.current?.canRedo(selectedProjectId))
             ? { kind: 'Available' as const }
             : { kind: 'Unavailable' as const, reason: 'Nothing to redo.' },
         run: () => {
-          void handleRedo();
+          if (ideaPadRef.current) ideaPadRef.current.redo(); else void handleRedo();
         },
       },
       {
@@ -5314,12 +5378,12 @@ function PMAppRoot() {
           createElement(
             'span',
             { className: 'pm-toolbar-view-title' },
-            activeViewId === 'outline' ? 'Outline' : activeViewId === 'visual' ? 'Visual Tree' : activeViewId === 'gantt' ? 'Gantt' : 'Forecast',
+            VIEW_TITLES[activeViewId],
           ),
           createElement(
             'div',
             { className: 'pm-toolbar-location' },
-            crumbs.length <= 1 &&
+            (crumbs.length <= 1 || activeViewId === 'ideas') &&
               createElement(
                 'span',
                 { className: 'pm-toolbar-location-current' },
@@ -5333,7 +5397,7 @@ function PMAppRoot() {
                   { id: null, label: projects.find((p) => p.id === selectedProjectId)?.name ?? 'Project' },
                   { id: visualThemeId, label: projectThemes.find((t) => t.id === visualThemeId)?.title || 'Theme' },
                 ]
-              : crumbs,
+              : activeViewId === 'ideas' ? crumbs.slice(0, 1) : crumbs,
             onSelectCrumb: (crumbId: string | null) => {
               if (activeViewId === 'visual') {
                 if (crumbId === null) {
@@ -5384,6 +5448,17 @@ function PMAppRoot() {
             { style: { flex: 1, height: '100%', overflow: 'hidden' } },
             !(outlineModel && selectedProjectId)
               ? createElement(TreeRegion, { state: { kind: 'loading' } })
+              : activeViewId === 'ideas'
+                  ? createElement(IdeaPadView, {
+                      key: `${selectedProjectId}:${ideaPadEpoch}`,
+                      projectId: selectedProjectId,
+                      nodes: domainNodes,
+                      store: ideaPadStore,
+                      onAddFeature: handleAddIdeaFeature,
+                      onRemoveFeature: handleRemoveIdeaFeature,
+                      onOpenFeature: (nodeId: string) => void handleJumpToOutline(nodeId),
+                      handleRef: ideaPadRef,
+                    })
               : activeViewId === 'forecast'
                   ? createElement(ForecastSurface, {
                       projectId: selectedProjectId as string,

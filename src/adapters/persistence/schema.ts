@@ -29,7 +29,7 @@ import type { Database } from '@sqlite.org/sqlite-wasm';
  * before executing any writing statement or migration.
  * Keep this in step with `src-tauri/src/db/schema.rs:CURRENT_SCHEMA_VERSION`.
  */
-export const PRODUCT_SCHEMA_VERSION = 21;
+export const PRODUCT_SCHEMA_VERSION = 22;
 
 /**
  * Actionable message shown when a database saved by a newer build is opened.

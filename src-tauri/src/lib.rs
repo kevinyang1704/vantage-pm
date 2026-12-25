@@ -86,6 +86,8 @@ pub fn run() {
             commands::repository::repository_query_project_snapshot,
             commands::repository::repository_query_view_state,
             commands::repository::repository_upsert_view_state,
+            commands::repository::repository_query_idea_pad,
+            commands::repository::repository_save_idea_pad,
             commands::repository::repository_query_workspace_registry,
             commands::repository::repository_mutate_workspace,
             commands::backup::inspect_pmapp,

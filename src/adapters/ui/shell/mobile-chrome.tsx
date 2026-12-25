@@ -36,6 +36,7 @@ export const PHONE_VIEW_ENTRIES: readonly { id: SideNavViewId; label: string }[]
   { id: 'visual', label: 'Visual Tree' },
   { id: 'gantt', label: 'Gantt' },
   { id: 'forecast', label: 'Forecast' },
+  { id: 'ideas', label: 'Idea Pad' },
 ];
 
 export interface MobileHeaderProps {

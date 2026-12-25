@@ -71,10 +71,10 @@ function bindingKey(binding: KeyBinding): string {
 }
 
 describe('navigation actions', () => {
-  it('declares exactly the 12 navigation ids, listed, with searchable keywords', () => {
+  it('declares exactly the 13 navigation ids, listed, with searchable keywords', () => {
     const actions = createNavigationActions(makeDeps().deps);
     expect(actions.map((a) => a.id)).toEqual([...NAVIGATION_ACTION_IDS]);
-    expect(new Set(actions.map((a) => a.id)).size).toBe(12);
+    expect(new Set(actions.map((a) => a.id)).size).toBe(13);
     for (const action of actions) {
       expect(action.paletteVisibility).toBe('listed');
       expect(action.focusPolicy).toBe('ReturnToInvoker');
@@ -89,12 +89,12 @@ describe('navigation actions', () => {
     }
   });
 
-  it('binds only Alt+1/2/3 and Ctrl+E, with no duplicates and no reserved binding', () => {
+  it('binds only Alt+1/2/3/5 and Ctrl+E, with no duplicates and no reserved binding', () => {
     const actions = createNavigationActions(makeDeps().deps);
     const keys = actions
       .filter((a): a is ActionDeclaration & { binding: KeyBinding } => a.binding !== null)
       .map((a) => bindingKey(a.binding));
-    expect(keys.slice().sort()).toEqual(['Alt+1', 'Alt+2', 'Alt+3', 'Ctrl+e']);
+    expect(keys.slice().sort()).toEqual(['Alt+1', 'Alt+2', 'Alt+3', 'Alt+5', 'Ctrl+e']);
     expect(new Set(keys).size).toBe(keys.length);
 
     const reserved = [
@@ -125,6 +125,7 @@ describe('navigation actions', () => {
       ['view.open-outline', 'outline'],
       ['view.open-visual', 'visual'],
       ['view.open-gantt', 'gantt'],
+      ['view.open-ideas', 'ideas'],
     ] as const) {
       const action = actions.get(id)!;
       expect(action.isAvailable(noProject)).toEqual({
@@ -145,13 +146,14 @@ describe('navigation actions', () => {
       ['view.open-outline', 'outline'],
       ['view.open-visual', 'visual'],
       ['view.open-gantt', 'gantt'],
+      ['view.open-ideas', 'ideas'],
     ] as const) {
       const action = actions.get(id)!;
       expect(action.isAvailable(ctx)).toEqual({ kind: 'Available' });
       action.run(ctx);
       expect(spies.selectView).toHaveBeenLastCalledWith(view);
     }
-    expect(spies.selectView).toHaveBeenCalledTimes(3);
+    expect(spies.selectView).toHaveBeenCalledTimes(4);
   });
 
   it('refuses the workspace overview when it is already showing', () => {

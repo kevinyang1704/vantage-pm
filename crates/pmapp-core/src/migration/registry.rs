@@ -11,7 +11,7 @@ use crate::db::schema::BASELINE_SCHEMA_VERSION;
 /// A single ordered migration step: target version + SQL that upgrades the
 /// schema FROM (version - 1) TO version. Each step is idempotent (guarded by
 /// `IF NOT EXISTS` where applicable) and runs inside one transaction.
-pub const MIGRATION_STEPS: [MigrationStep; 17] = [
+pub const MIGRATION_STEPS: [MigrationStep; 18] = [
     // v5 (Epic 10, E10-AR9): viewport pan/zoom columns on the isolated
     // Visual view-state lane. Guarded so a fresh v5 baseline (DDL already
     // contains the columns) skips cleanly.
@@ -179,6 +179,8 @@ pub const MIGRATION_STEPS: [MigrationStep; 17] = [
     // vantage-pm build (which numbered this step v20 and the Delivery Board
     // v21) opens at v21 with nothing left to run.
     MigrationStep { version: 21, sql: crate::db::local_file::DDL },
+    // v22 (Idea Pad): one scratch document per project, kept beside the plan.
+    MigrationStep { version: 22, sql: crate::db::idea_pad::DDL },
 ];
 
 pub struct MigrationStep {

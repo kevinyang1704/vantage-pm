@@ -51,6 +51,7 @@ test.describe('mobile shell layout', () => {
       ['visual', 'Visual Tree'],
       ['gantt', 'Gantt'],
       ['forecast', 'Forecast'],
+      ['ideas', 'Idea Pad'],
     ] as const) {
       const control = page.locator(`[data-mobile-view="${view}"]`);
       await expect(control).toBeVisible();

@@ -10,6 +10,7 @@
     { "schemaVersion": 18, "introducedAtIso": "2026-10-05T00:00:00Z", "source": "3adefff" },
     { "schemaVersion": 19, "introducedAtIso": "2026-10-06T00:00:00Z", "source": "03abaa4" },
     { "schemaVersion": 20, "introducedAtIso": "2026-11-05T00:00:00Z", "source": "907c391" },
-    { "schemaVersion": 21, "introducedAtIso": "2026-12-05T00:00:00Z", "source": "local-file-collaboration" }
+    { "schemaVersion": 21, "introducedAtIso": "2026-12-05T00:00:00Z", "source": "local-file-collaboration" },
+    { "schemaVersion": 22, "introducedAtIso": "2026-12-25T00:00:00Z", "source": "idea-pad" }
   ]
 }
