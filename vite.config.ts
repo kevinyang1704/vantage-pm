@@ -127,6 +127,10 @@ export default defineConfig(({ mode }) => {
             registerType: 'autoUpdate',
             workbox: {
               globPatterns: ['**/*.{js,css,html,wasm,json,svg,png}'],
+              // The 404 page only gives missing files a real error status. PostHog
+              // loads on demand after a visitor accepts tracking, so nobody else
+              // should download it, and it is no use offline.
+              globIgnores: ['assets/404.html', 'assets/module.no-external-*.js', 'assets/posthog-recorder-*.js'],
               // The main bundle (~3 MB minified) exceeds workbox's 2 MiB default
               // precache limit; the sqlite-wasm asset is larger still.
               maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
