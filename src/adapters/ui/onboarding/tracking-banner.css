@@ -1,0 +1,32 @@
+.pm-tracking-banner {
+  position: fixed;
+  z-index: 60;
+  left: 50%;
+  bottom: calc(var(--pm-space-8) + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(720px, calc(100vw - 2 * var(--pm-space-5)));
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pm-space-5) var(--pm-space-8);
+  padding: var(--pm-space-6);
+  border: 1px solid var(--pm-border-strong);
+  border-radius: 8px;
+  background: var(--pm-surface);
+  color: var(--pm-text-primary);
+  font-family: var(--pm-font-sans);
+}
+
+.pm-tracking-banner__copy { flex: 1 1 320px; }
+.pm-tracking-banner h2 { margin: 0; font-size: var(--pm-font-panel-title-size); font-weight: var(--pm-font-panel-title-weight); line-height: 1.4; }
+.pm-tracking-banner p { margin: var(--pm-space-1) 0 0; font-size: var(--pm-font-body-size); line-height: var(--pm-font-body-line-height); color: var(--pm-text-secondary); }
+.pm-tracking-banner summary { display: inline-block; margin-top: var(--pm-space-1); padding: var(--pm-space-1) 0; font-size: var(--pm-font-body-size); color: var(--pm-accent-ink); text-decoration: underline; cursor: pointer; }
+.pm-tracking-banner__actions { display: flex; flex: 1 0 auto; justify-content: flex-end; gap: var(--pm-space-2); }
+/* Both answers look the same, so neither is the nudged one. */
+.pm-tracking-banner button { flex: 0 1 112px; min-height: 2.75rem; padding: var(--pm-space-2) var(--pm-space-6); border: 1px solid var(--pm-border-strong); border-radius: 4px; background: var(--pm-elevated); color: var(--pm-text-primary); font: inherit; font-size: var(--pm-font-body-size); cursor: pointer; }
+.pm-tracking-banner button:hover { border-color: var(--pm-accent); }
+
+@media (max-width: 600px) {
+  .pm-tracking-banner button { flex: 1 1 0; }
+}

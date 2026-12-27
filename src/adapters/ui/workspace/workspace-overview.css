@@ -348,8 +348,11 @@
 
 /* ── Delivery by theme table ─────────────────────────────────────── */
 
-/* The scroll box: wide tables scroll here, never the page. */
+/* The scroll box: wide tables scroll here, never the page. Positioned so the
+   table's hidden screen-reader labels are clipped here too; otherwise they
+   widen the whole page on a phone. */
 .pm-theme-table {
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--pm-border);
   border-radius: var(--pm-radius-lg);

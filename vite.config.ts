@@ -2,7 +2,7 @@ import { defineConfig, type PluginOption } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { computeNativeBuildIdentity, hashBuild } from './spikes/phase-0-durability/tauri-build-identity';
 import { injectCollaborationCsp, parseCollaborationOrigin } from './src/app/collaboration-csp';
-import { injectHostedAnalyticsCsp } from './src/app/hosted-analytics-csp';
+import { injectHostedAnalyticsCsp, injectPostHogCsp } from './src/app/hosted-analytics-csp';
 
 export default defineConfig(({ mode }) => {
   // Any `tauri*` mode is the native desktop composition (tauri, tauri-qualification,
@@ -22,8 +22,8 @@ export default defineConfig(({ mode }) => {
     ? [{ name: 'pmapp-collaboration-csp', transformIndexHtml: (html: string) => injectCollaborationCsp(html, collaborationEndpoint) }]
     : [];
   // Hosted web build only (scripts/build-web.mjs sets VANTAGE_HOSTED_WEB): the
-  // demo hostnames and the analytics token. Every other build, `npm start`,
-  // `npm run build` and all Tauri builds, compiles both in empty.
+  // demo hostnames, the analytics token and the PostHog project token. Every other build, `npm start`,
+  // `npm run build` and all Tauri builds, compiles them in empty.
   const hostedWeb = !isTauri && process.env.VANTAGE_HOSTED_WEB === '1';
   const demoHosts = hostedWeb
     ? (process.env.VANTAGE_DEMO_HOSTS ?? '').split(',').map((host) => host.trim()).filter(Boolean)
@@ -31,6 +31,10 @@ export default defineConfig(({ mode }) => {
   const analyticsToken = hostedWeb ? (process.env.VANTAGE_ANALYTICS_TOKEN ?? '').trim() : '';
   const analyticsCspPlugin: PluginOption[] = analyticsToken
     ? [{ name: 'vantage-hosted-analytics-csp', transformIndexHtml: (html: string) => injectHostedAnalyticsCsp(html) }]
+    : [];
+  const posthogKey = hostedWeb ? (process.env.VANTAGE_POSTHOG_KEY ?? '').trim() : '';
+  const posthogCspPlugin: PluginOption[] = posthogKey
+    ? [{ name: 'vantage-hosted-posthog-csp', transformIndexHtml: (html: string) => injectPostHogCsp(html) }]
     : [];
   return {
     root: '.',
@@ -61,6 +65,7 @@ export default defineConfig(({ mode }) => {
       __PMAPP_COLLABORATION_ORIGIN__: JSON.stringify(collaborationEndpoint?.httpOrigin ?? ''),
       __VANTAGE_DEMO_HOSTS__: JSON.stringify(demoHosts),
       __VANTAGE_ANALYTICS_TOKEN__: JSON.stringify(analyticsToken),
+      __VANTAGE_POSTHOG_KEY__: JSON.stringify(posthogKey),
       ...(nativeIdentity
         ? { __PMAPP_NATIVE_BUILD_IDENTITY__: JSON.stringify(nativeIdentity) }
         : {}),
@@ -106,7 +111,7 @@ export default defineConfig(({ mode }) => {
             'Service-Worker-Allowed': '/',
           },
     },
-    plugins: [...collaborationCspPlugin, ...analyticsCspPlugin, ...(isTauri
+    plugins: [...collaborationCspPlugin, ...analyticsCspPlugin, ...posthogCspPlugin, ...(isTauri
       ? [<PluginOption>{
           name: 'pmapp-native-build-identity',
           generateBundle() {

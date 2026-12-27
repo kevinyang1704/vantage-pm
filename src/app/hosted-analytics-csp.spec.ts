@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { injectHostedAnalyticsCsp, withHostedAnalyticsCsp } from './hosted-analytics-csp';
+import { injectHostedAnalyticsCsp, injectPostHogCsp, withHostedAnalyticsCsp, withPostHogCsp } from './hosted-analytics-csp';
 
 const BASE = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob:; img-src 'self'";
 
@@ -21,8 +21,16 @@ describe('hosted analytics CSP', () => {
     expect(() => injectHostedAnalyticsCsp('<head></head>')).toThrow();
   });
 
+  it('lets PostHog receive data but not serve scripts', () => {
+    const csp = withPostHogCsp(BASE);
+    expect(csp).toContain("connect-src 'self' blob: https://us.i.posthog.com https://us-assets.i.posthog.com;");
+    expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval';");
+    expect(withPostHogCsp(csp)).toBe(csp);
+    expect(() => injectPostHogCsp('<head></head>')).toThrow();
+  });
+
   it('keeps the shipped index.html free of analytics origins', async () => {
     const { readFileSync } = await import('node:fs');
-    expect(readFileSync('index.html', 'utf8')).not.toContain('cloudflareinsights');
+    expect(readFileSync('index.html', 'utf8')).not.toMatch(/cloudflareinsights|posthog/);
   });
 });

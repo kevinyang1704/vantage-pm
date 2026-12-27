@@ -11,6 +11,7 @@
 
 import { test as base } from '@playwright/test';
 import { CLOUDFLARE_DEMO_BEACON_SRC } from '../../../src/adapters/ui/onboarding/demo-tour-preference';
+import { POSTHOG_CONNECT_ORIGINS } from '../../../src/app/hosted-analytics-csp';
 import { loadHostedConfig } from '../../../scripts/hosted-config.mjs';
 
 /** Hosted demo hostnames (VANTAGE_DEMO_HOSTS or deploy/hosted.json); empty locally. */
@@ -51,7 +52,9 @@ export const unexpectedRequestDenylistFixture = base.extend<UnexpectedRequestDen
       const onDemoHostname = DEMO_HOSTNAMES.includes(pageHost);
       const isDemoAnalytics =
         request.url().startsWith(CLOUDFLARE_DEMO_BEACON_SRC) ||
-        request.url().startsWith(DEMO_ANALYTICS_RUM_ENDPOINT);
+        request.url().startsWith(DEMO_ANALYTICS_RUM_ENDPOINT) ||
+        // PostHog, once a project has been created (hosted-product-analytics.ts).
+        POSTHOG_CONNECT_ORIGINS.some((origin) => requestOrigin === origin);
       if (onDemoHostname && isDemoAnalytics) {
         return;
       }

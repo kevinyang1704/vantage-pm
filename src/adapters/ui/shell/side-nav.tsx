@@ -86,6 +86,8 @@ export interface SideNavProps {
   readonly onJoinProject?: () => void;
   /** Available only on the demo website. */
   readonly onReplayTour?: () => void;
+  /** Hosted web app only: reopen the tracking banner to change the answer. */
+  readonly onTrackingChoices?: () => void;
   readonly replayTourEnabled?: boolean;
   readonly onAddDemoProject?: () => void;
   readonly demoProjectBusy?: boolean;
@@ -255,6 +257,7 @@ export function SideNav({
   shareLabel = 'Share',
   onJoinProject,
   onReplayTour,
+  onTrackingChoices,
   replayTourEnabled = true,
   onAddDemoProject,
   demoProjectBusy = false,
@@ -574,6 +577,8 @@ export function SideNav({
             title={demoProjectBusy ? 'Loading the demo project…' : 'Add a fresh fictional trading project without replacing your work'} />}
           <NavItem icon="overview" label="Replay tour" data-demo-tour-replay="true" disabled={!replayTourEnabled}
             title={replayTourEnabled ? 'Replay the quick demo tour' : 'Create or select a project to replay the tour'} onClick={onReplayTour} />
+          {onTrackingChoices && <NavItem icon="overview" label="Tracking choices" onClick={onTrackingChoices}
+            title="Accept or reject usage tracking" />}
         </div>
       )}
 

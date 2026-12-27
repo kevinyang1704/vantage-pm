@@ -1,5 +1,5 @@
 // Hosted-deployment settings: the sync service origins, the hosted demo
-// hostnames and the web analytics token. Each comes from its VANTAGE_* env var
+// hostnames, the web analytics token and the PostHog project token. Each comes from its VANTAGE_* env var
 // first, then from the private `deploy/hosted.json`. With neither (a plain
 // local checkout or the public export) every value is empty, and the app
 // builds local-only: no sync service, no demo hostnames, no analytics.
@@ -34,5 +34,6 @@ export function loadHostedConfig(env = process.env) {
     }),
     demoHosts: Object.freeze(env.VANTAGE_DEMO_HOSTS ? parseHostList(env.VANTAGE_DEMO_HOSTS) : [...(file.demoHosts ?? [])]),
     analyticsToken: pick('VANTAGE_ANALYTICS_TOKEN', file.analyticsToken),
+    posthogKey: pick('VANTAGE_POSTHOG_KEY', file.posthogKey),
   });
 }

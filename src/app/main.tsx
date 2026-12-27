@@ -28,6 +28,8 @@ import { MobileHeader, NavDrawer } from '../adapters/ui/shell/mobile-chrome';
 import { useShellMode, useViewportHeightVariable } from '../adapters/ui/shell/responsive';
 import { DemoTour } from '../adapters/ui/onboarding/demo-tour';
 import { installHostedDemoAnalytics, isDemoTourEligible } from '../adapters/ui/onboarding/demo-tour-preference';
+import { TrackingBanner } from '../adapters/ui/onboarding/tracking-banner';
+import { createHostedProductAnalytics, PRODUCT_ANALYTICS_BUILD } from './hosted-product-analytics';
 import { TreeRegion } from '../adapters/ui/shell/tree-region';
 import { StatusLine } from '../adapters/ui/shell/status-line';
 import { Breadcrumb, type Crumb } from '../adapters/ui/shell/breadcrumb';
@@ -410,6 +412,7 @@ function joinErrorMessage(code: string): string {
 function PMAppRoot() {
   const [demoTourEnabled] = useState(() => isDemoTourEligible(window.location, isNativeBridge()));
   const [demoTourReplayRequest, setDemoTourReplayRequest] = useState(0);
+  const [trackingBannerOpen, setTrackingBannerOpen] = useState(() => productAnalytics.needsChoice());
   const [demoProvisioning, setDemoProvisioning] = useState(demoTourEnabled);
   const demoProvisioningRef = useRef(demoTourEnabled);
   const [demoAdding, setDemoAdding] = useState(false);
@@ -4801,6 +4804,7 @@ function PMAppRoot() {
         return;
       }
       created = true;
+      void productAnalytics.projectCreated();
 
       const projs = await queryProjects();
       if (options?.enterWorkspace) {
@@ -5115,6 +5119,7 @@ function PMAppRoot() {
       onRestoreBackup: pickPmappRef.current ?? undefined,
       restoreBackupBusy: pmappRestore.kind !== 'idle',
       onReplayTour: demoTourEnabled ? () => setDemoTourReplayRequest((request) => request + 1) : undefined,
+      onTrackingChoices: productAnalytics.eligible() ? () => setTrackingBannerOpen(true) : undefined,
       onAddDemoProject: demoTourEnabled ? () => void handleAddDemoProject() : undefined,
       demoProjectBusy: demoProvisioning || demoAdding,
       demoProjectEnabled: Boolean(health?.capabilities.canWrite && workspaceRegistry && !compatibilityError),
@@ -5180,6 +5185,8 @@ function PMAppRoot() {
       sideNavProps.onJoinProject === undefined ? undefined : closeMenuThen(sideNavProps.onJoinProject),
     onReplayTour:
       sideNavProps.onReplayTour === undefined ? undefined : closeMenuThen(sideNavProps.onReplayTour),
+    onTrackingChoices:
+      sideNavProps.onTrackingChoices === undefined ? undefined : closeMenuThen(sideNavProps.onTrackingChoices),
     onAddDemoProject:
       sideNavProps.onAddDemoProject === undefined
         ? undefined
@@ -5237,8 +5244,15 @@ function PMAppRoot() {
     compatibilityBanner,
     inlineCollaborationNotice,
     navDrawer,
+    PRODUCT_ANALYTICS_BUILD && trackingBannerOpen ? createElement(TrackingBanner, {
+      onChoose: (accepted) => {
+        setTrackingBannerOpen(false);
+        void productAnalytics.choose(accepted ? 'accepted' : 'rejected');
+      },
+    }) : null,
     demoTourEnabled ? createElement(DemoTour, {
-      ready: Boolean(!demoProvisioning && !demoAdding && health?.capabilities.canWrite && selectedProjectId && outlineModel && workspaceRegistry
+      // The tour is modal, so it waits for the tracking answer.
+      ready: Boolean(!trackingBannerOpen && !demoProvisioning && !demoAdding && health?.capabilities.canWrite && selectedProjectId && outlineModel && workspaceRegistry
         && (viewMode !== 'workspace' || workspaceOverview) && !compatibilityError
         && activeSurface === 'none' && workspaceDialog.kind === 'none' && !pendingRenameProjectId
         && !exportPreview && !firstShare && !shareView && !joinStatus && !memberDialog && pmappRestore.kind === 'idle'),
@@ -5909,8 +5923,11 @@ function PMAppRoot() {
   );
 }
 
+const productAnalytics = createHostedProductAnalytics(isNativeBridge());
+
 async function boot(): Promise<void> {
   installHostedDemoAnalytics(document, window.location, isNativeBridge());
+  void productAnalytics.appOpened();
   const rootEl = document.getElementById('root');
   if (!rootEl) {
     throw new Error('Fatal: #root element not found in index.html');
