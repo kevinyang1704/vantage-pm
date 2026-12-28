@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   mapKeyboardEventToGesture,
+  mapKeyboardEventToTypeStep,
   formatMoveConstraint,
 } from './structural-keys';
 
@@ -69,5 +70,19 @@ describe('structural-keys mapping', () => {
     expect(formatMoveConstraint('AlreadyFirstAmongSiblings')).toBe('Already the first sibling');
     expect(formatMoveConstraint('AlreadyLastAmongSiblings')).toBe('Already the last sibling');
     expect(formatMoveConstraint('HierarchyConflict')).toBe('Cannot nest under lower-ranking item');
+  });
+
+  it('maps Alt+T and Alt+Shift+T to a type step', () => {
+    const alt = { altKey: true, shiftKey: false };
+    expect(mapKeyboardEventToTypeStep({ ...alt, key: 't' })).toBe(1);
+    expect(mapKeyboardEventToTypeStep({ ...alt, key: 'T', shiftKey: true })).toBe(-1);
+    // Option+T on macOS types a dagger; the physical key still counts.
+    expect(mapKeyboardEventToTypeStep({ ...alt, key: '†', code: 'KeyT' })).toBe(1);
+    // A layout with another Latin letter on that key keeps its own letter.
+    expect(mapKeyboardEventToTypeStep({ ...alt, key: 'y', code: 'KeyT' })).toBeNull();
+    // Plain typing, browser shortcuts and AltGr are left alone.
+    expect(mapKeyboardEventToTypeStep({ key: 't', altKey: false, shiftKey: false })).toBeNull();
+    expect(mapKeyboardEventToTypeStep({ ...alt, key: 't', ctrlKey: true })).toBeNull();
+    expect(mapKeyboardEventToTypeStep({ ...alt, key: 't', metaKey: true })).toBeNull();
   });
 });

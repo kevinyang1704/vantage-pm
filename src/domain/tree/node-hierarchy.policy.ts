@@ -12,7 +12,7 @@
  */
 
 import type { NodeType } from './node.entity';
-import { formatNodeTypeLabel } from './node-type.policy';
+import { CANONICAL_NODE_TYPES, formatNodeTypeLabel } from './node-type.policy';
 
 export const HIERARCHY_RANKS: Readonly<Record<NodeType, number>> = Object.freeze({
   Vision: 0,
@@ -86,4 +86,33 @@ export function validateTypedNeighborhood(params: {
   }
 
   return Object.freeze({ valid: true });
+}
+
+/**
+ * The type an item takes when its type is cycled from the keyboard: no type,
+ * then each canonical type from the top of the hierarchy down, then back to no
+ * type. A type that the parent or a direct child rules out is skipped. Returns
+ * the current type when no other one fits.
+ *
+ * An acceptance criterion is not in the cycle, so a stray key cannot turn one
+ * into an item that the same key could not turn back.
+ */
+export function nextNodeTypeInCycle(params: {
+  currentType: NodeType | null;
+  parentType: NodeType | null;
+  childTypes: readonly (NodeType | null)[];
+  direction: 1 | -1;
+}): NodeType | null {
+  const { currentType, parentType, childTypes, direction } = params;
+  const cycle: readonly (NodeType | null)[] = [null, ...CANONICAL_NODE_TYPES];
+  const start = cycle.indexOf(currentType);
+  if (start === -1) return currentType;
+
+  for (let step = 1; step < cycle.length; step++) {
+    const candidate = cycle[(start + direction * step + cycle.length) % cycle.length];
+    if (validateTypedNeighborhood({ parentType, proposedType: candidate, childTypes }).valid) {
+      return candidate;
+    }
+  }
+  return currentType;
 }

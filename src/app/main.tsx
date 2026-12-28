@@ -326,6 +326,15 @@ const VIEW_TITLES: Readonly<Record<ProjectViewId, string>> = Object.freeze({
   ideas: 'Idea Pad',
 });
 
+/** Alt+digit opens the matching view, in the side nav's order. */
+const VIEW_SHORTCUT_KEYS: Readonly<Record<string, ProjectViewId>> = Object.freeze({
+  '1': 'outline',
+  '2': 'visual',
+  '3': 'gantt',
+  '4': 'forecast',
+  '5': 'ideas',
+});
+
 /** Forecast and the Idea Pad have no view-state lane of their own; they use the Outline's. */
 function viewStateLane(view: ProjectViewId): ViewId {
   return view === 'forecast' || view === 'ideas' ? 'outline' : view;
@@ -3453,27 +3462,26 @@ function PMAppRoot() {
         }
         e.preventDefault();
         if (ideaPadRef.current) ideaPadRef.current.redo(); else void handleRedo();
-      } else if (e.altKey && e.key === '1') {
+      } else if (e.altKey && Object.hasOwn(VIEW_SHORTCUT_KEYS, e.key)) {
         e.preventDefault();
-        handleSwitchView('outline');
-      } else if (e.altKey && e.key === '2') {
-        e.preventDefault();
-        handleSwitchView('visual');
-      } else if (e.altKey && e.key === '3') {
-        e.preventDefault();
-        handleSwitchView('gantt');
-      } else if (e.altKey && e.key === '4') {
-        e.preventDefault();
-        handleSwitchView('forecast');
-      } else if (e.altKey && e.key === '5') {
-        e.preventDefault();
-        handleSwitchView('ideas');
+        const targetView = VIEW_SHORTCUT_KEYS[e.key];
+        const onOverview = viewModeRef.current === 'workspace';
+        // A dialog on the overview (delete, name, export) keeps its keys.
+        if (onOverview && document.querySelector('dialog[open], [aria-modal="true"]')) return;
+        // Text still being typed is saved on blur, as a side-nav click would
+        // do; the view it is in is about to unmount, which would drop it.
+        if ((onOverview || targetView !== activeViewId) && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        // The same path as a side-nav click, so the keys also open the
+        // selected project from the workspace overview.
+        handleSelectViewRef.current(targetView);
       }
     };
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [handleSwitchView, handleUndo, handleRedo, activeViewId]);
+  }, [handleUndo, handleRedo, activeViewId]);
 
   const actionContext = useMemo(() => {
     return createDefaultActionContext({

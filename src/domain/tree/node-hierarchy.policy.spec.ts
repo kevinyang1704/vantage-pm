@@ -4,6 +4,7 @@ import {
   nodeTypeRank,
   canParentNodeType,
   formatHierarchyInversionReason,
+  nextNodeTypeInCycle,
   validateTypedNeighborhood,
   HIERARCHY_RANKS,
 } from './node-hierarchy.policy';
@@ -131,6 +132,41 @@ describe('node-hierarchy policy', () => {
       });
       expect(result.valid).toBe(false);
       expect(result.reason).toContain('A Feature cannot contain a Theme.');
+    });
+  });
+
+  describe('nextNodeTypeInCycle', () => {
+    const free = { parentType: null, childTypes: [] } as const;
+
+    it('steps through every canonical type and back to no type, in both directions', () => {
+      const walk = (direction: 1 | -1): (NodeType | null)[] => {
+        const seen: (NodeType | null)[] = [];
+        let currentType: NodeType | null = null;
+        for (let i = 0; i < 5; i++) {
+          currentType = nextNodeTypeInCycle({ ...free, currentType, direction });
+          seen.push(currentType);
+        }
+        return seen;
+      };
+      expect(walk(1)).toEqual(['Vision', 'Theme', 'Component', 'Feature', null]);
+      expect(walk(-1)).toEqual(['Feature', 'Component', 'Theme', 'Vision', null]);
+    });
+
+    it('skips types that the parent or a child rules out', () => {
+      const between = { parentType: 'Theme', childTypes: ['Component', null] } as const;
+      expect(nextNodeTypeInCycle({ ...between, currentType: null, direction: 1 })).toBe('Theme');
+      expect(nextNodeTypeInCycle({ ...between, currentType: 'Theme', direction: 1 })).toBe('Component');
+      expect(nextNodeTypeInCycle({ ...between, currentType: 'Component', direction: 1 })).toBeNull();
+    });
+
+    it('returns the current type when nothing else fits', () => {
+      expect(
+        nextNodeTypeInCycle({ parentType: 'AcceptanceCriterion', childTypes: [], currentType: null, direction: 1 }),
+      ).toBeNull();
+    });
+
+    it('leaves an acceptance criterion alone', () => {
+      expect(nextNodeTypeInCycle({ ...free, currentType: 'AcceptanceCriterion', direction: 1 })).toBe('AcceptanceCriterion');
     });
   });
 });

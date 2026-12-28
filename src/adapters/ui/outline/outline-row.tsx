@@ -413,7 +413,7 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
             e.stopPropagation();
             setIsTypeDropdownOpen((prev) => !prev);
           }}
-          title="Click or press ':' to change type"
+          title="Click to choose a type, or press Alt+T to switch to the next one"
         >
           {row.nodeType ? formatNodeTypeLabel(row.nodeType) : (row.typeTag ?? 'No type')}
         </button>

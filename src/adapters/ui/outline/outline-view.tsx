@@ -32,13 +32,15 @@ import {
 import {
   canParentNodeType,
   formatHierarchyInversionReason,
+  nextNodeTypeInCycle,
 } from '../../../domain/tree/node-hierarchy.policy';
 import {
   mapKeyboardEventToGesture,
+  mapKeyboardEventToTypeStep,
   formatMoveConstraint,
 } from './structural-keys';
 import { calculateAcceptanceRatio } from '../../../domain/tree/acceptance-criteria.policy';
-import { formatNodeTypeTag } from '../../../domain/tree/node-type.policy';
+import { formatNodeTypeLabel, formatNodeTypeTag } from '../../../domain/tree/node-type.policy';
 import type { DeliveryStatus, NodeType, ScheduleSourceMode } from '../../../domain/tree/node.entity';
 import type { Phase } from '../../../domain/phase/phase.entity';
 import type { UnlockEdge } from '../../../domain/edge/unlock-edge.entity';
@@ -95,7 +97,7 @@ export interface OutlineViewProps {
     position: bigint;
     title: string;
     nodeType?: NodeType | null;
-  }) => void;
+  }) => void | Promise<void>;
   onSetNodeTitle?: (params: { nodeId: string; title: string }) => void;
   onSetNodeBodyText?: (params: { nodeId: string; bodyText: string | null }) => void;
   onMoveNode?: (params: {
@@ -109,7 +111,7 @@ export interface OutlineViewProps {
   onRedo?: () => void;
   onOpenPalette?: () => void;
   onOpenJump?: () => void;
-  onSetNodeType?: (params: { nodeId: string; nodeType: NodeType | null }) => void;
+  onSetNodeType?: (params: { nodeId: string; nodeType: NodeType | null }) => void | Promise<void>;
   onSetNodeCustomField?: (params: { nodeId: string; fieldKey: string; fieldValue: string | null }) => void;
   onPromoteFieldToTemplate?: (params: { nodeType: NodeType; fieldKey: string; fieldLabel: string }) => void;
   onSetNodeSchedule?: (params: {
@@ -133,6 +135,10 @@ export interface OutlineViewProps {
   coherenceFindings?: readonly import('../../../contracts/analysis-protocol').CoherenceFinding[];
   onDismissFinding?: (finding: import('../../../contracts/analysis-protocol').CoherenceFinding) => void;
   onOpenInspector?: (params: { nodeId: string; tab?: 'brief' | 'questions' | 'acceptance' | 'unlocks' }) => void;
+}
+
+function withNodeType(node: OutlineNodeReadModel, nodeType: NodeType | null): OutlineNodeReadModel {
+  return { ...node, nodeType, typeTag: nodeType ? formatNodeTypeTag(nodeType) : null };
 }
 
 export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(function OutlineView(
@@ -224,6 +230,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
   const [dragAnnouncement, setDragAnnouncement] = useState<string | null>(null);
+  const [typeAnnouncement, setTypeAnnouncement] = useState<string | null>(null);
 
   const dragStartRef = useRef<{
     nodeId: string;
@@ -234,6 +241,15 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   const isDraggingRef = useRef(false);
   // nodeId -> title typed but not yet reflected back by the read model.
   const pendingTitleEditsRef = useRef<Map<string, string>>(new Map());
+  // nodeId -> type chosen here whose commands have not all settled. Cycling
+  // types quickly sends several commands; without this, the read model of an
+  // earlier one would put its type back on the row mid-cycle.
+  const pendingTypeEditsRef = useRef<Map<string, { nodeType: NodeType | null; inFlight: number }>>(new Map());
+  // Items created here that the read model does not list yet. A model update
+  // from an earlier command must not remove the row being typed into.
+  const pendingCreatesRef = useRef<Set<string>>(new Set());
+  const modelNodesRef = useRef(model.nodes);
+  modelNodesRef.current = model.nodes;
   const dropTargetRef = useRef<DropTargetState | null>(null);
   const hoverExpandTimerRef = useRef<NodeJS.Timeout | null>(null);
   const hoveredReparentNodeIdRef = useRef<string | null>(null);
@@ -320,9 +336,13 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
   useEffect(() => {
     for (const modelNode of model.nodes) {
       deletedNodeIdsRef.current.delete(modelNode.id);
+      pendingCreatesRef.current.delete(modelNode.id);
     }
-    setLocalNodes(() =>
-      model.nodes.map((modelNode) => {
+    const awaitingCreate = new Set(pendingCreatesRef.current);
+    setLocalNodes((prev) => [
+      ...model.nodes.map((persistedNode) => {
+        const pendingType = pendingTypeEditsRef.current.get(persistedNode.id);
+        const modelNode = pendingType ? withNodeType(persistedNode, pendingType.nodeType) : persistedNode;
         const pendingTitle = pendingTitleEditsRef.current.get(modelNode.id);
         if (pendingTitle === undefined) return modelNode;
         if (pendingTitle === modelNode.title) {
@@ -331,7 +351,8 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
         }
         return { ...modelNode, title: pendingTitle };
       }),
-    );
+      ...prev.filter((n) => awaitingCreate.has(n.id)),
+    ]);
   }, [model.nodes, model.projectRevision]);
 
   useEffect(() => {
@@ -684,6 +705,18 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
     [onSetNodeBodyText],
   );
 
+  // Keep a new row until its create command settles. A refused create leaves the
+  // model without the item, so the row goes too.
+  const trackCreate = useCallback((nodeId: string, created: void | Promise<void>): void => {
+    pendingCreatesRef.current.add(nodeId);
+    const settle = (): void => {
+      if (!pendingCreatesRef.current.delete(nodeId)) return;
+      if (modelNodesRef.current.some((n) => n.id === nodeId)) return;
+      setLocalNodes((prev) => prev.filter((n) => n.id !== nodeId));
+    };
+    if (created) void created.then(settle, settle);
+  }, []);
+
   // Sibling insertion (Story 2.3)
   const createSibling = useCallback(
     (referenceNodeId: string | null): string => {
@@ -730,18 +763,37 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
       setPendingFocus(newId);
 
       if (onCreateNode) {
-        onCreateNode({
+        trackCreate(newId, onCreateNode({
           nodeId: newId,
           parentId: insertion.parentId,
           position: insertion.position,
           title: '',
           nodeType: insertion.nodeType,
-        });
+        }));
       }
       return newId;
     },
-    [localNodes, onCreateNode],
+    [localNodes, onCreateNode, trackCreate],
   );
+
+  // The empty outline promises "press Enter to create the first node". The tree
+  // only hears that key while it holds focus, which a click on the blank canvas
+  // or deleting the last item takes away, so listen on the page while nothing
+  // else is focused.
+  const isEmptyOutline = rows.length === 0 && !phoneFilterActive && Boolean(onCreateNode);
+  useEffect(() => {
+    if (!isEmptyOutline) return;
+    const createFirstNode = (e: KeyboardEvent): void => {
+      if (e.key !== 'Enter' || e.defaultPrevented || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (document.activeElement !== null && document.activeElement !== document.body) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      e.preventDefault();
+      createSibling(null);
+    };
+    document.addEventListener('keydown', createFirstNode);
+    return () => document.removeEventListener('keydown', createFirstNode);
+  }, [isEmptyOutline, createSibling]);
 
   // Child append (phone authoring: "Add child"). Modelled on createSibling:
   // the tapped node becomes the parent, the position appends after that
@@ -804,15 +856,15 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
       setFocusedNodeId(newId);
       setPendingFocus(newId);
 
-      onCreateNode?.({
+      trackCreate(newId, onCreateNode?.({
         nodeId: newId,
         parentId: nodeId,
         position,
         title: '',
-      });
+      }));
       return newId;
     },
-    [localNodes, onCreateNode, onViewStateChange, setPendingFocus],
+    [localNodes, onCreateNode, onViewStateChange, setPendingFocus, trackCreate],
   );
 
   // Structural movement (Story 2.4)
@@ -1237,16 +1289,63 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
     (nodeId: string, nodeType: NodeType | null) => {
       setLocalNodes((prev) =>
         prev.map((n) =>
-          n.id === nodeId
-            ? { ...n, nodeType, typeTag: nodeType ? formatNodeTypeTag(nodeType) : null }
-            : n,
+          n.id === nodeId ? withNodeType(n, nodeType) : n,
         ),
       );
-      if (onSetNodeType) {
-        onSetNodeType({ nodeId, nodeType });
-      }
+      if (!onSetNodeType) return;
+
+      const pending = pendingTypeEditsRef.current;
+      pending.set(nodeId, { nodeType, inFlight: (pending.get(nodeId)?.inFlight ?? 0) + 1 });
+      const settle = (): void => {
+        const entry = pending.get(nodeId);
+        if (!entry) return;
+        if (entry.inFlight > 1) {
+          pending.set(nodeId, { ...entry, inFlight: entry.inFlight - 1 });
+          return;
+        }
+        // Every command has settled, so the read model is right again, also
+        // when it refused the change.
+        pending.delete(nodeId);
+        const persisted = modelNodesRef.current.find((n) => n.id === nodeId);
+        if (!persisted) return;
+        setLocalNodes((prev) =>
+          prev.map((n) => (n.id === nodeId ? withNodeType(n, persisted.nodeType ?? null) : n)),
+        );
+      };
+      void Promise.resolve(onSetNodeType({ nodeId, nodeType })).then(settle, settle);
     },
     [onSetNodeType],
+  );
+
+  const showConstraint = useCallback((nodeId: string, text: string) => {
+    setConstraintMessage({ nodeId, text });
+    setTimeout(() => setConstraintMessage(null), 3000);
+  }, []);
+
+  // Alt+T / Alt+Shift+T: step the item's type without leaving its title.
+  const cycleNodeType = useCallback(
+    (nodeId: string, direction: 1 | -1) => {
+      const node = localNodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      const currentType = node.nodeType ?? null;
+      if (currentType === 'AcceptanceCriterion') {
+        showConstraint(nodeId, 'Use the type menu to change an acceptance criterion');
+        return;
+      }
+      const nextType = nextNodeTypeInCycle({
+        currentType,
+        parentType: localNodes.find((n) => n.id === node.parentId)?.nodeType ?? null,
+        childTypes: localNodes.filter((n) => n.parentId === nodeId).map((n) => n.nodeType ?? null),
+        direction,
+      });
+      if (nextType === currentType) {
+        showConstraint(nodeId, 'No other type fits here');
+        return;
+      }
+      handleSetNodeType(nodeId, nextType);
+      setTypeAnnouncement(nextType ? `Type: ${formatNodeTypeLabel(nextType)}` : 'No type');
+    },
+    [localNodes, handleSetNodeType, showConstraint],
   );
 
   const handleToggleCompleted = useCallback(
@@ -1308,6 +1407,17 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
         e.preventDefault();
         e.stopPropagation();
         handleStructuralMove(nodeId, gesture);
+        return;
+      }
+
+      // 1b. Type cycling (Alt+T / Alt+Shift+T)
+      const typeStep = mapKeyboardEventToTypeStep({
+        key: e.key, code: e.code, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey,
+      });
+      if (typeStep !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        cycleNodeType(nodeId, typeStep);
         return;
       }
 
@@ -1522,6 +1632,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
       currentZoomRootId,
       createSibling,
       handleStructuralMove,
+      cycleNodeType,
       handleTitleCommit,
       editingBodyNodeId,
       onOpenPalette,
@@ -1881,7 +1992,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
         />
       )}
 
-      {/* Accessible Drag Announcement Live Region */}
+      {/* Accessible announcement live region: drags and type changes */}
       <div
         className="pm-outline-drag-live-region"
         aria-live="polite"
@@ -1898,7 +2009,7 @@ export const OutlineView = forwardRef<OutlineViewHandle, OutlineViewProps>(funct
           border: 0,
         }}
       >
-        {dragAnnouncement}
+        {dragAnnouncement ?? typeAnnouncement}
       </div>
 
       {/* 320px Edge Inspection Panel (Stories 3.8, 3.9) */}

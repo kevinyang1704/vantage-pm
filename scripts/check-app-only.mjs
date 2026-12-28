@@ -26,8 +26,11 @@ try {
   files = walk(root);
 }
 
+// Served by the app's host for a missing file under /assets, in place of the app page.
+const appPages = new Set(['index.html', 'public/assets/404.html']);
+
 const unexpected = files.filter(file => {
-  const appOrHarnessHtml = file === 'index.html' || file.startsWith('tests/') || file.startsWith('spikes/phase-0-durability/');
+  const appOrHarnessHtml = appPages.has(file) || file.startsWith('tests/') || file.startsWith('spikes/phase-0-durability/');
   return marketingDirectory.test(file) || marketingScript.test(file) || (/\.html?$/i.test(file) && !appOrHarnessHtml);
 });
 if (unexpected.length) {
