@@ -68,10 +68,44 @@ export type ApplyForecastSequenceParams = Readonly<{
   override?: ForecastSequenceOverride;
 }>;
 
+/** Per-project sequence operation version: a delayed read/rollback can detect supersession. */
+export type ForecastProjectVersionTracker = Readonly<{
+  advance: (projectId: string) => number;
+  current: (projectId: string) => number;
+  isCurrent: (projectId: string, version: number) => boolean;
+}>;
+
+export function createForecastProjectVersionTracker(): ForecastProjectVersionTracker {
+  const versions = new Map<string, number>();
+  return Object.freeze({
+    advance(projectId: string): number {
+      const next = (versions.get(projectId) ?? 0) + 1;
+      versions.set(projectId, next);
+      return next;
+    },
+    current(projectId: string): number {
+      return versions.get(projectId) ?? 0;
+    },
+    isCurrent(projectId: string, version: number): boolean {
+      return (versions.get(projectId) ?? 0) === version;
+    },
+  });
+}
+
+/** What the move dispatch proved: a committed batch stays `'applied'` even if its refresh failed. */
+export type ForecastMoveDispatchOutcome =
+  | Readonly<{ kind: 'applied'; refreshFailed?: boolean }>
+  | Readonly<{ kind: 'rejected' }>
+  | Readonly<{ kind: 'uncertain' }>;
+
 export type ApplyForecastSequencePorts = Readonly<{
   getCurrentPlan: () => ForecastPlan | null;
   updateOptimisticPlan: (updater: (prev: ForecastPlan | null) => ForecastPlan | null) => void;
-  dispatchMoves: (intents: readonly ForecastMoveIntent[]) => Promise<boolean>;
+  dispatchMoves: (intents: readonly ForecastMoveIntent[]) => Promise<boolean | ForecastMoveDispatchOutcome>;
+  /** Reads the repository's persisted plan, when the caller can reach it. */
+  readAuthoritativePlan?: () => Promise<ForecastPlan | null>;
+  /** Orders this project's sequence operations against refreshes/rollbacks. */
+  versionTracker?: ForecastProjectVersionTracker;
   /** Reports an error thrown/rejected by `dispatchMoves` (defaults to console). */
   onDispatchError?: (error: unknown) => void;
 }>;
@@ -140,6 +174,31 @@ function optimisticOverridesFrom(
   return Object.keys(overrides).length > 0 ? Object.freeze(overrides) : undefined;
 }
 
+/** Normalize a legacy boolean dispatch reply into an explicit outcome. */
+function normalizeMoveDispatchOutcome(
+  raw: boolean | ForecastMoveDispatchOutcome,
+): ForecastMoveDispatchOutcome {
+  if (raw === true) return Object.freeze({ kind: 'applied' as const, refreshFailed: false });
+  if (raw === false) return Object.freeze({ kind: 'rejected' as const });
+  return raw;
+}
+
+/** Read the persisted plan for recovery, ignoring another project's answer. */
+async function tryReadAuthoritativePlan(
+  projectId: string,
+  ports: ApplyForecastSequencePorts,
+): Promise<ForecastPlan | null> {
+  if (!ports.readAuthoritativePlan) return null;
+  try {
+    const plan = await ports.readAuthoritativePlan();
+    return plan !== null && plan.projectId === projectId ? plan : null;
+  } catch (error) {
+    if (ports.onDispatchError) ports.onDispatchError(error);
+    else console.error('[forecast] authoritative plan read failed', error);
+    return null;
+  }
+}
+
 /**
  * Persist a sequence edit: update the optimistic plan, dispatch the minimal
  * single-move batch, and — when the batch is rejected or fails — put the
@@ -164,37 +223,72 @@ export async function applyForecastSequence(
   const priorIds = params.override?.selectedFeatureIds ?? livePlan?.selectedFeatureIds ?? [];
   const priorGroups = params.override?.parallelGroups ?? livePlan?.parallelGroups ?? [];
   const optimisticOverrides = optimisticOverridesFrom(params.override);
-
-  ports.updateOptimisticPlan((prev) =>
-    prev && prev.projectId === params.projectId
-      ? applyOptimisticForecastSequence(prev, params.featureIds, params.parallelGroups, optimisticOverrides)
-      : prev,
-  );
-
   const intents = diffForecastSequence(priorIds, priorGroups, params.featureIds, params.parallelGroups);
-  // A changed scope leaves an empty diff: the caller changed scope separately
-  // via membership commands, and the optimistic plan already shows it.
-  if (intents.length === 0) return true;
-
-  let applied = false;
-  try {
-    applied = await ports.dispatchMoves(intents);
-  } catch (error) {
-    // A rejected batch (the repository queries behind it can throw) is treated
-    // exactly like a refused one: reconcile below and report, never rethrow.
-    if (ports.onDispatchError) ports.onDispatchError(error);
-    else console.error('[forecast] sequence move dispatch failed', error);
-    applied = false;
-  }
-  if (!applied) {
+  const applyOptimistic = (
+    ids: readonly string[],
+    groups: readonly ForecastParallelGroup[],
+    guard?: () => boolean,
+  ): void => {
     ports.updateOptimisticPlan((prev) =>
-      prev && prev.projectId === params.projectId
-        ? applyOptimisticForecastSequence(prev, priorIds, priorGroups, optimisticOverrides)
+      prev && prev.projectId === params.projectId && (!guard || guard())
+        ? applyOptimisticForecastSequence(prev, ids, groups, optimisticOverrides)
         : prev,
     );
-    return false;
+  };
+
+  // An empty diff means the caller changed scope/assignments via preceding
+  // commands, whose optimistic state this still applies. Leave the version
+  // alone: that command's refresh is the only one coming, so advancing it
+  // would drop the snapshot with no replacement refresh scheduled.
+  if (intents.length === 0) {
+    applyOptimistic(params.featureIds, params.parallelGroups);
+    return true;
   }
-  return true;
+
+  // Advance the version first: this edit supersedes earlier in-flight work.
+  const operationVersion = ports.versionTracker?.advance(params.projectId);
+  const isCurrentOperation = (): boolean =>
+    operationVersion === undefined || (ports.versionTracker?.isCurrent(params.projectId, operationVersion) ?? true);
+  const adoptIfCurrent = (plan: ForecastPlan): void => {
+    ports.updateOptimisticPlan((prev) =>
+      prev && prev.projectId === params.projectId && isCurrentOperation() ? plan : prev,
+    );
+  };
+
+  applyOptimistic(params.featureIds, params.parallelGroups, isCurrentOperation);
+
+  let outcome: ForecastMoveDispatchOutcome;
+  try {
+    outcome = normalizeMoveDispatchOutcome(await ports.dispatchMoves(intents));
+  } catch (error) {
+    // A rejected batch leaves the commit unproven: reconcile below, never rethrow.
+    if (ports.onDispatchError) ports.onDispatchError(error);
+    else console.error('[forecast] sequence move dispatch failed', error);
+    outcome = Object.freeze({ kind: 'uncertain' as const });
+  }
+
+  if (outcome.kind === 'applied') {
+    // Committed: never roll back. Adopt the repository's plan while current.
+    if (outcome.refreshFailed) {
+      const authoritative = await tryReadAuthoritativePlan(params.projectId, ports);
+      if (authoritative && isCurrentOperation()) adoptIfCurrent(authoritative);
+    }
+    return true;
+  }
+
+  if (outcome.kind === 'uncertain') {
+    // The persisted plan decides; a newer operation owns the plan now.
+    const authoritative = await tryReadAuthoritativePlan(params.projectId, ports);
+    if (!isCurrentOperation()) return false;
+    if (authoritative) {
+      adoptIfCurrent(authoritative);
+      return false;
+    }
+  }
+
+  if (!isCurrentOperation()) return false;
+  applyOptimistic(priorIds, priorGroups, isCurrentOperation);
+  return false;
 }
 
 /**

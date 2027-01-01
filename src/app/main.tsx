@@ -86,8 +86,16 @@ import {
 import {
   applyForecastSequence,
   applyWhatIfPatch,
+  createForecastProjectVersionTracker,
+  type ForecastMoveDispatchOutcome,
+  type ForecastProjectVersionTracker,
   type ForecastSequenceOverride,
 } from '../application/forecast/apply-what-if';
+import { publishForecastSnapshot, runGuardedForecastRefresh } from '../application/forecast/forecast-refresh-publication';
+import {
+  dispatchBatchAndTrack as runDispatchBatchAndTrack,
+  type BatchTrackOutcome,
+} from '../application/command-queue/dispatch-batch-and-track';
 import {
   listThemesInOrdinalOrder,
   resolveFocusedThemeId,
@@ -361,11 +369,6 @@ type ProjectSwitchOptions = Readonly<{
 /** BF-a6189eaf: a brief save still running when an export's wait budget ran out. */
 const SAVE_NOT_SETTLED_CAUSE = 'A brief is still saving. Try the export again in a moment.';
 
-type BatchTrackOutcome =
-  | { kind: 'applied' }
-  | { kind: 'rejected'; rejected: ProductCommandRejected }
-  | { kind: 'failed' };
-
 // Story 27.1 (AD-20): read the literal build constant here so a flag-off
 // build folds every collaboration branch and its dynamic import away.
 declare const __PMAPP_COLLABORATION__: boolean | undefined;
@@ -542,6 +545,7 @@ function PMAppRoot() {
     plan: forecastPlan, result: forecastResult, pending: forecastPending, error: forecastError,
     scenarios: forecastScenarios, scenarioEvaluations: settledScenarioEvaluations,
   };
+  const forecastVersionTrackerRef = useRef<ForecastProjectVersionTracker>(createForecastProjectVersionTracker());
   const forecastRequestRef = useRef<{ projectId: string; revision: number; policyVersion?: string; token: string } | null>(null);
   const forecastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Per-project chain of in-flight forecast refreshes (serialized, Story 21.10; hardened, Story 21.13 D1). */
@@ -809,52 +813,52 @@ function PMAppRoot() {
   // state is always resolved — a dropped or skewed response never strands the
   // workspace (AC 18.4-3, AC 18.4-6).
   const requestForecastFromSnapshot = useCallback(
-    (snap: import('../contracts/analysis-protocol').AnalysisSnapshotRequest, todayOverride?: string | null) => {
+    (
+      snap: import('../contracts/analysis-protocol').AnalysisSnapshotRequest,
+      todayOverride?: string | null,
+      options?: Readonly<{ preserveMatchingOptimisticPlan?: boolean; isStillActive?: () => boolean }>,
+    ) => {
       const client = analysisClientRef.current;
       if (!client) return;
       const today = todayOverride ?? localToday();
-      setForecastPlan(snap.forecastPlan ?? null);
-      setForecastScenarios(snap.forecastScenarios ?? []);
-      if (snap.forecastPlanError) {
-        forecastRequestRef.current = null;
-        if (forecastTimeoutRef.current) {
-          clearTimeout(forecastTimeoutRef.current);
-          forecastTimeoutRef.current = null;
-        }
-        setForecastPending(false);
-        setForecastError('Stored forecast inputs could not be read. Reopen the project or restore from a backup.');
-        return;
-      }
-      const token = createForecastUuidV7();
-      forecastRequestRef.current = {
-        projectId: snap.projectId,
-        revision: snap.projectRevision,
-        policyVersion: snap.forecastPlan?.policyVersion ?? 'shared-capacity-v1',
-        token,
-      };
-      setForecastPending(true);
-      setForecastError(null);
-      if (forecastTimeoutRef.current) clearTimeout(forecastTimeoutRef.current);
-      forecastTimeoutRef.current = setTimeout(() => {
-        forecastTimeoutRef.current = null;
-        if (forecastRequestRef.current?.token !== token) return;
-        setForecastPending(false);
-        setForecastError('The forecast did not settle. Reopen Forecast or make an edit to retry.');
-      }, 10_000);
-      client.requestForecast({
-        type: 'ForecastRequest',
-        projectId: snap.projectId,
-        projectRevision: snap.projectRevision,
-        policyVersion: snap.forecastPlan?.policyVersion ?? 'shared-capacity-v1',
-        requestToken: token,
-        today,
-      });
+      publishForecastSnapshot(
+        snap,
+        {
+          setForecastPlan,
+          setForecastScenarios,
+          getCurrentPlan: () => forecastLiveRef.current.plan,
+          setForecastPending,
+          setForecastError,
+          clearForecastRequest: () => { forecastRequestRef.current = null; },
+          clearForecastTimeout: () => {
+            if (!forecastTimeoutRef.current) return;
+            clearTimeout(forecastTimeoutRef.current);
+            forecastTimeoutRef.current = null;
+          },
+          armForecastTimeout: (token) => {
+            if (forecastTimeoutRef.current) clearTimeout(forecastTimeoutRef.current);
+            forecastTimeoutRef.current = setTimeout(() => {
+              forecastTimeoutRef.current = null;
+              if (forecastRequestRef.current?.token !== token) return;
+              setForecastPending(false);
+              setForecastError('The forecast did not settle. Reopen Forecast or make an edit to retry.');
+            }, 10_000);
+          },
+          setForecastRequest: (request) => { forecastRequestRef.current = request; },
+          requestForecast: (request) => client.requestForecast(request),
+          today: () => today,
+        },
+        options ?? {},
+      );
     },
     [],
   );
 
   const refreshForecast = useCallback(
-    async (projectId: string) => {
+    async (
+      projectId: string,
+      options?: Readonly<{ preserveMatchingOptimisticPlan?: boolean }>,
+    ) => {
       const client = analysisClientRef.current;
       if (!client) return;
       // Serialize refreshes per project: two commands dispatched back-to-back
@@ -863,37 +867,34 @@ function PMAppRoot() {
       // newer plan with a stale one. Chain them so the last refresh wins.
       // The chain neutralizes a rejected predecessor, so one throwing refresh
       // can never poison every later refresh for the session (Story 21.13 D1).
-      return forecastRefreshChainRef.current.schedule(projectId, async () => {
-        let snap;
-        try {
-          snap = await queryAnalysisSnapshot(projectId);
-          // H08: keep the shared project's rebase merge state current.
-          if (COLLABORATION_BUILD && collabModuleRef.current && collabSessionsRef.current.has(projectId)) {
-            collabMergeStatesRef.current.set(projectId, collabModuleRef.current.mergeStateFromSnapshot(snap));
-          }
-        } catch (err) {
-          // e.g. ForecastPlanCorruptError — surface a recoverable read failure
-          // rather than presenting a silently empty forecast.
-          if (forecastRequestRef.current) forecastRequestRef.current = null;
-          setForecastPending(false);
-          setForecastError(
-            err instanceof Error && err.message.startsWith('FORECAST_PLAN_CORRUPT')
-              ? 'Stored forecast inputs could not be read. Reopen the project or restore from a backup.'
-              : 'The forecast could not be prepared.',
-          );
-          return;
-        }
-        client.sendSnapshot(snap);
-        requestForecastFromSnapshot(snap);
-      }).catch((err) => {
-        // A throw AFTER the snapshot read (sendSnapshot /
-        // requestForecastFromSnapshot) is not covered by the query try above.
-        // Surface it with context instead of letting it hide as an unhandled
-        // rejection — the same standard Story 21.12 AC 4 set (Story 21.13
-        // D1 AC 2). The chain itself stays healthy: the next refresh for
-        // this project still runs.
-        console.error(`[forecast] refresh failed for project ${projectId}`, err);
-      });
+      return runGuardedForecastRefresh(
+        projectId,
+        {
+          chain: forecastRefreshChainRef.current,
+          getSelectedProjectId: () => selectedProjectIdRef.current,
+          versionTracker: forecastVersionTrackerRef.current,
+          queryAnalysisSnapshot,
+          sendSnapshot: (snap) => client.sendSnapshot(snap),
+          publishSnapshot: (snap, publishOptions) => requestForecastFromSnapshot(snap, null, publishOptions),
+          onSnapshotLoaded: (loadedProjectId, snap) => {
+            if (!COLLABORATION_BUILD || !collabModuleRef.current) return;
+            if (!collabSessionsRef.current.has(loadedProjectId)) return;
+            collabMergeStatesRef.current.set(loadedProjectId, collabModuleRef.current.mergeStateFromSnapshot(snap));
+          },
+          onQueryError: (_projectId, err) => {
+            // e.g. ForecastPlanCorruptError — surface a recoverable read failure.
+            if (forecastRequestRef.current) forecastRequestRef.current = null;
+            setForecastPending(false);
+            setForecastError(
+              err instanceof Error && err.message.startsWith('FORECAST_PLAN_CORRUPT')
+                ? 'Stored forecast inputs could not be read. Reopen the project or restore from a backup.'
+                : 'The forecast could not be prepared.',
+            );
+          },
+          onUnexpectedError: (context, err) => console.error(context, err),
+        },
+        options ?? {},
+      );
     },
     [requestForecastFromSnapshot],
   );
@@ -1971,62 +1972,30 @@ function PMAppRoot() {
   const dispatchBatchAndTrack = useCallback(
     async (cmds: readonly ProductCommand[]): Promise<BatchTrackOutcome | undefined> => {
       const orchestrator = orchestratorRef.current;
-      const targetProjectId = cmds[0]?.projectId;
-      if (!orchestrator || !targetProjectId) return undefined;
-      let result: BatchTrackOutcome;
-      try {
-        const outcomes = await orchestrator.dispatchBatch(cmds);
-        const refusal = outcomes.length === 1 && outcomes[0].result.type === 'ProductCommandRejected'
-          ? (outcomes[0].result as ProductCommandRejected) : null;
-        if (refusal) {
-          const feedback = formatCommandRejection(refusal);
-          setStatusMessage(`${feedback.cause} ${feedback.resultingState}`);
-          if (refusal.code === 'STORAGE_NOT_READY') return { kind: 'rejected', rejected: refusal };
-          result = { kind: 'rejected', rejected: refusal };
-        } else {
-          undoEngineRef.current?.beginGroup(targetProjectId);
-          try {
-            outcomes.forEach((outcome, index) => {
-              const applied = outcome.result as ProductCommandApplied;
-              if (!applied.changeSet) return;
-              const cmd = Object.freeze({ ...cmds[index], baseRevision: applied.baseRevision, expectedRevision: applied.targetRevision }) as ProductCommand;
-              undoEngineRef.current?.recordAppliedCommand(cmd, applied.changeSet);
-              searchIndexRef.current.applyChangeSet(applied.changeSet);
-              analysisClientRef.current?.sendDelta({
-                type: 'AnalysisDelta',
-                projectId: targetProjectId,
-                baseRevision: applied.baseRevision,
-                targetRevision: applied.targetRevision,
-                changeSet: applied.changeSet,
-              });
-            });
-          } finally {
-            undoEngineRef.current?.endGroup();
-          }
-          result = { kind: 'applied' };
-        }
-      } catch (error) {
-        console.error('[command] grouped edit did not complete', error);
-        setStatusMessage('The grouped edit could not be confirmed. The project was reloaded; check the result before continuing.');
-        const project = (await queryProjects()).find((p) => p.id === targetProjectId);
-        if (project) {
-          try {
-            orchestrator.reconcileAtomicBatchRevision(targetProjectId, project.revision);
-          } catch (reconcileError) {
-            console.error('[command] grouped edit reconciliation refused', reconcileError);
-          }
-        }
-        result = { kind: 'failed' };
-      }
-      const updated = await queryProjectNodes(targetProjectId);
-      applyOutlineModel(updated);
-      setAffectedReasons(await queryAffectedReasons(targetProjectId));
-      await refreshWorkspaceOverview();
-      setProjects(await queryProjects());
-      void refreshForecast(targetProjectId);
-      return result;
+      if (!orchestrator) return undefined;
+      return runDispatchBatchAndTrack(cmds, {
+        dispatchBatch: (commands) => orchestrator.dispatchBatch(commands),
+        reconcileAtomicBatchRevision: (projectId, revision) =>
+          orchestrator.reconcileAtomicBatchRevision(projectId, revision),
+        formatRejection: formatCommandRejection,
+        setStatusMessage,
+        beginUndoGroup: (projectId) => undoEngineRef.current?.beginGroup(projectId),
+        recordAppliedCommand: (command, changeSet) => undoEngineRef.current?.recordAppliedCommand(command, changeSet),
+        endUndoGroup: () => undoEngineRef.current?.endGroup(),
+        applySearchChangeSet: (changeSet) => searchIndexRef.current.applyChangeSet(changeSet),
+        sendAnalysisDelta: (delta) => analysisClientRef.current?.sendDelta(delta),
+        queryProjectNodes,
+        applyOutlineModel,
+        queryAffectedReasons,
+        setAffectedReasons,
+        refreshWorkspaceOverview,
+        queryProjects,
+        setProjects,
+        refreshForecast: (projectId) => refreshForecast(projectId, { preserveMatchingOptimisticPlan: true }),
+        onError: (context, error) => console.error(context, error),
+      });
     },
-    [refreshForecast],
+    [refreshForecast, applyOutlineModel, refreshWorkspaceOverview],
   );
 
   const getProjectRevision = (_projectId: string): number => {
@@ -2772,7 +2741,14 @@ function PMAppRoot() {
       {
         getCurrentPlan: () => forecastLiveRef.current.plan,
         updateOptimisticPlan: (updater) => setForecastPlan(updater),
-        dispatchMoves: async (intents) => {
+        versionTracker: forecastVersionTrackerRef.current,
+        readAuthoritativePlan: async () => {
+          // A corrupt or absent stored plan proves nothing about the order.
+          const snap = await queryAnalysisSnapshot(projectId);
+          const plan = snap.forecastPlan;
+          return snap.forecastPlanError || !plan || plan.projectId !== projectId ? null : plan;
+        },
+        dispatchMoves: async (intents): Promise<ForecastMoveDispatchOutcome> => {
           // Story 27.2: the whole gesture is one transaction (a refused later
           // move leaves no earlier move applied) and one grouped undo entry.
           const base = getProjectRevision(projectId);
@@ -2789,7 +2765,12 @@ function PMAppRoot() {
             }),
           ));
           const outcome = await dispatchBatchAndTrack(cmds);
-          return outcome?.kind === 'applied';
+          // A committed move whose post-commit refresh failed must not roll back.
+          if (outcome?.kind === 'applied') {
+            return Object.freeze({ kind: 'applied' as const, refreshFailed: outcome.refreshFailed });
+          }
+          if (outcome?.kind === 'failed') return Object.freeze({ kind: 'uncertain' as const });
+          return Object.freeze({ kind: 'rejected' as const });
         },
       },
     );

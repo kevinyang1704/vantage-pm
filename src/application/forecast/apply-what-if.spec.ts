@@ -54,9 +54,18 @@ import {
   applyForecastSequence,
   applyOptimisticForecastSequence,
   applyWhatIfPatch,
+  createForecastProjectVersionTracker,
   type ApplyWhatIfPorts,
+  type ForecastMoveDispatchOutcome,
   type ForecastSequenceOverride,
 } from './apply-what-if';
+import {
+  dispatchBatchAndTrack,
+  type BatchTrackOutcome,
+  type BatchTrackProjectSummary,
+  type DispatchBatchAndTrackPorts,
+} from '../command-queue/dispatch-batch-and-track';
+import type { CommandDispatched } from '../command-queue/command-queue-orchestrator';
 
 const PROTOCOL = '1.0.0' as const;
 const GAP = 4_294_967_296;
@@ -957,5 +966,352 @@ describe('applyWhatIfPatch (abort on refused membership)', () => {
     expect(recorded.commands.filter((cmd) => cmd.type === 'MoveForecastFeature')).toEqual([]);
     expect(persistedPlan(projectId).selectedFeatureIds).toEqual([a, b, c]);
     expect(persistedPlan(projectId).assignments[a]).toEqual([ctx.ada]);
+  });
+});
+
+describe('applyForecastSequence (post-commit refresh failure, BF-cebd89e2)', () => {
+  /** Move `featureIds` into the given order through the real repository. */
+  function commitMoves(
+    handler: Handler,
+    projectId: string,
+    intents: readonly import('./forecast-sequence-diff').ForecastMoveIntent[],
+  ): number {
+    let base = revisionOf(projectId);
+    for (const intent of intents) {
+      const move = createMoveForecastFeatureWireCommand(createMoveForecastFeatureCommand({
+        commandId: vid(),
+        projectId,
+        baseRevision: base,
+        featureId: intent.featureId,
+        afterId: intent.afterId,
+        beforeId: intent.beforeId,
+        intendedIndex: intent.intendedIndex,
+        groupChange: intent.groupChange,
+      }));
+      const outcome = handler.apply(Object.freeze({ ...move, baseRevision: base, expectedRevision: base + 1 }) as ProductCommand);
+      if (outcome.type !== 'ProductCommandApplied') throw new Error('seed move rejected');
+      base += 1;
+    }
+    return base;
+  }
+
+  /** A React-like optimistic plan cell. */
+  function planCell(initial: ForecastPlan | null) {
+    let optimistic = initial;
+    return {
+      get: (): ForecastPlan | null => optimistic,
+      set: (updater: (prev: ForecastPlan | null) => ForecastPlan | null): void => {
+        optimistic = updater(optimistic);
+      },
+    };
+  }
+
+  /**
+   * The ports a batch-triggered forecast refresh needs, over a harness that
+   * can make any post-commit query reject.
+   */
+  function batchTrackingPorts(
+    handler: Handler,
+    projectId: string,
+    options: { readonly failNodes?: boolean } = {},
+  ): DispatchBatchAndTrackPorts<{ nodes: readonly unknown[] }, never, BatchTrackProjectSummary> {
+    let revision = revisionOf(projectId);
+    return {
+      dispatchBatch: async (commands): Promise<readonly CommandDispatched[]> => {
+        const results = commands.map((command) => {
+          const applied = handler.apply(
+            Object.freeze({ ...command, baseRevision: revision, expectedRevision: revision + 1 }) as ProductCommand,
+          );
+          if (applied.type !== 'ProductCommandApplied') throw new Error('batch component rejected');
+          revision += 1;
+          return Object.freeze({
+            type: 'CommandDispatched' as const,
+            commandId: command.commandId,
+            projectId,
+            result: applied,
+          });
+        });
+        return Object.freeze(results);
+      },
+      reconcileAtomicBatchRevision: () => {},
+      formatRejection: () => ({ cause: 'cause', resultingState: 'state' }),
+      setStatusMessage: () => {},
+      queryProjectNodes: async () => {
+        if (options.failNodes) throw new Error('outline read failed');
+        return { nodes: [] };
+      },
+      applyOutlineModel: () => {},
+      queryAffectedReasons: async () => [],
+      setAffectedReasons: () => {},
+      refreshWorkspaceOverview: async () => {},
+      queryProjects: async () => [{ id: projectId, name: 'What-if', revision }],
+      setProjects: () => {},
+      refreshForecast: () => Promise.resolve(),
+    };
+  }
+
+  it('keeps a committed order and reconciles to the repository when the post-commit refresh rejects', async () => {
+    const { handler, projectId, ids } = await seedProject(3);
+    const [a, b, c] = ids;
+    const cell = planCell(persistedPlan(projectId));
+    const errors: unknown[] = [];
+
+    const applied = await applyForecastSequence(
+      { projectId, featureIds: [c, b, a], parallelGroups: [] },
+      {
+        getCurrentPlan: cell.get,
+        updateOptimisticPlan: cell.set,
+        onDispatchError: (error) => errors.push(error),
+        readAuthoritativePlan: async () => persistedPlan(projectId),
+        dispatchMoves: async (intents): Promise<ForecastMoveDispatchOutcome> => {
+          const base = revisionOf(projectId);
+          const commands = intents.map((intent, index) => createMoveForecastFeatureWireCommand(
+            createMoveForecastFeatureCommand({
+              commandId: vid(),
+              projectId,
+              baseRevision: base + index,
+              featureId: intent.featureId,
+              afterId: intent.afterId,
+              beforeId: intent.beforeId,
+              intendedIndex: intent.intendedIndex,
+              groupChange: intent.groupChange,
+            }),
+          ));
+          // The batch commits, but the outline read that follows it rejects.
+          const outcome: BatchTrackOutcome | undefined = await dispatchBatchAndTrack(
+            commands,
+            batchTrackingPorts(handler, projectId, { failNodes: true }),
+          );
+          if (outcome?.kind === 'applied') {
+            return Object.freeze({ kind: 'applied' as const, refreshFailed: outcome.refreshFailed });
+          }
+          return outcome?.kind === 'failed'
+            ? Object.freeze({ kind: 'uncertain' as const })
+            : Object.freeze({ kind: 'rejected' as const });
+        },
+      },
+    );
+
+    expect(errors).toEqual([]);
+    expect(applied).toBe(true);
+    // The committed order is persisted AND shown: the failed refresh did not
+    // roll the move back.
+    expect(persistedPlan(projectId).selectedFeatureIds).toEqual([c, b, a]);
+    expect(cell.get()!.selectedFeatureIds).toEqual([c, b, a]);
+  });
+
+  it('keeps the optimistic committed order when the authoritative read fails or reports nothing', async () => {
+    for (const mode of ['throws', 'null'] as const) {
+      const { projectId, ids } = await seedProject(3);
+      const [a, b, c] = ids;
+      const cell = planCell(persistedPlan(projectId));
+      const errors: unknown[] = [];
+      const readError = new Error('snapshot read failed');
+
+      const applied = await applyForecastSequence(
+        { projectId, featureIds: [c, b, a], parallelGroups: [] },
+        {
+          getCurrentPlan: cell.get,
+          updateOptimisticPlan: cell.set,
+          onDispatchError: (error) => errors.push(error),
+          readAuthoritativePlan: async () => {
+            if (mode === 'throws') throw readError;
+            return null;
+          },
+          dispatchMoves: async () => Object.freeze({ kind: 'applied' as const, refreshFailed: true }),
+        },
+      );
+
+      expect(applied).toBe(true);
+      expect(cell.get()!.selectedFeatureIds).toEqual([c, b, a]);
+      if (mode === 'throws') expect(errors).toEqual([readError]);
+      else expect(errors).toEqual([]);
+    }
+  });
+
+  it('adopts the authoritative committed plan for an uncertain dispatch instead of rolling back', async () => {
+    for (const dispatch of ['uncertain', 'throws'] as const) {
+      const { handler, projectId, ids } = await seedProject(3);
+      const [a, b, c] = ids;
+      const cell = planCell(persistedPlan(projectId));
+      const errors: unknown[] = [];
+
+      const applied = await applyForecastSequence(
+        { projectId, featureIds: [c, b, a], parallelGroups: [] },
+        {
+          getCurrentPlan: cell.get,
+          updateOptimisticPlan: cell.set,
+          onDispatchError: (error) => errors.push(error),
+          readAuthoritativePlan: async () => persistedPlan(projectId),
+          dispatchMoves: async (intents): Promise<ForecastMoveDispatchOutcome> => {
+            // The repository committed the move, but the reply was lost.
+            commitMoves(handler, projectId, intents);
+            if (dispatch === 'throws') throw new Error('IPC lost after commit');
+            return Object.freeze({ kind: 'uncertain' as const });
+          },
+        },
+      );
+
+      expect(applied).toBe(false);
+      expect(cell.get()!.selectedFeatureIds).toEqual([c, b, a]);
+      expect(persistedPlan(projectId).selectedFeatureIds).toEqual([c, b, a]);
+      if (dispatch === 'throws') expect(errors).toHaveLength(1);
+    }
+  });
+
+  it('adopts the persisted plan for an uncertain dispatch that did not commit', async () => {
+    const { projectId, ids } = await seedProject(3);
+    const [a, b, c] = ids;
+    const cell = planCell(persistedPlan(projectId));
+
+    const applied = await applyForecastSequence(
+      { projectId, featureIds: [c, b, a], parallelGroups: [] },
+      {
+        getCurrentPlan: cell.get,
+        updateOptimisticPlan: cell.set,
+        readAuthoritativePlan: async () => persistedPlan(projectId),
+        dispatchMoves: async () => Object.freeze({ kind: 'uncertain' as const }),
+      },
+    );
+
+    expect(applied).toBe(false);
+    // The optimistic reorder was never committed: the persisted order wins.
+    expect(cell.get()!.selectedFeatureIds).toEqual([a, b, c]);
+    expect(persistedPlan(projectId).selectedFeatureIds).toEqual([a, b, c]);
+  });
+
+  it('rolls back to the tracked prior order when an uncertain dispatch cannot read the repository', async () => {
+    const ctx: { ada: string } = { ada: '' };
+    const { handler, projectId, ids } = await seedProject(3, ({ handler: h, projectId: p, ids: seeded }) => {
+      setPolicy(h, p);
+      ctx.ada = addPerson(h, p, 'Ada');
+      setSprintPlan(h, p, { placements: [{ itemId: seeded[2], sprint: 2 }], capacities: { '1': 15 } });
+      assign(h, p, seeded[2], ctx.ada);
+    });
+    const [a, b, c] = ids;
+    const cell = planCell(persistedPlan(projectId));
+    const errors: unknown[] = [];
+    const readError = new Error('snapshot read failed');
+
+    const applied = await applyForecastSequence(
+      { projectId, featureIds: [b, a], parallelGroups: [] },
+      {
+        getCurrentPlan: cell.get,
+        updateOptimisticPlan: cell.set,
+        onDispatchError: (error) => errors.push(error),
+        readAuthoritativePlan: async () => {
+          throw readError;
+        },
+        dispatchMoves: async () => Object.freeze({ kind: 'uncertain' as const }),
+      },
+    );
+
+    expect(applied).toBe(false);
+    expect(errors).toEqual([readError]);
+    expect(cell.get()!.selectedFeatureIds).toEqual([a, b, c]);
+  });
+
+  it('spares a newer move for the same project when a delayed authoritative read settles late', async () => {
+    for (const delayed of ['older-plan', 'null'] as const) {
+      const { projectId, ids } = await seedProject(3);
+      const [a, b, c] = ids;
+      const tracker = createForecastProjectVersionTracker();
+      const cell = planCell(persistedPlan(projectId));
+
+      let releaseFirstRead!: () => void;
+      const firstReadGate = new Promise<void>((resolve) => {
+        releaseFirstRead = resolve;
+      });
+      let firstReadReached!: () => void;
+      const firstReadStarted = new Promise<void>((resolve) => {
+        firstReadReached = resolve;
+      });
+
+      // Move #1: its authoritative read is held open while Move #2 completes.
+      const first = applyForecastSequence(
+        { projectId, featureIds: [c, b, a], parallelGroups: [] },
+        {
+          getCurrentPlan: cell.get,
+          updateOptimisticPlan: cell.set,
+          versionTracker: tracker,
+          readAuthoritativePlan: async () => {
+            firstReadReached();
+            await firstReadGate;
+            // The read answers with the order from before Move #2 (or nothing).
+            return delayed === 'null' ? null : persistedPlan(projectId);
+          },
+          dispatchMoves: async () => Object.freeze({ kind: 'uncertain' as const }),
+        },
+      );
+
+      await firstReadStarted;
+      // Move #2 lands for the same project and takes ownership of the plan.
+      const second = await applyForecastSequence(
+        { projectId, featureIds: [b, a, c], parallelGroups: [] },
+        {
+          getCurrentPlan: cell.get,
+          updateOptimisticPlan: cell.set,
+          versionTracker: tracker,
+          dispatchMoves: async () => Object.freeze({ kind: 'applied' as const, refreshFailed: false }),
+        },
+      );
+      expect(second).toBe(true);
+      expect(cell.get()!.selectedFeatureIds).toEqual([b, a, c]);
+
+      releaseFirstRead();
+      expect(await first).toBe(false);
+      // Move #2's newer order survives Move #1's late read and rollback.
+      expect(cell.get()!.selectedFeatureIds).toEqual([b, a, c]);
+    }
+  });
+
+  it('leaves another project untouched when the active project switches before the read settles', async () => {
+    for (const outcome of ['applied-refresh-failed', 'uncertain'] as const) {
+      const { handler, projectId, ids } = await seedProject(2);
+      const [a, b] = ids;
+      const otherProjectId = createProject(handler);
+      const otherId = addFeatureNode(handler, otherProjectId, 'Other item', 10);
+      includeFeature(handler, otherProjectId, otherId);
+      const otherPlan = persistedPlan(otherProjectId);
+      const tracker = createForecastProjectVersionTracker();
+      const cell = planCell(persistedPlan(projectId));
+
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      let readReached!: () => void;
+      const readStarted = new Promise<void>((resolve) => {
+        readReached = resolve;
+      });
+
+      const running = applyForecastSequence(
+        { projectId, featureIds: [b, a], parallelGroups: [] },
+        {
+          getCurrentPlan: cell.get,
+          updateOptimisticPlan: cell.set,
+          versionTracker: tracker,
+          readAuthoritativePlan: async () => {
+            readReached();
+            await readGate;
+            // A plan that belongs to a foreign project is never adopted.
+            return otherPlan;
+          },
+          dispatchMoves: async () => outcome === 'uncertain'
+            ? Object.freeze({ kind: 'uncertain' as const })
+            : Object.freeze({ kind: 'applied' as const, refreshFailed: true }),
+        },
+      );
+
+      await readStarted;
+      // The active project switched: the optimistic cell now holds the other
+      // project's plan.
+      cell.set(() => otherPlan);
+      releaseRead();
+      await running;
+
+      expect(cell.get()).toBe(otherPlan);
+      expect(cell.get()!.projectId).toBe(otherProjectId);
+    }
   });
 });
