@@ -220,3 +220,80 @@ export async function executeGuardedViewSwitch(
   input.commitView();
   return Object.freeze({ kind: 'Switched' });
 }
+
+/* ── OutlineRow title-input focus decision (BF-7179b27d) ─────────────────── */
+
+/** Where DOM focus sits at the moment an `OutlineRow` focus effect runs. */
+export type OutlineRowActiveElementRelation =
+  | 'self-input'
+  | 'inside-row'
+  | 'inside-tree'
+  | 'outside-tree'
+  | 'none-or-body';
+
+/** The one DOM capability this module needs from a container element. */
+export interface ContainsCheck<T> {
+  contains(target: T): boolean;
+}
+
+export interface OutlineRowFocusEffectInput {
+  readonly isFocused: boolean;
+  readonly isEditingBody: boolean;
+  readonly previous: Readonly<{
+    isFocused: boolean;
+    isEditingBody: boolean;
+  }> | null;
+  readonly activeElementRelation: OutlineRowActiveElementRelation;
+}
+
+/**
+ * Classify `activeElement` relative to one row.
+ *
+ * The order matters: an unfocused document (`null`, `body`, `<html>`) reads as
+ * "nowhere", and a control inside the row is never mistaken for a control
+ * elsewhere in the tree — the row must not yank focus off a control the user
+ * just clicked mid-gesture.
+ */
+export function classifyOutlineRowActiveElement<T>(
+  params: Readonly<{
+    activeElement: T | null;
+    inputElement: T;
+    rowElement: ContainsCheck<T> | null;
+    treeElement: ContainsCheck<T> | null;
+    bodyElement: T | null;
+    documentElement: T | null;
+  }>,
+): OutlineRowActiveElementRelation {
+  const { activeElement, inputElement, rowElement, treeElement, bodyElement, documentElement } = params;
+  if (activeElement === null || activeElement === bodyElement || activeElement === documentElement) {
+    return 'none-or-body';
+  }
+  if (activeElement === inputElement) return 'self-input';
+  if (rowElement !== null && rowElement.contains(activeElement)) return 'inside-row';
+  if (treeElement !== null && treeElement.contains(activeElement)) return 'inside-tree';
+  return 'outside-tree';
+}
+
+/**
+ * Whether an `OutlineRow` focus effect should move DOM focus to its title input.
+ *
+ * A passive mount or remount must never steal focus: when a filter restores a
+ * previously focused row, focus belongs to the filter chip the user just
+ * activated. Programmatic focus on a newly mounted row is the outline's job,
+ * not the row's. Once mounted, the row follows an intentional focus move
+ * inside the tree (or from nowhere) and picks focus back up when closing an
+ * inline body edit dropped it on the document body.
+ */
+export function shouldOutlineRowFocusTitleInput(input: OutlineRowFocusEffectInput): boolean {
+  if (!input.isFocused || input.isEditingBody) return false;
+  if (input.previous === null) return false;
+  const relation = input.activeElementRelation;
+  if (relation === 'self-input' || relation === 'inside-row' || relation === 'outside-tree') return false;
+  // Focus acquisition wins over a simultaneous body close: the row was not
+  // focused before, so becoming focused is the move to honour.
+  if (!input.previous.isFocused) return relation === 'inside-tree' || relation === 'none-or-body';
+  // Closing the body editor on an already focused row only reclaims focus when
+  // the editor took it nowhere; focus anywhere else is the user's own move.
+  if (input.previous.isEditingBody) return relation === 'none-or-body';
+  return false;
+}

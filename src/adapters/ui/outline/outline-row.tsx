@@ -15,6 +15,10 @@ import { DELIVERY_STATUS_OPTIONS, deliveryStatusLabel, deliveryStatusModifier, f
 import { MarkdownViewer } from '../markdown/markdown-viewer';
 import { MarkdownEditor } from '../markdown/markdown-editor';
 import { NODE_BRIEF_TEMPLATES, templateForNodeType } from '../../../domain/templates/node-brief-templates';
+import {
+  classifyOutlineRowActiveElement,
+  shouldOutlineRowFocusTitleInput,
+} from '../../../application/outline/outline-focus';
 import './outline-row.css';
 
 export interface OutlineRowProps {
@@ -106,19 +110,37 @@ export const OutlineRow = forwardRef<HTMLDivElement, OutlineRowProps>(function O
   const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false);
   const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
 
+  // Focus decision history: what { isFocused, isEditingBody } was the last time
+  // this effect ran. `null` means the row has just mounted, which is a passive
+  // mount or remount (a filter restoring a hidden row, a re-keyed list) and
+  // must never steal focus from whatever the user is on — the filter chip that
+  // restored the row, or another control outside the tree. Programmatic focus
+  // for a newly mounted row is the Outline view's job, not the row's.
+  const prevFocusEffectStateRef = useRef<{ isFocused: boolean; isEditingBody: boolean } | null>(null);
+
   useEffect(() => {
-    if (!isFocused || !inputRef.current || isEditingBody) return;
-    const active = document.activeElement;
-    if (active === inputRef.current) return;
+    const previous = prevFocusEffectStateRef.current;
+    prevFocusEffectStateRef.current = { isFocused, isEditingBody };
+    const input = inputRef.current;
+    if (!input) return;
     // Focus already sits on another control inside this row (type selector,
     // completion checkbox, expand caret) because the user just clicked it.
     // Pulling focus back to the title input re-renders the row mid-gesture,
     // which replaces the control between mousedown and mouseup — the browser
     // then retargets the click to the container and the control's onClick
     // never fires (Story 3.1 type selector under load).
-    const rowEl = inputRef.current.closest('[role="treeitem"]');
-    if (rowEl && active instanceof Node && rowEl.contains(active)) return;
-    inputRef.current.focus({ preventScroll: true });
+    const rowEl = input.closest('[role="treeitem"]');
+    const treeEl = rowEl?.closest('[role="tree"]') ?? input.closest('[role="tree"]');
+    const activeElementRelation = classifyOutlineRowActiveElement<Element>({
+      activeElement: document.activeElement,
+      inputElement: input,
+      rowElement: rowEl,
+      treeElement: treeEl,
+      bodyElement: document.body,
+      documentElement: document.documentElement,
+    });
+    if (!shouldOutlineRowFocusTitleInput({ isFocused, isEditingBody, previous, activeElementRelation })) return;
+    input.focus({ preventScroll: true });
   }, [isFocused, isEditingBody]);
 
   useEffect(() => {

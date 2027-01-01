@@ -9,12 +9,16 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  classifyOutlineRowActiveElement,
   executeGuardedViewSwitch,
   executeOutlineJump,
   findOutlineItemIndex,
   isNodeWithinSubtree,
   resolveZoomRootForFocusTarget,
+  shouldOutlineRowFocusTitleInput,
+  type ContainsCheck,
   type ExecuteOutlineJumpInput,
+  type OutlineRowActiveElementRelation,
   type PendingOutlineFocusTarget,
   type QueueSettleOutcome,
 } from './outline-focus';
@@ -450,5 +454,295 @@ describe('executeGuardedViewSwitch superseding an in-flight Outline jump', () =>
     expect(outcome).toEqual({ kind: 'Switched' });
     expect(settle).not.toHaveBeenCalled();
     expect(commitView).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* ── OutlineRow title-input focus decision (BF-7179b27d) ─────────────────── */
+
+/**
+ * A tiny DOM-shaped tree: a `[role="tree"]` holding two rows, each row holding
+ * a title input, plus a filter-chip button that lives outside the tree.
+ */
+function buildFocusTree(): {
+  readonly body: { readonly name: string };
+  readonly documentElement: { readonly name: string };
+  readonly chip: { readonly name: string };
+  readonly tree: ContainsCheck<unknown> & { readonly name: string };
+  readonly row: ContainsCheck<unknown> & { readonly name: string };
+  readonly input: { readonly name: string };
+  readonly otherRowControl: { readonly name: string };
+} {
+  const treeName = 'tree';
+  const rowName = 'row';
+  const body = { name: 'body' };
+  const documentElement = { name: 'html' };
+  const chip = { name: 'filter-chip' };
+  const input = { name: 'title-input' };
+  const otherRowControl = { name: 'other-row-control' };
+  const tree = {
+    name: treeName,
+    contains: (target: unknown): boolean =>
+      target === tree || target === row || target === input || target === otherRowControl,
+  };
+  const row = {
+    name: rowName,
+    contains: (target: unknown): boolean => target === row || target === input,
+  };
+  return { body, documentElement, chip, tree, row, input, otherRowControl };
+}
+
+describe('classifyOutlineRowActiveElement', () => {
+  const dom = buildFocusTree();
+  const classify = (activeElement: unknown) =>
+    classifyOutlineRowActiveElement<unknown>({
+      activeElement,
+      inputElement: dom.input,
+      rowElement: dom.row,
+      treeElement: dom.tree,
+      bodyElement: dom.body,
+      documentElement: dom.documentElement,
+    });
+
+  it('treats a missing active element, body and documentElement as none-or-body', () => {
+    expect(classify(null)).toBe('none-or-body');
+    expect(classify(dom.body)).toBe('none-or-body');
+    expect(classify(dom.documentElement)).toBe('none-or-body');
+  });
+
+  it('recognises the row title input itself', () => {
+    expect(classify(dom.input)).toBe('self-input');
+  });
+
+  it('recognises any other control inside the row', () => {
+    expect(classify(dom.row)).toBe('inside-row');
+  });
+
+  it('recognises a control inside the tree but outside this row', () => {
+    expect(classify(dom.tree)).toBe('inside-tree');
+    expect(classify(dom.otherRowControl)).toBe('inside-tree');
+  });
+
+  it('treats a control outside the tree (a filter chip) as outside-tree', () => {
+    expect(classify(dom.chip)).toBe('outside-tree');
+  });
+
+  it('treats everything outside the tree as outside-tree when no tree is resolved', () => {
+    const relation = classifyOutlineRowActiveElement<unknown>({
+      activeElement: dom.chip,
+      inputElement: dom.input,
+      rowElement: dom.row,
+      treeElement: null,
+      bodyElement: dom.body,
+      documentElement: dom.documentElement,
+    });
+    expect(relation).toBe('outside-tree');
+
+    const insideRow = classifyOutlineRowActiveElement<unknown>({
+      activeElement: dom.row,
+      inputElement: dom.input,
+      rowElement: dom.row,
+      treeElement: null,
+      bodyElement: dom.body,
+      documentElement: dom.documentElement,
+    });
+    expect(insideRow).toBe('inside-row');
+  });
+
+  it('never reports inside-row or inside-tree when both containers are null', () => {
+    const relation = classifyOutlineRowActiveElement<unknown>({
+      activeElement: dom.otherRowControl,
+      inputElement: dom.input,
+      rowElement: null,
+      treeElement: null,
+      bodyElement: dom.body,
+      documentElement: dom.documentElement,
+    });
+    expect(relation).toBe('outside-tree');
+  });
+});
+
+describe('shouldOutlineRowFocusTitleInput', () => {
+  const ALL_RELATIONS: readonly OutlineRowActiveElementRelation[] = [
+    'self-input',
+    'inside-row',
+    'inside-tree',
+    'outside-tree',
+    'none-or-body',
+  ];
+
+  it('never focuses on an initial mount or a remount (previous is null)', () => {
+    for (const activeElementRelation of ALL_RELATIONS) {
+      for (const isEditingBody of [false, true]) {
+        expect(
+          shouldOutlineRowFocusTitleInput({
+            isFocused: true,
+            isEditingBody,
+            previous: null,
+            activeElementRelation,
+          }),
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('never focuses a row that is not focused or is editing its body', () => {
+    for (const activeElementRelation of ALL_RELATIONS) {
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: false,
+          isEditingBody: false,
+          previous: { isFocused: false, isEditingBody: false },
+          activeElementRelation,
+        }),
+      ).toBe(false);
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: true,
+          isEditingBody: true,
+          previous: { isFocused: false, isEditingBody: false },
+          activeElementRelation,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it('never steals focus from its own input, its own controls or an external control', () => {
+    const previousStates = [
+      { isFocused: false, isEditingBody: false },
+      { isFocused: false, isEditingBody: true },
+      { isFocused: true, isEditingBody: true },
+      { isFocused: true, isEditingBody: false },
+    ] as const;
+    for (const activeElementRelation of ['self-input', 'inside-row', 'outside-tree'] as const) {
+      for (const previous of previousStates) {
+        expect(
+          shouldOutlineRowFocusTitleInput({
+            isFocused: true,
+            isEditingBody: false,
+            previous,
+            activeElementRelation,
+          }),
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('focuses a mounted row that just gained focus when focus is in the tree or nowhere', () => {
+    for (const activeElementRelation of ['inside-tree', 'none-or-body'] as const) {
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: true,
+          isEditingBody: false,
+          previous: { isFocused: false, isEditingBody: false },
+          activeElementRelation,
+        }),
+      ).toBe(true);
+    }
+    for (const activeElementRelation of ['outside-tree', 'inside-row', 'self-input'] as const) {
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: true,
+          isEditingBody: false,
+          previous: { isFocused: false, isEditingBody: false },
+          activeElementRelation,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it('lets focus acquisition win over a simultaneous body close', () => {
+    for (const activeElementRelation of ['inside-tree', 'none-or-body'] as const) {
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: true,
+          isEditingBody: false,
+          previous: { isFocused: false, isEditingBody: true },
+          activeElementRelation,
+        }),
+      ).toBe(true);
+    }
+    for (const activeElementRelation of ['outside-tree', 'inside-row', 'self-input'] as const) {
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: true,
+          isEditingBody: false,
+          previous: { isFocused: false, isEditingBody: true },
+          activeElementRelation,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it('returns focus to the title only when the body close dropped focus to nowhere', () => {
+    expect(
+      shouldOutlineRowFocusTitleInput({
+        isFocused: true,
+        isEditingBody: false,
+        previous: { isFocused: true, isEditingBody: true },
+        activeElementRelation: 'none-or-body',
+      }),
+    ).toBe(true);
+    for (const activeElementRelation of ['inside-tree', 'outside-tree', 'inside-row', 'self-input'] as const) {
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: true,
+          isEditingBody: false,
+          previous: { isFocused: true, isEditingBody: true },
+          activeElementRelation,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it('is a no-op when the row was already focused and not editing (StrictMode re-run)', () => {
+    for (const activeElementRelation of ALL_RELATIONS) {
+      expect(
+        shouldOutlineRowFocusTitleInput({
+          isFocused: true,
+          isEditingBody: false,
+          previous: { isFocused: true, isEditingBody: false },
+          activeElementRelation,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it('preserves filter-chip focus when a previously focused row remounts after filter restoration', () => {
+    const dom = buildFocusTree();
+    const classify = (activeElement: unknown): OutlineRowActiveElementRelation =>
+      classifyOutlineRowActiveElement<unknown>({
+        activeElement,
+        inputElement: dom.input,
+        rowElement: dom.row,
+        treeElement: dom.tree,
+        bodyElement: dom.body,
+        documentElement: dom.documentElement,
+      });
+    const focusOnMountEffect = (
+      activeElement: unknown,
+      previous: Readonly<{ isFocused: boolean; isEditingBody: boolean }> | null,
+    ): boolean =>
+      shouldOutlineRowFocusTitleInput({
+        isFocused: true,
+        isEditingBody: false,
+        previous,
+        activeElementRelation: classify(activeElement),
+      });
+
+    // 1. Focus a `Not started` row, filter to `In progress` (the row unmounts
+    //    while `focusedNodeId` survives), then press `Home` + `Enter` to
+    //    restore `All`. The reactivated chip sits outside the tree, so the
+    //    remounting row must stay passive and leave focus on the chip.
+    expect(classify(dom.chip)).toBe('outside-tree');
+    expect(focusOnMountEffect(dom.chip, null)).toBe(false);
+
+    // 2. React StrictMode re-runs the mount effect with the same props. The
+    //    chip still owns focus, so the repeated run must also stay passive.
+    expect(focusOnMountEffect(dom.chip, { isFocused: true, isEditingBody: false })).toBe(false);
+
+    // 3. A browser that does not focus a clicked chip leaves `activeElement`
+    //    on `body`; the remount guard must hold there too.
+    expect(classify(dom.body)).toBe('none-or-body');
+    expect(focusOnMountEffect(dom.body, null)).toBe(false);
   });
 });
